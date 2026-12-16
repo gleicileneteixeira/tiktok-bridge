@@ -64,7 +64,7 @@ class BridgeService:
         self.last_qr = None
         self.last_prompt = None
         self._qr_cache = None
-        self._qr_cache_at = 0.0      
+        self._qr_cache_at = 0.0
         self._stop = threading.Event()
         self._my_username = None
         self._disconnect_alert_sent = False
@@ -616,8 +616,12 @@ class BridgeService:
         view = self.login_display()
         prompt = view.get("prompt") or {}
         for pos, button in enumerate(prompt.get("buttons") or []):
+            # O TikTok escreve "E-mail" (com hífen) e às vezes só o
+            # endereço mascarado: "email" puro não casava e caía no
+            # toque por coordenada, que errava o botão.
             label = str(button.get("label") or "").strip().lower()
-            if "email" in label:
+            compact = label.replace("-", "").replace(" ", "")
+            if "email" in compact or "@" in label:
                 index = button.get("i")
                 self.tiktok.press(int(index) if index is not None else pos)
                 return
@@ -628,4 +632,4 @@ class BridgeService:
         página mostrar o novo na próxima consulta."""
         self._qr_cache = None
         self._qr_cache_at = 0.0
-        return self.tiktok.request_qr()      
+        return self.tiktok.request_qr()

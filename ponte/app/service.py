@@ -17,7 +17,9 @@ Regras de segurança do fluxo:
   em curtir/seguir/postar.
 """
 
+import base64
 import logging
+import re
 import threading
 import time
 import uuid
@@ -63,6 +65,11 @@ class BridgeService:
         self.recent_lines = deque(maxlen=100)
         self.last_qr = None
         self.last_prompt = None
+        # Foto da tela do TikTok com o código digitado (prova visual do
+        # envio): só em memória, expira em 10 min, nunca vai para log
+        # nem para disco. O código em si também nunca é registrado.
+        self.code_screenshot = None
+        self.code_screenshot_at = 0.0
         self._qr_cache = None
         self._qr_cache_at = 0.0
         self._stop = threading.Event()
@@ -632,4 +639,57 @@ class BridgeService:
         página mostrar o novo na próxima consulta."""
         self._qr_cache = None
         self._qr_cache_at = 0.0
+        self.code_screenshot = None
+        self.code_screenshot_at = 0.0
         return self.tiktok.request_qr()
+
+    def submit_code(self, code):
+        """Envia o código de verificação ao TikTok pelo TikSocket.
+
+        Antes a ponte só repassava e respondia ok mesmo se o robô não
+        achasse o campo na tela do TikTok (código digitado "no vazio",
+        nenhum evento, nenhum erro). Agora: valida os dígitos, exige a
+        confirmação de digitação do robô, guarda a foto da tela com o
+        código digitado (só em memória) e registra o evento na página —
+        sempre sem registrar o código.
+        """
+        digits = re.sub(r"\D+", "", str(code or ""))
+        if not (4 <= len(digits) <= 12):
+            raise ValueError("código inválido: confira os dígitos e tente de novo")
+        try:
+            result = self.tiktok.submit_code(digits)
+        except Exception as exc:
+            self.note(f"Código de verificação NÃO enviado ao TikTok: {exc}")
+            raise
+        result = result if isinstance(result, dict) else {}
+        if result.get("code_typed") is False:
+            self.note("Código de verificação NÃO foi digitado na tela do TikTok")
+            raise RuntimeError(
+                "o robô não conseguiu digitar o código na tela do TikTok — "
+                "o código NÃO foi enviado"
+            )
+        shot = result.get("code_screenshot") or ""
+        if isinstance(shot, str) and shot.startswith("data:image/") and "," in shot:
+            try:
+                self.code_screenshot = base64.b64decode(shot.split(",", 1)[1])
+                self.code_screenshot_at = time.time()
+            except ValueError:
+                self.code_screenshot = None
+                self.code_screenshot_at = 0.0
+        self.note(
+            "Código de verificação digitado na tela do TikTok e enviado "
+            "(foto da tela na página da ponte)"
+            if self.code_screenshot
+            else "Código de verificação enviado ao TikTok pelo robô"
+        )
+        return {
+            "state": result.get("state") or "",
+            "code_typed": bool(result.get("code_typed")),
+            "has_code_screenshot": bool(self.code_screenshot),
+        }
+
+    def code_screenshot_image(self):
+        """Foto-prova do código digitado, se ainda fresca (10 min)."""
+        if self.code_screenshot and time.time() - self.code_screenshot_at < 600:
+            return self.code_screenshot
+        return None

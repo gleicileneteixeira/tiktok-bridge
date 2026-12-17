@@ -806,14 +806,38 @@ class TestLoginJson(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b"/login/code", data)
         self.assertIn(b'name="code"', data)
+        # Eco do código digitado + estado verificando/sucesso/erro na tela.
+        self.assertIn("code-echo".encode(), data)
+        self.assertIn("code-status".encode(), data)
+        self.assertIn("Você digitou".encode(), data)
+        self.assertIn("Verificando o código".encode(), data)
+        self.assertIn("Não foi aceito".encode(), data)
+        # Tema allblack da main remota preservado na mescla.
+        self.assertIn(b'content="dark"', data)
+        self.assertIn(b"background: #000", data)
+        self.assertIn(b'class="card"', data)
 
     def test_pagina_status_qr_nao_mostra_campo_codigo(self):
-        _, _, port = self._start_server()
+        # QR puro, sem prompt de verificação: sem campo de código.
+        # (Com prompt, o campo aparece sempre — o estado pode atrasar
+        # em relação à tela real do TikTok; ver render_status_page.)
+        view = {
+            "state": "qr",
+            "status": "waiting_for_scan",
+            "profile": {"username": "maria"},
+            "qr": {"url": "https://exemplo/qr",
+                   "image": "data:image/png;base64,AAA"},
+            "prompt": {},
+        }
+        _, _, port = self._start_server(login_view=view)
         status, _, data = _http(
             "GET", port, f"/?token={self.TOKEN}", headers={}
         )
         self.assertEqual(status, 200)
-        self.assertNotIn(b"/login/code", data)
+        # Sem o formulário/campo (a string /login/code existe no script
+        # embutido mesmo sem campo, então ela não serve de prova).
+        self.assertNotIn(b'id="code-form"', data)
+        self.assertNotIn(b'name="code"', data)
 
     def test_pagina_status_atualiza_sozinha(self):
         # A página recarrega sozinha a cada 15 s, mas não enquanto algo
@@ -836,11 +860,48 @@ class TestLoginJson(unittest.TestCase):
         tiktok.request_qr.assert_called_once_with()
 
     def test_post_code_json(self):
-        _, tiktok, port = self._start_server()
+        service, tiktok, port = self._start_server()
+        tiktok.submit_code.return_value = {
+            "state": "verify",
+            "code_typed": True,
+            "code_screenshot": "data:image/jpeg;base64,/9j/2Q==",
+        }
         status, body = self._post_json_body(port, "/login/code", {"code": "123456"})
         self.assertEqual(status, 200)
-        self.assertEqual(body, {"ok": True})
+        self.assertTrue(body["ok"])
+        self.assertTrue(body["code_typed"])
+        self.assertTrue(body["has_code_screenshot"])
         tiktok.submit_code.assert_called_once_with("123456")
+        # Evento visível na página, sem o código registrado.
+        self.assertTrue(any("digitado na tela do TikTok" in line
+                            for line in service.recent_lines))
+        self.assertFalse(any("123456" in line for line in service.recent_lines))
+        # Foto-prova servida com token, sem cache.
+        status, headers, data = _http(
+            "GET", port,
+            f"/login/code-screenshot?token={self.TOKEN}", headers={},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertTrue(data.startswith(b"\xff\xd8"))
+
+    def test_post_code_json_invalido_nao_envia(self):
+        _, tiktok, port = self._start_server()
+        status, body = self._post_json_body(port, "/login/code", {"code": "12"})
+        self.assertEqual(status, 502)
+        self.assertIn("código inválido", body["error"])
+        tiktok.submit_code.assert_not_called()
+
+    def test_post_code_falha_registra_sem_codigo(self):
+        service, tiktok, port = self._start_server()
+        tiktok.submit_code.side_effect = Exception(
+            "campo do código não encontrado — o código NÃO foi enviado"
+        )
+        status, body = self._post_json_body(port, "/login/code", {"code": "123456"})
+        self.assertEqual(status, 502)
+        self.assertIn("NÃO foi enviado", body["error"])
+        self.assertTrue(any("NÃO enviado" in line for line in service.recent_lines))
+        self.assertFalse(any("123456" in line for line in service.recent_lines))
 
     def test_post_code_json_sem_codigo(self):
         _, tiktok, port = self._start_server()
@@ -905,8 +966,125 @@ class TestLoginJson(unittest.TestCase):
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         self.assertEqual(status, 303)
-        self.assertEqual(headers.get("Location"), f"/?token={self.TOKEN}")
+        # Volta com o aviso de enviado — sem o código na URL.
+        self.assertEqual(
+            headers.get("Location"), f"/?token={self.TOKEN}&code_sent=1"
+        )
+        self.assertNotIn("123456", headers.get("Location"))
         tiktok.submit_code.assert_called_once_with("123456")
+
+    def test_post_form_code_vazio_nao_envia(self):
+        _, tiktok, port = self._start_server()
+        status, _, data = _http(
+            "POST",
+            port,
+            f"/login/code?token={self.TOKEN}",
+            body=b"code=",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("Faltou o código".encode(), data)
+        tiktok.submit_code.assert_not_called()
+
+    def test_pagina_status_code_sent_mostra_sucesso(self):
+        _, _, port = self._start_server(login_view=self._verify_view())
+        status, _, data = _http(
+            "GET", port, f"/?token={self.TOKEN}&code_sent=1", headers={}
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("✓ Código enviado".encode(), data)
+
+    def _captcha_view(self):
+        view = self._verify_view()
+        view["prompt"]["captcha"] = True
+        view["prompt"]["has_screenshot"] = True
+        return view
+
+    def test_pagina_status_quebra_cabeca_arrastavel_com_feedback(self):
+        _, _, port = self._start_server(login_view=self._captcha_view())
+        status, _, data = _http(
+            "GET", port, f"/?token={self.TOKEN}", headers={}
+        )
+        self.assertEqual(status, 200)
+        for trecho in (
+            "Quebra-cabeça",
+            "Toque na peça, arraste até o buraco e solte",
+            "Carregando a imagem do quebra-cabeça",
+            "Imagem do quebra-cabeça carregada",
+            "não carregou",
+            "Carregar a imagem de novo",
+            "Posição: ainda não arrastou",
+            "Arrastando: da peça",
+            "Posição marcada",
+            "Enviando o arraste da peça",
+            "Arraste enviado",
+            "Não foi aceito",
+            "puzzle-stage",
+            "puzzle-img",
+            "puzzle-start",
+            "puzzle-end",
+            "puzzle-position",
+            "puzzle-status",
+            "pointerdown",
+            "pointermove",
+            "pointerup",
+            "touch-action: none",
+        ):
+            self.assertIn(trecho.encode(), data, trecho)
+        # Com quebra-cabeça na tela a página não recarrega sozinha no
+        # meio do arraste.
+        self.assertIn(b"if (puzzleImg) return;", data)
+
+    def test_post_tap_json_fora_da_imagem_rejeitado(self):
+        _, tiktok, port = self._start_server()
+        status, body = self._post_json_body(
+            port, "/login/tap", {"x": 0.3, "y": 0.5, "x2": 1.4, "y2": 0.5}
+        )
+        self.assertEqual(status, 400)
+        self.assertEqual(body, {"error": "invalid_numbers"})
+        tiktok.tap.assert_not_called()
+
+    def test_post_form_tap_mantem_redirect_com_aviso(self):
+        _, tiktok, port = self._start_server()
+        status, headers, _ = _http(
+            "POST",
+            port,
+            f"/login/tap?token={self.TOKEN}",
+            body=b"x=0.3&y=0.5&x2=0.7&y2=0.5",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        self.assertEqual(status, 303)
+        self.assertEqual(
+            headers.get("Location"), f"/?token={self.TOKEN}&puzzle_sent=1"
+        )
+        tiktok.tap.assert_called_once_with(0.3, 0.5, 0.7, 0.5)
+
+    def test_screenshot_png_devolve_tipo_certo_sem_cache(self):
+        _, tiktok, port = self._start_server()
+        tiktok.puzzle_screenshot.return_value = b"\x89PNG\r\n\x1a\nfake-png"
+        status, headers, data = _http(
+            "GET",
+            port,
+            "/login/screenshot",
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/png")
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertTrue(data.startswith(b"\x89PNG"))
+
+    def test_screenshot_vazia_tenta_de_novo_e_da_502(self):
+        _, tiktok, port = self._start_server()
+        tiktok.puzzle_screenshot.return_value = b""
+        status, _, data = _http(
+            "GET",
+            port,
+            "/login/screenshot",
+            headers={"Authorization": f"Bearer {self.TOKEN}"},
+        )
+        self.assertEqual(status, 502)
+        self.assertIn(b"screenshot_unavailable", data)
+        self.assertEqual(tiktok.puzzle_screenshot.call_count, 2)
 
     def test_screenshot_falha_transitoria_tenta_de_novo_e_funciona(self):
         _, tiktok, port = self._start_server()

@@ -1,0 +1,256 @@
+diff --git a/src/tiksocket/client.py b/src/tiksocket/client.py
+index 2fd67d6..c2b3d6e 100644
+--- a/src/tiksocket/client.py
++++ b/src/tiksocket/client.py
+@@ -112,8 +112,8 @@ class TikSocket(EventEmitter):
+             raise NotConnected("no login in progress")
+         return self.login
+ 
+-    async def submit_code(self, code: str) -> None:
+-        await self._login().submit_code(code)
++    async def submit_code(self, code: str) -> dict:
++        return await self._login().submit_code(code)
+ 
+     async def press_button(self, index: int) -> None:
+         await self._login().press(index)
+diff --git a/src/tiksocket/login.py b/src/tiksocket/login.py
+index 0fc3e32..ae2ad77 100644
+--- a/src/tiksocket/login.py
++++ b/src/tiksocket/login.py
+@@ -19,7 +19,72 @@ from .models import Profile, QRCode, VerifyPrompt
+ 
+ log = logging.getLogger("tiksocket")
+ Emit = Callable[[str, object], Awaitable[None]]
+-SUBMIT = re.compile(r"verify|confirm|submit|next|continue|log in|ok", re.I)
++SUBMIT = re.compile(
++    r"verificar|confirmar|enviar|continuar|pr[oó]ximo|entrar|verify|confirm|submit|next|continue|log in|^ok$",
++    re.I,
++)
++# Marca os campos candidatos a código em TODA a página (não só no
++# contêiner detectado a partir do canvas do QR: a janela de verificação
++# nem sempre cobre aquele ponto, e aí nenhum campo era marcado, o código
++# era digitado "no vazio" e o envio respondia sucesso sem enviar nada).
++CODE_INPUTS_JS = r"""() => {
++  const seen = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
++    return r.width > 2 && r.height > 2 && st.visibility !== "hidden" && st.display !== "none"
++      && +st.opacity !== 0 && !el.disabled && !el.readOnly; };
++  document.querySelectorAll("[data-ea-code-input]").forEach((el) => el.removeAttribute("data-ea-code-input"));
++  const bad = /search|busca|e-?mail|usu[aá]rio|username|senha|password/i;
++  const hint = /code|c[oó]digo|otp|verif|pin/i;
++  const scored = [];
++  document.querySelectorAll("input, textarea").forEach((el) => {
++    const type = (el.type || "text").toLowerCase();
++    if (["hidden","checkbox","radio","file","search","email","url","date"].includes(type)) return;
++    if (!seen(el)) return;
++    const meta = [el.name, el.id, el.placeholder, el.getAttribute("aria-label"),
++      el.getAttribute("autocomplete"), el.className].join(" ");
++    if (bad.test(meta) && !hint.test(meta)) return;
++    let score = 0;
++    if ((el.getAttribute("autocomplete") || "") === "one-time-code") score += 100;
++    if (hint.test(meta)) score += 60;
++    if (["numeric","decimal"].includes(el.getAttribute("inputmode") || "")) score += 40;
++    if (type === "tel" || type === "number") score += 20;
++    if (el.maxLength === 1) score += 30;
++    else if (el.maxLength >= 4 && el.maxLength <= 8) score += 30;
++    if (el.closest("[role=dialog], [aria-modal=true], [class*=modal i], [class*=Modal]")) score += 25;
++    scored.push({ el, score });
++  });
++  if (!scored.length) return 0;
++  scored.sort((a, b) => b.score - a.score);
++  const split = scored.filter((x) => x.el.maxLength === 1);
++  const chosen = split.length >= 4 ? split : [scored[0]];
++  chosen.forEach((x, i) => x.el.setAttribute("data-ea-code-input", i));
++  return chosen.length;
++}"""
++CODE_SUBMIT_JS = r"""() => {
++  const seen = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
++    return r.width > 2 && r.height > 2 && st.visibility !== "hidden" && st.display !== "none"
++      && +st.opacity !== 0 && !el.disabled && el.getAttribute("aria-disabled") !== "true"; };
++  document.querySelectorAll("[data-ea-code-submit]").forEach((el) => el.removeAttribute("data-ea-code-submit"));
++  const good = /^(verificar|confirmar|enviar|continuar|pr[oó]ximo|entrar|verify|confirm|submit|next|continue|log in|ok)$/i;
++  const bad = /reenviar|resend|cancelar|cancel|voltar|back|e-?mail|sms|telefone|phone/i;
++  const scored = [];
++  document.querySelectorAll("button, [role=button], input[type=submit]").forEach((el) => {
++    if (!seen(el)) return;
++    const label = (el.innerText || el.value || el.getAttribute("aria-label") || "")
++      .trim().replace(/\s+/g, " ");
++    if (!label || bad.test(label)) return;
++    let score = 0;
++    if (good.test(label)) score += 100;
++    else if (/verificar|confirmar|continuar|verify|confirm|continue/i.test(label)) score += 50;
++    else return;
++    if (el.closest("[role=dialog], [aria-modal=true], [class*=modal i], [class*=Modal]")) score += 25;
++    if (/primary|confirm|verify|submit/i.test(String(el.className))) score += 10;
++    scored.push({ el, score });
++  });
++  if (!scored.length) return 0;
++  scored.sort((a, b) => b.score - a.score);
++  scored[0].el.setAttribute("data-ea-code-submit", "0");
++  return 1;
++}"""
+ 
+ 
+ def has_session(cookies: list[dict]) -> bool:
+@@ -242,28 +307,71 @@ class QRLogin:
+             raise NotConnected("no login in progress")
+         return self.page
+ 
+-    async def submit_code(self, code: str) -> None:
++    async def submit_code(self, code: str) -> dict:
++        """Digita o código na janela do TikTok e clica em verificar.
++
++        Falha visível (nunca sucesso silencioso): sem campo de código na
++        tela, ou se o valor digitado não conferir no campo, levanta erro
++        em vez de digitar "no vazio" e responder ok. Devolve a foto da
++        tela com o código digitado (prova visual para a página da ponte);
++        o código nunca vai para log.
++        """
+         page = self._alive()
+-        code = re.sub(r"\s+", "", code or "")[:12]
++        code = re.sub(r"\D+", "", code or "")[:12]
+         if not code:
+             raise BadInput("empty code")
+-        await page.evaluate(DIALOG_JS)
+-        boxes = page.locator("[data-ea-input]")
+-        count = await boxes.count()
++        count = 0
++        for _ in range(20):  # a janela pode ainda estar abrindo
++            count = int(await page.evaluate(CODE_INPUTS_JS) or 0)
++            if count:
++                break
++            await page.wait_for_timeout(500)
++        if not count:
++            raise Unavailable(
++                "campo do código não encontrado na tela do TikTok — "
++                "o código NÃO foi enviado; peça um QR novo e tente de novo"
++            )
++        boxes = page.locator("[data-ea-code-input]")
+         if count > 1:
+             await boxes.first.click(timeout=5000)
+             await page.keyboard.type(code, delay=90)
+-        elif count == 1:
+-            await boxes.first.fill(code, timeout=5000)
++            await page.wait_for_timeout(300)
++            typed = ""
++            for i in range(count):
++                typed += re.sub(r"\D+", "", await boxes.nth(i).input_value(timeout=3000))
++            if typed != code:
++                for i, digit in enumerate(code[:count]):
++                    await boxes.nth(i).fill(digit, timeout=3000)
++                typed = ""
++                for i in range(count):
++                    typed += re.sub(r"\D+", "", await boxes.nth(i).input_value(timeout=3000))
+         else:
++            await boxes.first.click(timeout=5000)
++            await page.keyboard.press("Control+A")
+             await page.keyboard.type(code, delay=90)
+-        await page.wait_for_timeout(600)
+-        submit = page.locator("[data-ea-btn]").filter(has_text=SUBMIT)
+-        if await submit.count():
+-            await submit.first.click(timeout=5000)
++            await page.wait_for_timeout(300)
++            typed = re.sub(r"\D+", "", await boxes.first.input_value(timeout=3000))
++            if typed != code:
++                await boxes.first.fill(code, timeout=5000)
++                typed = re.sub(r"\D+", "", await boxes.first.input_value(timeout=3000))
++        if typed != code:
++            raise Unavailable(
++                "o código não ficou digitado no campo do TikTok — "
++                "o código NÃO foi enviado"
++            )
++        screenshot = None
++        try:
++            screenshot = await page.screenshot(type="jpeg", quality=70, timeout=10000)
++        except Exception:
++            screenshot = None
++        await page.wait_for_timeout(400)
++        found_submit = int(await page.evaluate(CODE_SUBMIT_JS) or 0)
++        if found_submit:
++            await page.locator("[data-ea-code-submit]").first.click(timeout=5000)
+         else:
+             await page.keyboard.press("Enter")
+         self.started = max(self.started, time.time() - self.ttl + 180)
++        return {"typed": True, "screenshot": screenshot}
+ 
+     async def press(self, index: int) -> None:
+         page = self._alive()
+diff --git a/src/tiksocket/server/app.py b/src/tiksocket/server/app.py
+index d97846a..c1da1c2 100644
+--- a/src/tiksocket/server/app.py
++++ b/src/tiksocket/server/app.py
+@@ -192,9 +192,15 @@ async def login_state(request):
+ 
+ async def login_code(request):
+     data = await _body(request)
+-    await _account(request).sock.submit_code(str(data.get("code") or ""))
++    result = await _account(request).sock.submit_code(str(data.get("code") or ""))
+     await asyncio.sleep(2.5)
+-    return await login_state(request)
++    view = request.app[MANAGER].login_view(_account(request))
++    if isinstance(result, dict):
++        view["code_typed"] = bool(result.get("typed"))
++        # Foto da tela do TikTok com o código digitado (prova visual).
++        # Só na resposta desta chamada: não é gravada nem logada.
++        view["code_screenshot"] = _data_url(result.get("screenshot"), "image/jpeg")
++    return web.json_response(view)
+ 
+ 
+ async def login_press(request):
+diff --git a/tests/test_login_code.py b/tests/test_login_code.py
+new file mode 100644
+index 0000000..361688c
+--- /dev/null
++++ b/tests/test_login_code.py
+@@ -0,0 +1,52 @@
++import asyncio
++import unittest
++from tiksocket.errors import Unavailable
++from tiksocket.login import QRLogin, CODE_INPUTS_JS
++
++class Box:
++    def __init__(self, page): self.page = page
++    @property
++    def first(self): return self
++    async def click(self, timeout=None): self.page.clicked = True
++    async def fill(self, value, timeout=None): self.page.value = value
++    async def input_value(self, timeout=None): return self.page.value
++
++class Keyboard:
++    def __init__(self, page): self.page = page
++    async def type(self, text, delay=None): self.page.value = text
++    async def press(self, key): self.page.pressed.append(key)
++
++class Page:
++    def __init__(self, inputs=1, submit=1):
++        self.inputs, self.submit, self.value = inputs, submit, ""
++        self.pressed, self.clicked = [], False
++    def is_closed(self): return False
++    async def evaluate(self, js):
++        return self.inputs if js is CODE_INPUTS_JS else self.submit
++    def locator(self, sel): return Box(self)
++    @property
++    def keyboard(self): return Keyboard(self)
++    async def wait_for_timeout(self, ms): pass
++    async def screenshot(self, **kw): return b"jpeg"
++
++def login(page):
++    obj = QRLogin.__new__(QRLogin)
++    obj.page, obj.started, obj.ttl = page, 0, 300
++    return obj
++
++class TestSubmitCode(unittest.TestCase):
++    def test_codigo_digitado_e_foto(self):
++        page = Page()
++        result = asyncio.run(login(page).submit_code("12 3456"))
++        self.assertEqual(page.value, "123456")
++        self.assertTrue(result["typed"])
++        self.assertEqual(result["screenshot"], b"jpeg")
++
++    def test_sem_campo_falha_visivel(self):
++        page = Page(inputs=0)
++        with self.assertRaisesRegex(Unavailable, "NÃO foi enviado"):
++            asyncio.run(login(page).submit_code("123456"))
++        self.assertEqual(page.value, "")
++
++if __name__ == "__main__":
++    unittest.main()

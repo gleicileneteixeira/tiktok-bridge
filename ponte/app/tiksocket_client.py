@@ -106,7 +106,11 @@ class TikSocketClient:
         return self._request("POST", self._account_path("/login/qr"), {})
 
     def submit_code(self, code):
-        return self._request("POST", self._account_path("/login/code"), {"code": code})
+        # Timeout maior: o robô espera o campo aparecer, digita dígito a
+        # dígito, confere o valor, fotografa a tela e clica em verificar.
+        return self._request(
+            "POST", self._account_path("/login/code"), {"code": code}, timeout=60
+        )
 
     def tap(self, x, y, x2=None, y2=None):
         payload = {"x": x, "y": y}

@@ -7,6 +7,7 @@ Rotas:
 - GET  /login/screenshot  -> foto do quebra-cabeça (via TikSocket)
 - POST /login/email       -> toca na opção "Email" e pede o código por email
 - POST /login/code        -> envia o código de verificação ao TikTok
+- GET  /login/code-screenshot -> foto da tela do TikTok com o código digitado
 - POST /login/tap         -> arrasta no quebra-cabeça (coordenadas 0 a 1)
 - POST /login/press       -> clica um botão do TikTok pelo número
   (Email, Next... — sem coordenadas, não erra quando o modal muda de lugar)
@@ -58,6 +59,32 @@ def _esc(value):
     return html.escape(str(value if value is not None else ""))
 
 
+def _image_content_type(image):
+    """Tipo real da foto do quebra-cabeça, ou None se não for imagem.
+
+    Sem isso, uma resposta vazia/HTML do TikSocket era entregue como
+    "image/jpeg" e a página mostrava só o ícone de imagem quebrada,
+    sem nenhum aviso. PNG também é aceito (o TikSocket pode mudar o
+    formato da foto).
+    """
+    if not image or not isinstance(image, (bytes, bytearray)):
+        return None
+    data = bytes(image)
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _coords_validas(coords):
+    return all(0.0 <= value <= 1.0 for value in coords)
+
+
 class BridgeHTTPServer:
     def __init__(self, config, service):
         self.config = config
@@ -75,12 +102,14 @@ class BridgeHTTPServer:
 
             # -- helpers -------------------------------------------------
 
-            def _send(self, status, body, content_type="text/html; charset=utf-8"):
+            def _send(self, status, body, content_type="text/html; charset=utf-8", headers=None):
                 if isinstance(body, str):
                     body = body.encode("utf-8")
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
 
@@ -123,6 +152,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/login/screenshot":
                     self._handle_screenshot()
                     return
+                if parsed.path == "/login/code-screenshot":
+                    self._handle_code_screenshot()
+                    return
                 if parsed.path == "/":
                     self._handle_status_page()
                     return
@@ -148,7 +180,26 @@ class BridgeHTTPServer:
                     self._send(401, "<h1>Não autorizado</h1><p>Abra a página com o token.</p>")
                     return
                 view = service.login_display()
-                self._send(200, render_status_page(service, view, self._token_suffix()))
+                query = parse_qs(urlparse(self.path).query)
+                notice = None
+                if (query.get("code_sent") or [""])[0] == "1":
+                    # Só o fato do envio volta na URL — nunca o código.
+                    notice = (
+                        "✓ Código enviado. Aguarde a confirmação do TikTok "
+                        "e atualize a página se o estado não mudar."
+                    )
+                elif (query.get("puzzle_sent") or [""])[0] == "1":
+                    notice = (
+                        "✓ Arraste do quebra-cabeça enviado. Aguarde a "
+                        "confirmação do TikTok e atualize a página se o "
+                        "estado não mudar."
+                    )
+                self._send(
+                    200,
+                    render_status_page(
+                        service, view, self._token_suffix(), notice=notice
+                    ),
+                )
 
             def _handle_login_state(self):
                 """GET /login: estado do login em JSON, para o Chatwoot
@@ -192,15 +243,41 @@ class BridgeHTTPServer:
                 for attempt in range(2):
                     try:
                         image = service.tiktok.puzzle_screenshot()
+                        content_type = _image_content_type(image)
+                        if content_type is None:
+                            raise ValueError("foto do quebra-cabeça vazia ou inválida")
                     except Exception as exc:  # noqa: BLE001
                         last_exc = exc
                         if attempt == 0:
                             time.sleep(1)
                         continue
-                    self._send(200, image, "image/jpeg")
+                    self._send(
+                        200,
+                        image,
+                        content_type,
+                        headers={"Cache-Control": "no-store"},
+                    )
                     return
                 self._send_json(
                     502, {"error": f"screenshot_unavailable: {last_exc}"}
+                )
+
+            def _handle_code_screenshot(self):
+                """Foto da tela do TikTok com o código digitado (prova
+                visual do envio). Só em memória na ponte, com token e
+                sem cache; o código nunca vai para log."""
+                if not self._status_token_ok():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                image = service.code_screenshot_image()
+                if not image:
+                    self._send_json(404, {"error": "no_code_screenshot"})
+                    return
+                self._send(
+                    200,
+                    image,
+                    _image_content_type(image) or "image/jpeg",
+                    headers={"Cache-Control": "no-store"},
                 )
 
             @staticmethod
@@ -250,16 +327,17 @@ class BridgeHTTPServer:
                     if not isinstance(payload, dict):
                         self._send_json(400, {"error": "invalid_json"})
                         return
+                    result = None
                     try:
                         if path == "/login/code":
                             code = str(payload.get("code") or "").strip()
                             if not code:
                                 self._send_json(400, {"error": "missing_code"})
                                 return
-                            service.tiktok.submit_code(code)
+                            result = service.submit_code(code)
                         elif path == "/login/tap":
                             coords = self._parse_tap_json(payload)
-                            if coords is None:
+                            if coords is None or not _coords_validas(coords):
                                 self._send_json(400, {"error": "invalid_numbers"})
                                 return
                             service.tiktok.tap(*coords)
@@ -277,23 +355,45 @@ class BridgeHTTPServer:
                     except Exception as exc:  # noqa: BLE001
                         self._send_json(502, {"error": str(exc)})
                         return
-                    self._send_json(200, {"ok": True})
+                    payload_out = {"ok": True}
+                    if isinstance(result, dict):
+                        payload_out.update(result)
+                    self._send_json(200, payload_out)
                     return
                 # Modo formulário (página de status): comportamento antigo.
                 form = parse_qs(body.decode("utf-8", "replace"))
                 try:
                     if path == "/login/code":
                         code = (form.get("code") or [""])[0].strip()
-                        service.tiktok.submit_code(code)
+                        if not code:
+                            self._send(
+                                400,
+                                "<h1>Faltou o código</h1>"
+                                "<p>Digite o código recebido e envie de novo.</p>"
+                                f'<p><a href="/{self._token_suffix()}">Voltar</a></p>',
+                            )
+                            return
+                        service.submit_code(code)
                     elif path == "/login/tap":
                         x = float((form.get("x") or ["0.5"])[0])
                         y = float((form.get("y") or ["0.5"])[0])
                         x2_raw = (form.get("x2") or [""])[0]
                         y2_raw = (form.get("y2") or [""])[0]
-                        if x2_raw:
-                            service.tiktok.tap(x, y, float(x2_raw), float(y2_raw or "0.5"))
-                        else:
-                            service.tiktok.tap(x, y)
+                        coords = (
+                            (x, y, float(x2_raw), float(y2_raw or "0.5"))
+                            if x2_raw
+                            else (x, y)
+                        )
+                        if not _coords_validas(coords):
+                            self._send(
+                                400,
+                                "<h1>✗ Posição inválida</h1>"
+                                "<p>As coordenadas vão de 0 a 1. "
+                                "Arraste na imagem e tente de novo.</p>"
+                                f'<p><a href="/{self._token_suffix()}">Voltar</a></p>',
+                            )
+                            return
+                        service.tiktok.tap(*coords)
                     elif path == "/login/press":
                         service.tiktok.press(int((form.get("index") or ["0"])[0]))
                     elif path == "/login/qr":
@@ -301,7 +401,19 @@ class BridgeHTTPServer:
                     elif path == "/login/email":
                         service.tap_email_option()
                 except Exception as exc:  # noqa: BLE001
-                    self._send(502, f"<h1>Erro</h1><p>{_esc(exc)}</p>")
+                    self._send(
+                        502,
+                        "<h1>✗ Não deu certo</h1>"
+                        f"<p>{_esc(exc)}</p>"
+                        "<p>Confira e tente de novo.</p>"
+                        f'<p><a href="/{self._token_suffix()}">Voltar</a></p>',
+                    )
+                    return
+                if path in ("/login/code", "/login/tap"):
+                    suffix = self._token_suffix()
+                    separator = "&" if suffix else "?"
+                    flag = "code_sent=1" if path == "/login/code" else "puzzle_sent=1"
+                    self._redirect(f"/{suffix}{separator}{flag}")
                     return
                 self._redirect("/" + self._token_suffix())
 
@@ -377,9 +489,14 @@ class BridgeHTTPServer:
         server.serve_forever()
 
 
-def render_status_page(service, view, token_suffix):
+def render_status_page(service, view, token_suffix, notice=None):
     """Página simples, pensada para abrir no celular (é por ela que o QR é
-    escaneado). Sem JavaScript, sem dependência externa."""
+    escaneado). Sem dependência externa; o JavaScript embutido só mostra
+    o código sendo digitado e o estado do envio (verificando/sucesso/
+    erro) e o arraste do quebra-cabeça direto na imagem (marcadores,
+    posição, enviando/sucesso/erro) — sem ele, os formulários continuam
+    funcionando pelo redirect.
+    O código nunca vai para log nem para a URL."""
     state = _esc(view.get("state") or service.connection)
     status = _esc(view.get("status") or "")
     profile = view.get("profile") or {}
@@ -454,22 +571,53 @@ def render_status_page(service, view, token_suffix):
         # TikTok (a tela de código já pode estar aberta enquanto o estado
         # ainda diz "qr") — e sem o campo não há como enviar o código.
         prompt_html += (
-            '<form method="post" action="/login/code' + token_suffix + '">'
+            '<form id="code-form" method="post" action="/login/code' + token_suffix + '">'
             '<label>Código recebido por SMS ou e-mail: '
-            '<input name="code" inputmode="numeric" autocomplete="one-time-code"></label> '
-            '<button type="submit">Enviar código</button></form>'
+            '<input id="code-input" name="code" inputmode="numeric" '
+            'autocomplete="one-time-code"></label> '
+            '<button id="code-button" type="submit">Enviar código</button>'
+            '<p id="code-echo" class="code-echo" aria-live="polite">'
+            "Digite o código: ele aparece aqui para você conferir.</p>"
+            '<p id="code-status" class="code-status" aria-live="polite"></p>'
+            "</form>"
+            '<div id="code-proof"></div>'
         )
+        if service.code_screenshot_image():
+            prompt_html += (
+                "<h3>Foto da tela do TikTok com o código digitado</h3>"
+                "<p>Prova do envio: é a tela do robô no TikTok, com o "
+                "código já digitado lá dentro.</p>"
+                f'<img src="/login/code-screenshot{token_suffix}" '
+                'alt="Tela do TikTok com o código de verificação digitado" '
+                'class="captcha">'
+            )
         if prompt.get("captcha") or prompt.get("has_screenshot"):
             prompt_html += (
-                '<p>Quebra-cabeça: arraste a peça até o buraco. Veja a foto e informe '
-                "as coordenadas (0 a 1) de onde a peça está e para onde ela vai.</p>"
-                f'<img src="/login/screenshot{token_suffix}" alt="Quebra-cabeça" class="captcha">'
-                '<form method="post" action="/login/tap' + token_suffix + '">'
-                '<label>De x: <input name="x" value="0.3" size="4"></label> '
-                '<label>y: <input name="y" value="0.5" size="4"></label><br>'
-                '<label>Para x: <input name="x2" value="0.7" size="4"></label> '
-                '<label>y: <input name="y2" value="0.5" size="4"></label> '
-                '<button type="submit">Arrastar</button></form>'
+                "<h3>Quebra-cabeça</h3>"
+                "<p><strong>Toque na peça, arraste até o buraco e solte.</strong> "
+                "O marcador azul mostra onde começou e o rosa onde soltou. "
+                "Depois toque em <strong>Arrastar peça</strong> para enviar.</p>"
+                '<p id="puzzle-loading" class="code-status verificando" aria-live="polite">'
+                "⏳ Carregando a imagem do quebra-cabeça...</p>"
+                '<div id="puzzle-stage" class="puzzle-stage">'
+                f'<img id="puzzle-img" src="/login/screenshot{token_suffix}" '
+                'alt="Quebra-cabeça do TikTok: arraste a peça até o buraco" draggable="false">'
+                '<svg class="puzzle-line" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">'
+                '<line id="puzzle-line" x1="0" y1="0" x2="0" y2="0" style="display:none"></line></svg>'
+                '<span id="puzzle-start" class="puzzle-marker puzzle-start" style="display:none">1</span>'
+                '<span id="puzzle-end" class="puzzle-marker puzzle-end" style="display:none">2</span>'
+                "</div>"
+                '<p id="puzzle-position" class="puzzle-position" aria-live="polite">'
+                "Posição: ainda não arrastou. Toque na peça e arraste até o buraco.</p>"
+                '<p id="puzzle-status" class="code-status" aria-live="polite"></p>'
+                '<button id="puzzle-retry" type="button" style="display:none">'
+                "Carregar a imagem de novo</button>"
+                '<form id="puzzle-form" method="post" action="/login/tap' + token_suffix + '">'
+                '<label>De x: <input id="puzzle-x" name="x" value="0.3" size="4"></label> '
+                '<label>y: <input id="puzzle-y" name="y" value="0.5" size="4"></label><br>'
+                '<label>Para x: <input id="puzzle-x2" name="x2" value="0.7" size="4"></label> '
+                '<label>y: <input id="puzzle-y2" name="y2" value="0.5" size="4"></label> '
+                '<button id="puzzle-button" type="submit">Arrastar peça</button></form>'
             )
 
     error_html = f'<p style="color:#f87171;">Erro: {_esc(error)}</p>' if error else ""
@@ -486,6 +634,372 @@ def render_status_page(service, view, token_suffix):
         )
     counters = service.counters
     lines = "".join(f"<li>{_esc(line)}</li>" for line in reversed(service.recent_lines))
+    notice_html = (
+        f'<p class="code-status ok">{_esc(notice)}</p>' if notice else ""
+    )
+    # Script embutido (sem dependência): ecoa o código digitado para a
+    # pessoa conferir dígito a dígito, mostra "verificando" durante o
+    # envio e sucesso/erro ao terminar, sem recarregar a página e sem
+    # deixar clicar duas vezes. O código só aparece nesta tela — não é
+    # gravado em log, URL nem armazenamento do navegador.
+    page_script = """
+<script>
+(function () {
+  var form = document.getElementById('code-form');
+  var input = document.getElementById('code-input');
+  var button = document.getElementById('code-button');
+  var echo = document.getElementById('code-echo');
+  var status = document.getElementById('code-status');
+  var busy = false;
+  var puzzleBusy = false;
+  var puzzleDragging = false;
+  function codeValue() { return input ? input.value.replace(/\\s+/g, '') : ''; }
+  function showEcho() {
+    if (!echo || !input) return;
+    var code = codeValue();
+    if (!code) {
+      echo.textContent = 'Digite o código: ele aparece aqui para você conferir.';
+      return;
+    }
+    echo.textContent = 'Você digitou: ' + code.split('').join(' ') +
+      ' (' + code.length + (code.length === 1 ? ' dígito' : ' dígitos') + ')';
+  }
+  function showStatus(text, kind) {
+    if (!status) return;
+    status.textContent = text;
+    status.className = 'code-status' + (kind ? ' ' + kind : '');
+  }
+  if (form && input && button && window.fetch) {
+    input.addEventListener('input', showEcho);
+    showEcho();
+    form.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (busy) return;
+      var code = codeValue();
+      if (!code) {
+        showStatus('✗ Faltou o código: digite o código recebido e envie de novo.', 'erro');
+        input.focus();
+        return;
+      }
+      busy = true;
+      input.disabled = true;
+      button.disabled = true;
+      button.textContent = 'Verificando...';
+      showStatus('⏳ Verificando o código ' + code.split('').join(' ') +
+        '... aguarde, não clique de novo.', 'verificando');
+      fetch(form.action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: code })
+      }).then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          if (response.ok && data.ok) {
+            var hora = new Date().toLocaleTimeString('pt-BR');
+            showStatus('✓ Código ' + code.split('').join(' ') +
+              ' enviado às ' + hora + '. Aguarde a confirmação do TikTok; ' +
+              'se o estado não mudar, toque em Atualizar.', 'ok');
+            button.textContent = 'Código enviado ✓';
+            if (data.has_code_screenshot) {
+              var proof = document.getElementById('code-proof');
+              if (proof) {
+                var sep = form.action.indexOf('?') >= 0 ? '&' : '?';
+                proof.innerHTML = '<h3>Foto da tela do TikTok com o código digitado</h3>' +
+                  '<p>Prova do envio: é a tela do robô no TikTok, com o código já digitado lá dentro.</p>' +
+                  '<img alt="Tela do TikTok com o código de verificação digitado" ' +
+                  'class="captcha">';
+                proof.querySelector('img').src =
+                  form.action.replace('/login/code', '/login/code-screenshot') +
+                  sep + 't=' + Date.now();
+              }
+            }
+            return;
+          }
+          throw new Error(data.error || ('resposta ' + response.status));
+        });
+      }).catch(function (error) {
+        busy = false;
+        input.disabled = false;
+        button.disabled = false;
+        button.textContent = 'Enviar código';
+        showStatus('✗ Não foi aceito: ' + error.message +
+          '. Confira os dígitos acima e tente de novo.', 'erro');
+        input.focus();
+      });
+    });
+  }
+
+  // Quebra-cabeça: imagem com carregamento/erro visível e nova
+  // tentativa, arrastar direto na foto (marcadores 1 e 2 + posição em
+  // %), e envio com verificando/sucesso/erro sem recarregar. Só as
+  // coordenadas vão no pedido — nenhum código, nada em log da página.
+  var puzzleImg = document.getElementById('puzzle-img');
+  var puzzleStage = document.getElementById('puzzle-stage');
+  var puzzleLoading = document.getElementById('puzzle-loading');
+  var puzzleRetry = document.getElementById('puzzle-retry');
+  var puzzleForm = document.getElementById('puzzle-form');
+  var puzzleButton = document.getElementById('puzzle-button');
+  var puzzlePosition = document.getElementById('puzzle-position');
+  var puzzleStatus = document.getElementById('puzzle-status');
+  var puzzleStartMark = document.getElementById('puzzle-start');
+  var puzzleEndMark = document.getElementById('puzzle-end');
+  var puzzleLine = document.getElementById('puzzle-line');
+  var puzzleInputs = {
+    x: document.getElementById('puzzle-x'),
+    y: document.getElementById('puzzle-y'),
+    x2: document.getElementById('puzzle-x2'),
+    y2: document.getElementById('puzzle-y2')
+  };
+  var puzzleLoaded = false;
+  var puzzleAttempts = 0;
+  var puzzleFrom = null;
+  var puzzleTo = null;
+  function puzzlePct(value) { return Math.round(value * 100) + '%'; }
+  function puzzleShowStatus(text, kind) {
+    if (!puzzleStatus) return;
+    puzzleStatus.textContent = text;
+    puzzleStatus.className = 'code-status' + (kind ? ' ' + kind : '');
+  }
+  function puzzleShowLoading(text, kind) {
+    if (!puzzleLoading) return;
+    puzzleLoading.textContent = text;
+    puzzleLoading.className = 'code-status ' + (kind || 'verificando');
+  }
+  function puzzlePlace(mark, point) {
+    if (!mark || !point) return;
+    mark.style.display = 'block';
+    mark.style.left = (point.x * 100) + '%';
+    mark.style.top = (point.y * 100) + '%';
+  }
+  function puzzleDraw() {
+    puzzlePlace(puzzleStartMark, puzzleFrom);
+    puzzlePlace(puzzleEndMark, puzzleTo);
+    if (puzzleLine && puzzleFrom && puzzleTo) {
+      puzzleLine.style.display = '';
+      puzzleLine.setAttribute('x1', puzzleFrom.x * 100);
+      puzzleLine.setAttribute('y1', puzzleFrom.y * 100);
+      puzzleLine.setAttribute('x2', puzzleTo.x * 100);
+      puzzleLine.setAttribute('y2', puzzleTo.y * 100);
+    }
+    if (puzzleFrom && puzzleInputs.x) {
+      puzzleInputs.x.value = puzzleFrom.x.toFixed(3);
+      puzzleInputs.y.value = puzzleFrom.y.toFixed(3);
+    }
+    if (puzzleTo && puzzleInputs.x2) {
+      puzzleInputs.x2.value = puzzleTo.x.toFixed(3);
+      puzzleInputs.y2.value = puzzleTo.y.toFixed(3);
+    }
+  }
+  function puzzleDistance() {
+    if (!puzzleFrom || !puzzleTo) return 0;
+    var dx = puzzleTo.x - puzzleFrom.x;
+    var dy = puzzleTo.y - puzzleFrom.y;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+  function puzzlePoint(event) {
+    var rect = puzzleStage.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height))
+    };
+  }
+  function puzzleLoadImage() {
+    if (!puzzleImg) return;
+    puzzleLoaded = false;
+    puzzleAttempts += 1;
+    if (puzzleRetry) puzzleRetry.style.display = 'none';
+    puzzleImg.style.opacity = '0.35';
+    puzzleShowLoading('⏳ Carregando a imagem do quebra-cabeça... tentativa ' +
+      puzzleAttempts + ' de 3. Aguarde a imagem aparecer.');
+    var base = puzzleImg.getAttribute('data-src') || puzzleImg.src;
+    puzzleImg.setAttribute('data-src', base);
+    puzzleImg.src = base + (base.indexOf('?') >= 0 ? '&' : '?') +
+      'foto=' + Date.now();
+  }
+  if (puzzleImg && puzzleStage && puzzleForm && window.fetch) {
+    if (puzzleButton) puzzleButton.disabled = true;
+    puzzleImg.addEventListener('load', function () {
+      puzzleLoaded = true;
+      puzzleImg.style.opacity = '1';
+      if (puzzleRetry) puzzleRetry.style.display = 'none';
+      puzzleShowLoading('✓ Imagem do quebra-cabeça carregada. ' +
+        'Toque na peça, arraste até o buraco e solte.', 'ok');
+    });
+    puzzleImg.addEventListener('error', function () {
+      puzzleLoaded = false;
+      puzzleImg.style.opacity = '0.35';
+      if (puzzleAttempts < 3) {
+        puzzleShowLoading('⚠ A imagem não carregou. Tentando de novo...', 'erro');
+        window.setTimeout(puzzleLoadImage, 1500);
+      } else {
+        puzzleShowLoading('✗ A imagem do quebra-cabeça não carregou. ' +
+          'Toque em “Carregar a imagem de novo”.', 'erro');
+        if (puzzleRetry) puzzleRetry.style.display = '';
+      }
+    });
+    if (puzzleImg.complete && puzzleImg.naturalWidth > 0) {
+      puzzleLoaded = true;
+      puzzleShowLoading('✓ Imagem do quebra-cabeça carregada. ' +
+        'Toque na peça, arraste até o buraco e solte.', 'ok');
+    } else if (puzzleImg.complete) {
+      puzzleLoadImage();
+    } else {
+      puzzleAttempts = 1;
+      puzzleShowLoading('⏳ Carregando a imagem do quebra-cabeça... ' +
+        'tentativa 1 de 3. Aguarde a imagem aparecer.');
+    }
+    if (puzzleRetry) {
+      puzzleRetry.addEventListener('click', function () {
+        puzzleBusy = false;
+        puzzleAttempts = 0;
+        Object.keys(puzzleInputs).forEach(function (key) {
+          puzzleInputs[key].disabled = false;
+        });
+        puzzleFrom = null;
+        puzzleTo = null;
+        if (puzzleStartMark) puzzleStartMark.style.display = 'none';
+        if (puzzleEndMark) puzzleEndMark.style.display = 'none';
+        if (puzzleLine) puzzleLine.style.display = 'none';
+        if (puzzleButton) {
+          puzzleButton.disabled = true;
+          puzzleButton.textContent = 'Arrastar peça';
+        }
+        puzzleShowStatus('', '');
+        if (puzzlePosition) {
+          puzzlePosition.textContent =
+            'Posição: ainda não arrastou. Toque na peça e arraste até o buraco.';
+        }
+        puzzleLoadImage();
+      });
+    }
+    puzzleStage.addEventListener('pointerdown', function (event) {
+      if (puzzleBusy) return;
+      if (!puzzleLoaded) {
+        puzzleShowStatus('⚠ Aguarde a imagem carregar para arrastar a peça.', 'erro');
+        return;
+      }
+      event.preventDefault();
+      puzzleDragging = true;
+      puzzleFrom = puzzlePoint(event);
+      puzzleTo = puzzleFrom;
+      if (puzzleStage.setPointerCapture) {
+        try { puzzleStage.setPointerCapture(event.pointerId); } catch (e) {}
+      }
+      puzzleDraw();
+      puzzleShowStatus('', '');
+      if (puzzlePosition) {
+        puzzlePosition.textContent = 'Começou na peça: ' +
+          puzzlePct(puzzleFrom.x) + ' da esquerda, ' + puzzlePct(puzzleFrom.y) +
+          ' do topo. Agora arraste até o buraco e solte.';
+      }
+    });
+    puzzleStage.addEventListener('pointermove', function (event) {
+      if (!puzzleDragging || puzzleBusy) return;
+      event.preventDefault();
+      puzzleTo = puzzlePoint(event);
+      puzzleDraw();
+      if (puzzlePosition) {
+        puzzlePosition.textContent = 'Arrastando: da peça (' +
+          puzzlePct(puzzleFrom.x) + ', ' + puzzlePct(puzzleFrom.y) +
+          ') até (' + puzzlePct(puzzleTo.x) + ', ' + puzzlePct(puzzleTo.y) +
+          '). Solte no buraco.';
+      }
+    });
+    function puzzleFinish(event) {
+      if (!puzzleDragging) return;
+      puzzleDragging = false;
+      if (event && event.clientX !== undefined) puzzleTo = puzzlePoint(event);
+      puzzleDraw();
+      if (puzzleDistance() < 0.02) {
+        if (puzzleButton) puzzleButton.disabled = true;
+        puzzleShowStatus('✗ Arraste um pouco mais: toque na peça, ' +
+          'arraste até o buraco e solte.', 'erro');
+        return;
+      }
+      if (puzzleButton) puzzleButton.disabled = false;
+      if (puzzlePosition) {
+        puzzlePosition.textContent = 'Posição marcada: da peça (' +
+          puzzlePct(puzzleFrom.x) + ', ' + puzzlePct(puzzleFrom.y) +
+          ') até o buraco (' + puzzlePct(puzzleTo.x) + ', ' +
+          puzzlePct(puzzleTo.y) + ').';
+      }
+      puzzleShowStatus('✓ Posição marcada. Toque em “Arrastar peça” ' +
+        'para enviar esse arraste.', 'ok');
+    }
+    puzzleStage.addEventListener('pointerup', puzzleFinish);
+    puzzleStage.addEventListener('pointercancel', puzzleFinish);
+    puzzleForm.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (puzzleBusy) return;
+      var coords = {
+        x: parseFloat(puzzleInputs.x.value),
+        y: parseFloat(puzzleInputs.y.value),
+        x2: parseFloat(puzzleInputs.x2.value),
+        y2: parseFloat(puzzleInputs.y2.value)
+      };
+      var valid = [coords.x, coords.y, coords.x2, coords.y2].every(function (v) {
+        return isFinite(v) && v >= 0 && v <= 1;
+      });
+      if (!valid || !puzzleFrom || puzzleDistance() < 0.02) {
+        puzzleShowStatus('✗ Falta marcar a posição: arraste a peça ' +
+          'na imagem até o buraco e solte.', 'erro');
+        return;
+      }
+      puzzleBusy = true;
+      puzzleButton.disabled = true;
+      puzzleButton.textContent = 'Enviando arraste...';
+      Object.keys(puzzleInputs).forEach(function (key) {
+        puzzleInputs[key].disabled = true;
+      });
+      puzzleShowStatus('⏳ Enviando o arraste da peça (' +
+        puzzlePct(coords.x) + ', ' + puzzlePct(coords.y) + ') até (' +
+        puzzlePct(coords.x2) + ', ' + puzzlePct(coords.y2) +
+        ')... aguarde, não clique de novo.', 'verificando');
+      fetch(puzzleForm.action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(coords)
+      }).then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          if (response.ok && data.ok) {
+            var hora = new Date().toLocaleTimeString('pt-BR');
+            puzzleShowStatus('✓ Arraste enviado às ' + hora +
+              '. Aguarde a confirmação do TikTok; se o quebra-cabeça ' +
+              'continuar, toque em “Carregar a imagem de novo” e arraste ' +
+              'na imagem nova.', 'ok');
+            puzzleButton.textContent = 'Arraste enviado ✓';
+            if (puzzleRetry) puzzleRetry.style.display = '';
+            return;
+          }
+          throw new Error(data.error || ('resposta ' + response.status));
+        });
+      }).catch(function (error) {
+        puzzleBusy = false;
+        puzzleButton.disabled = false;
+        puzzleButton.textContent = 'Arrastar peça';
+        Object.keys(puzzleInputs).forEach(function (key) {
+          puzzleInputs[key].disabled = false;
+        });
+        puzzleShowStatus('✗ Não foi aceito: ' + error.message +
+          '. A posição continua marcada; tente enviar de novo ou ' +
+          'arraste de novo na imagem.', 'erro');
+      });
+    });
+  }
+  // Atualiza sozinha a cada 15 s, mas nunca enquanto algo estiver
+  // sendo digitado, verificando ou com sucesso/erro na tela.
+  setInterval(function () {
+    if (busy || puzzleBusy || puzzleDragging) return;
+    // Com quebra-cabeça na tela, nunca recarregar sozinha: a foto
+    // mudaria no meio do arraste. O aviso de sucesso pede Atualizar.
+    if (puzzleImg) return;
+    var active = document.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return;
+    if (codeValue()) return;
+    if (status && status.textContent) return;
+    window.location.reload();
+  }, 15000);
+})();
+</script>"""
 
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
@@ -518,6 +1032,20 @@ img.captcha {{ width: 100%; max-width: 480px; display: block; border-radius: 16p
 .log li {{ padding: 8px 0; border-top: 1px solid #23232b; margin: 0; }}
 .log li:first-child {{ border-top: 0; }}
 a.refresh {{ display: inline-flex; align-items: center; min-height: 44px; padding: 10px 16px; background: #1a1a21; border: 1px solid #2e2e38; border-radius: 12px; color: #fff; text-decoration: none; font-weight: 600; }}
+.code-echo {{ font-family: ui-monospace, monospace; font-size: 1.25rem; font-weight: 700; letter-spacing: 0.05em; margin: 0.25em 0; color: #fff; }}
+.code-status {{ font-weight: 700; padding: 0.5em; border-radius: 0.4em; display: none; }}
+.code-status.verificando {{ display: block; background: #422006; color: #fde68a; border: 1px solid #92400e; }}
+.code-status.ok {{ display: block; background: #052e16; color: #86efac; border: 1px solid #166534; }}
+.code-status.erro {{ display: block; background: #450a0a; color: #fca5a5; border: 1px solid #991b1b; }}
+button:disabled, input:disabled {{ opacity: 0.6; cursor: wait; }}
+.puzzle-stage {{ position: relative; width: 100%; max-width: 480px; min-height: 180px; background: #111827; border: 2px solid #2e2e38; border-radius: 16px; overflow: hidden; touch-action: none; }}
+.puzzle-stage img {{ display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; cursor: crosshair; }}
+.puzzle-line {{ position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }}
+.puzzle-line line {{ stroke: #ec4899; stroke-width: 1.2; stroke-dasharray: 3 2; }}
+.puzzle-marker {{ position: absolute; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%; color: #fff; font-weight: 800; line-height: 30px; text-align: center; pointer-events: none; border: 2px solid #fff; box-shadow: 0 1px 6px rgba(0,0,0,.55); }}
+.puzzle-start {{ background: #2563eb; }}
+.puzzle-end {{ background: #db2777; }}
+.puzzle-position {{ font-weight: 700; font-size: 1.05rem; color: #fff; }}
 @media (max-width: 480px) {{ main {{ padding: 16px 12px 32px; }} button {{ width: 100%; margin-right: 0; }} form[style] button {{ width: auto; }} }}
 </style>
 </head>
@@ -528,6 +1056,7 @@ a.refresh {{ display: inline-flex; align-items: center; min-height: 44px; paddin
 <p><strong>{state_text}</strong>{f" ({status})" if status else ""}</p>
 {f"<p>Conta: @{username}</p>" if username else ""}
 {inbox_html}
+{notice_html}
 {error_html}
 {qr_html}
 {prompt_html}
@@ -550,5 +1079,6 @@ a.refresh {{ display: inline-flex; align-items: center; min-height: 44px; paddin
 </section>
 <p><a class="refresh" href="/{token_suffix}">Atualizar</a></p>
 </main>
+{page_script}
 </body>
 </html>"""

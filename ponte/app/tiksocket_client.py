@@ -10,9 +10,19 @@ Formas exatas conferidas no código do TikSocket 0.2.0 (server/app.py):
 """
 
 import json
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# Teto do envio do código, maior que a soma dos tetos internos do robô
+# no pior caminho: esperar o campo aparecer (~10 s) + digitar/conferir
+# (~15 s) + foto-prova mascarada (~3 s) + esperar o botão habilitar
+# (~5 s) + clique (~5 s) + aguardar o desfecho na tela (~4 s) + espera
+# de mudança de estado no servidor do robô (~6 s) ≈ 48 s. 90 s dá
+# margem de rede sem cortar um envio que ainda está acontecendo —
+# cortar no meio faria a pessoa clicar de novo e disputar a tela.
+SUBMIT_CODE_TIMEOUT_SECONDS = 90
 
 
 class TikSocketError(Exception):
@@ -107,10 +117,39 @@ class TikSocketClient:
 
     def submit_code(self, code):
         # Timeout maior: o robô espera o campo aparecer, digita dígito a
-        # dígito, confere o valor, fotografa a tela e clica em verificar.
-        return self._request(
-            "POST", self._account_path("/login/code"), {"code": code}, timeout=60
-        )
+        # dígito, confere o valor, fotografa a tela (mascarada), espera
+        # o botão habilitar, clica e aguarda o desfecho. Se mesmo assim
+        # estourar, o envio pode ter acontecido do lado do robô: a
+        # mensagem manda NÃO clicar de novo e conferir o estado.
+        try:
+            return self._request(
+                "POST",
+                self._account_path("/login/code"),
+                {"code": code},
+                timeout=SUBMIT_CODE_TIMEOUT_SECONDS,
+            )
+        except (TimeoutError, socket.timeout) as exc:
+            raise TikSocketError(
+                0,
+                "timeout",
+                "o robô demorou demais para confirmar o envio do código "
+                "— ele pode ter sido enviado. NÃO clique de novo: aguarde "
+                "um minuto e atualize a página para ver o estado",
+            ) from exc
+        except urllib.error.URLError as exc:
+            reason = getattr(exc, "reason", None)
+            if isinstance(reason, (TimeoutError, socket.timeout)) or (
+                "timed out" in str(reason).lower()
+            ):
+                raise TikSocketError(
+                    0,
+                    "timeout",
+                    "o robô demorou demais para confirmar o envio do "
+                    "código — ele pode ter sido enviado. NÃO clique de "
+                    "novo: aguarde um minuto e atualize a página para "
+                    "ver o estado",
+                ) from exc
+            raise
 
     def tap(self, x, y, x2=None, y2=None):
         payload = {"x": x, "y": y}

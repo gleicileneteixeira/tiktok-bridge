@@ -27,7 +27,12 @@ from app.config import Config  # noqa: E402
 from app.server import BridgeHTTPServer, verify_signature  # noqa: E402
 from app.service import BridgeService  # noqa: E402
 from app.store import Store, decrypt_secret, encrypt_secret  # noqa: E402
-from app.tiksocket_client import parse_sse_lines  # noqa: E402
+from app.tiksocket_client import (  # noqa: E402
+    SUBMIT_CODE_TIMEOUT_SECONDS,
+    TikSocketClient,
+    TikSocketError,
+    parse_sse_lines,
+)
 
 
 def _test_config(**overrides):
@@ -864,16 +869,21 @@ class TestLoginJson(unittest.TestCase):
         tiktok.submit_code.return_value = {
             "state": "verify",
             "code_typed": True,
+            "clicked": True,
+            "clicked_via": "Enviar código",
+            "outcome": "accepted_or_advanced",
             "code_screenshot": "data:image/jpeg;base64,/9j/2Q==",
         }
         status, body = self._post_json_body(port, "/login/code", {"code": "123456"})
         self.assertEqual(status, 200)
         self.assertTrue(body["ok"])
         self.assertTrue(body["code_typed"])
+        self.assertTrue(body["clicked"])
+        self.assertEqual(body["outcome"], "accepted_or_advanced")
         self.assertTrue(body["has_code_screenshot"])
         tiktok.submit_code.assert_called_once_with("123456")
         # Evento visível na página, sem o código registrado.
-        self.assertTrue(any("digitado na tela do TikTok" in line
+        self.assertTrue(any("digitado e confirmado no TikTok" in line
                             for line in service.recent_lines))
         self.assertFalse(any("123456" in line for line in service.recent_lines))
         # Foto-prova servida com token, sem cache.
@@ -958,6 +968,12 @@ class TestLoginJson(unittest.TestCase):
 
     def test_post_form_code_mantem_redirect(self):
         _, tiktok, port = self._start_server()
+        tiktok.submit_code.return_value = {
+            "state": "open",
+            "code_typed": True,
+            "clicked": True,
+            "outcome": "accepted_or_advanced",
+        }
         status, headers, _ = _http(
             "POST",
             port,
@@ -1128,6 +1144,207 @@ class TestLoginJson(unittest.TestCase):
         status, _, data = _http("GET", port, "/login/screenshot")
         self.assertEqual(status, 401)
         self.assertEqual(json.loads(data), {"error": "unauthorized"})
+
+
+class TestCliqueCodigo(unittest.TestCase):
+    """Clique do código verificável: sucesso só com digitação + clique
+    confirmados pelo robô; sem fantasma de QR/prompt entre estados;
+    duplo toque não disputa a tela do TikTok."""
+
+    def test_robo_velho_sem_clicked_e_erro_visivel(self):
+        service, _, tiktok, _ = _service()
+        # Robô antigo: digitou (ou diz que digitou) mas não confirma
+        # clique nenhum — antes a página dizia "enviado ✓".
+        tiktok.submit_code.return_value = {"state": "verify", "code_typed": True}
+        with self.assertRaisesRegex(RuntimeError, "atualize a ponte e o robô juntos"):
+            service.submit_code("123456")
+        self.assertTrue(any("NÃO enviado" in line for line in service.recent_lines))
+        self.assertFalse(any("123456" in line for line in service.recent_lines))
+
+    def test_sem_code_typed_e_erro(self):
+        service, _, tiktok, _ = _service()
+        tiktok.submit_code.return_value = {"state": "verify", "clicked": True}
+        with self.assertRaisesRegex(RuntimeError, "NÃO foi confirmado"):
+            service.submit_code("123456")
+
+    def test_clicked_false_erro_e_foto_guardada(self):
+        service, _, tiktok, _ = _service()
+        tiktok.submit_code.return_value = {
+            "state": "verify",
+            "code_typed": True,
+            "clicked": False,
+            "outcome": "not_sent",
+            "error": "botão de confirmação não encontrado — o código NÃO foi enviado",
+            "code_screenshot": "data:image/jpeg;base64,/9j/2Q==",
+        }
+        with self.assertRaisesRegex(RuntimeError, "NÃO foi enviado"):
+            service.submit_code("123456")
+        # Foto-prova mascarada fica para a página mostrar onde parou.
+        self.assertTrue(service.code_screenshot_image())
+
+    def test_sucesso_completo_devolve_clique_e_desfecho(self):
+        service, _, tiktok, _ = _service()
+        tiktok.submit_code.return_value = {
+            "state": "open",
+            "status": "open",
+            "profile": {"username": "maria"},
+            "code_typed": True,
+            "clicked": True,
+            "clicked_via": "Enviar código",
+            "outcome": "accepted_or_advanced",
+        }
+        result = service.submit_code("123456")
+        self.assertTrue(result["clicked"])
+        self.assertEqual(result["clicked_via"], "Enviar código")
+        self.assertEqual(result["outcome"], "accepted_or_advanced")
+        self.assertEqual(result["profile"], {"username": "maria"})
+
+    def test_codigo_recusado_nao_e_erro_de_envio(self):
+        service, _, tiktok, _ = _service()
+        tiktok.submit_code.return_value = {
+            "state": "verify",
+            "code_typed": True,
+            "clicked": True,
+            "clicked_via": "Verificar",
+            "outcome": "rejected",
+        }
+        result = service.submit_code("123456")
+        self.assertEqual(result["outcome"], "rejected")
+        self.assertTrue(any("recusado" in line for line in service.recent_lines))
+
+    def test_transicoes_sem_qr_prompt_fantasma(self):
+        service, _, tiktok, _ = _service()
+        qr = {"url": "https://exemplo/qr", "image": "data:image/png;base64,AAA"}
+        prompt = {"title": "Verificação", "buttons": [], "needs_code": True}
+        tiktok.login_state.side_effect = [
+            {"state": "qr", "qr": qr, "prompt": {}},
+            # Saiu do QR para verificação: QR antigo não volta.
+            {"state": "verify", "qr": {}, "prompt": prompt},
+            # Conectou: nem QR nem prompt fantasma.
+            {"state": "open", "qr": {}, "prompt": {}, "profile": {"username": "maria"}},
+            {"state": "verify", "qr": {}, "prompt": prompt},
+            # Voltou para QR sem prompt fresco: prompt antigo não volta.
+            {"state": "qr", "qr": qr, "prompt": {}},
+        ]
+        view = service.login_display()
+        self.assertEqual(view["qr"], qr)
+        view = service.login_display()
+        self.assertEqual(view["qr"], {})
+        self.assertEqual(view["prompt"], prompt)
+        view = service.login_display()
+        self.assertEqual(view["qr"], {})
+        self.assertEqual(view["prompt"], {})
+        service.login_display()
+        view = service.login_display()
+        self.assertEqual(view["prompt"], {})
+        self.assertIsNone(service.last_prompt)
+
+    def test_qr_fresco_fora_do_estado_qr_e_descartado(self):
+        service, _, tiktok, _ = _service()
+        qr = {"url": "https://exemplo/qr", "image": "data:image/png;base64,AAA"}
+        tiktok.login_state.return_value = {
+            "state": "verify", "qr": qr, "prompt": {"title": "Verificação"},
+        }
+        view = service.login_display()
+        self.assertEqual(view["qr"], {})
+
+    def test_request_new_qr_limpa_guardados(self):
+        service, _, tiktok, _ = _service()
+        service.last_qr = {"image": "data:image/png;base64,AAA"}
+        service.last_prompt = {"title": "Verificação"}
+        service.request_new_qr()
+        self.assertIsNone(service.last_qr)
+        self.assertIsNone(service.last_prompt)
+        tiktok.request_qr.assert_called_once_with()
+        # E se a consulta falhar logo depois, nada fantasma volta.
+        tiktok.login_state.side_effect = Exception("TikSocket fora do ar")
+        view = service.login_display()
+        self.assertEqual(view["qr"], {})
+        self.assertEqual(view["prompt"], {})
+
+    def test_duplo_submit_nao_disputa(self):
+        service, _, tiktok, _ = _service()
+        started = threading.Event()
+        release = threading.Event()
+
+        def slow_submit(code):
+            started.set()
+            release.wait(5)
+            return {
+                "state": "open", "code_typed": True, "clicked": True,
+                "outcome": "accepted_or_advanced",
+            }
+
+        tiktok.submit_code.side_effect = slow_submit
+        errors = []
+
+        def first():
+            try:
+                service.submit_code("123456")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        thread = threading.Thread(target=first)
+        thread.start()
+        self.assertTrue(started.wait(5))
+        with self.assertRaisesRegex(RuntimeError, "já há uma ação de login"):
+            service.submit_code("123456")
+        with self.assertRaisesRegex(RuntimeError, "já há uma ação de login"):
+            service.request_new_qr()
+        release.set()
+        thread.join(5)
+        self.assertEqual(errors, [])
+        self.assertEqual(tiktok.submit_code.call_count, 1)
+
+    def test_pagina_verify_sem_prompt_mostra_campo_e_email(self):
+        # Estado verify sem prompt: campo do código e botão de email
+        # aparecem mesmo assim (antes a seção inteira sumia).
+        from app.server import render_status_page
+
+        service, _, tiktok, _ = _service()
+        view = {"state": "verify", "status": "", "profile": {}, "qr": {}, "prompt": {}}
+        page = render_status_page(service, view, "?token=x")
+        self.assertIn('id="code-form"', page)
+        self.assertIn('name="code"', page)
+        self.assertIn("/login/email", page)
+        # Botões de uso único desabilitam no primeiro toque.
+        self.assertIn("once-form", page)
+        self.assertIn("Aguarde...", page)
+        # Desfecho na tela: recusado reabilita, sucesso atualiza sozinho.
+        self.assertIn("outcome === 'rejected'", page)
+        self.assertIn("recusou o código", page)
+        self.assertIn("window.location.reload()", page)
+
+    def test_pagina_verify_nao_mostra_qr_fantasma(self):
+        from app.server import render_status_page
+
+        service, _, tiktok, _ = _service()
+        view = {
+            "state": "verify",
+            "status": "",
+            "profile": {},
+            "qr": {"image": "data:image/png;base64,AAA"},
+            "prompt": {"title": "Verificação", "buttons": []},
+        }
+        page = render_status_page(service, view, "?token=x")
+        self.assertNotIn("data:image/png;base64,AAA", page)
+        self.assertIn('id="code-form"', page)
+
+    def test_cliente_timeout_maior_que_tetos_e_avisa_nao_clicar(self):
+        # Soma dos tetos internos do robô no pior caminho ≈ 48 s.
+        self.assertGreater(SUBMIT_CODE_TIMEOUT_SECONDS, 48)
+        client = TikSocketClient("http://127.0.0.1:9", "token", "default")
+        captured = {}
+
+        def fake_request(method, path, payload=None, timeout=30, raw=False):
+            captured["timeout"] = timeout
+            raise TimeoutError("timed out")
+
+        with mock.patch.object(client, "_request", side_effect=fake_request):
+            with self.assertRaises(TikSocketError) as ctx:
+                client.submit_code("123456")
+        self.assertEqual(captured["timeout"], SUBMIT_CODE_TIMEOUT_SECONDS)
+        self.assertIn("NÃO clique de novo", str(ctx.exception))
 
 
 class TestMigracaoMultiConta(unittest.TestCase):

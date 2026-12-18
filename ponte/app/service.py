@@ -65,6 +65,15 @@ class BridgeService:
         self.recent_lines = deque(maxlen=100)
         self.last_qr = None
         self.last_prompt = None
+        # Último estado/vista do login: serve para não reinjetar QR ou
+        # prompt fantasma fora do estado deles e para a página continuar
+        # mostrando algo enquanto um envio de código está em andamento.
+        self._last_login_state = ""
+        self._last_login_view = None
+        # Serializa as ações de login (enviar código, pedir QR, tocar em
+        # Email): dois toques ao mesmo tempo não podem disputar a tela
+        # do TikTok. RLock porque tap_email_option chama login_display.
+        self._login_lock = threading.RLock()
         # Foto da tela do TikTok com o código digitado (prova visual do
         # envio): só em memória, expira em 10 min, nunca vai para log
         # nem para disco. O código em si também nunca é registrado.
@@ -162,6 +171,8 @@ class BridgeService:
             if connection == "open":
                 self.connection = "aberto"
                 self.last_error = ""
+                self.last_qr = None
+                self.last_prompt = None
                 self._disconnect_alert_sent = False
             elif connection == "close":
                 self.connection = "fechado"
@@ -171,6 +182,7 @@ class BridgeService:
             return
         if event == "qr":
             self.connection = "qr"
+            self.last_prompt = None
             self.note("TikTok pediu novo login por QR — veja a página de status")
             return
         if event == "qr.status":
@@ -576,25 +588,78 @@ class BridgeService:
 
     # -- página de status ---------------------------------------------------
 
+    def _ghost_free(self, state):
+        """QR/prompt guardados, só no estado em que eles fazem sentido.
+
+        Fora de "qr" não se reinjeta QR velho e fora de "verify" não se
+        reinjeta prompt velho: era isso que fazia a página mostrar QR
+        fantasma depois da verificação (e vice-versa)."""
+        return {
+            "qr": self.last_qr if state == "qr" else {},
+            "prompt": self.last_prompt if state == "verify" else {},
+        }
+
     def login_display(self):
-        """Estado atual do login para a página de status."""
+        """Estado atual do login para a página de status.
+
+        Serializado com as ações de login pela mesma trava: enquanto um
+        código está sendo enviado (pode levar dezenas de segundos), a
+        consulta espera um pouco e, se não liberar, devolve a última
+        vista conhecida marcada como ocupada — nunca QR/prompt de outro
+        estado."""
+        if not self._login_lock.acquire(timeout=3):
+            view = dict(self._last_login_view or {})
+            view.setdefault("state", self._last_login_state)
+            ghosts = self._ghost_free(str(view.get("state") or ""))
+            if not view.get("qr"):
+                view["qr"] = ghosts["qr"]
+            if not view.get("prompt"):
+                view["prompt"] = ghosts["prompt"]
+            view["busy"] = True
+            return view
+        try:
+            return self._login_display_locked()
+        finally:
+            self._login_lock.release()
+
+    def _login_display_locked(self):
         try:
             view = self.tiktok.login_state()
         except Exception as exc:  # noqa: BLE001
-            return {"error": str(exc), "qr": self.last_qr, "prompt": self.last_prompt}
+            ghosts = self._ghost_free(self._last_login_state)
+            return {
+                "error": str(exc),
+                "state": self._last_login_state,
+                "qr": ghosts["qr"],
+                "prompt": ghosts["prompt"],
+            }
         if not isinstance(view, dict):
-            return {"error": "resposta inesperada do TikSocket", "qr": self.last_qr}
-        if view.get("qr"):
-            self.last_qr = view.get("qr")
-        if view.get("prompt"):
-            self.last_prompt = view.get("prompt")
+            ghosts = self._ghost_free(self._last_login_state)
+            return {
+                "error": "resposta inesperada do TikSocket",
+                "state": self._last_login_state,
+                "qr": ghosts["qr"],
+                "prompt": ghosts["prompt"],
+            }
+        view = dict(view)
         state = str(view.get("state") or "")
+        self._last_login_state = state
         if state == "open":
             self.connection = "aberto"
         elif state == "qr":
             self.connection = "qr"
         elif state == "verify":
             self.connection = "verificacao"
+        # Cache só do estado atual: saiu de "qr", o QR guardado morre;
+        # saiu de "verify", o prompt guardado morre.
+        if state == "qr" and view.get("qr"):
+            self.last_qr = view.get("qr")
+        if state != "qr":
+            self.last_qr = None
+        if state == "verify" and view.get("prompt"):
+            self.last_prompt = view.get("prompt")
+        if state != "verify":
+            self.last_prompt = None
         if state == "qr":
             # Segura o mesmo QR por QR_CACHE_SECONDS: cada consulta ao
             # TikSocket pode devolver um QR novo e a página ficaria
@@ -610,9 +675,30 @@ class BridgeService:
         else:
             self._qr_cache = None
             self._qr_cache_at = 0.0
-        view.setdefault("qr", self.last_qr)
-        view.setdefault("prompt", self.last_prompt)
+            # QR fresco fora do estado "qr" é resto da tela anterior:
+            # não mostrar (a pessoa escanearia um QR já consumido).
+            view["qr"] = {}
+        if state in ("open", "aberto"):
+            view["prompt"] = {}
+        # Reinjeta só o que pertence ao estado atual (a consulta pode
+        # vir sem QR/prompt num instante de transição).
+        if state == "qr" and not view.get("qr"):
+            view["qr"] = self.last_qr or {}
+        if state == "verify" and not view.get("prompt"):
+            view["prompt"] = self.last_prompt or {}
+        view.setdefault("qr", {})
+        view.setdefault("prompt", {})
+        self._last_login_view = dict(view)
         return view
+
+    def _login_action_lock(self, o_que):
+        """Trava das ações de login sem fila: se já há uma em andamento,
+        erro visível na hora em vez de enfileirar um segundo toque."""
+        if not self._login_lock.acquire(blocking=False):
+            raise RuntimeError(
+                f"já há uma ação de login em andamento — aguarde terminar "
+                f"antes de {o_que}; não clique de novo"
+            )
 
     def tap_email_option(self):
         """Toca na opção "Email" da janela de verificação do TikTok, para
@@ -620,73 +706,119 @@ class BridgeService:
         clica o Email pelo número (não erra quando o modal muda de lugar);
         quando não lista — o caso comum nessa janela — toca na posição
         onde o Email aparece (0.50, 0.55, a mesma do painel do Chatwoot)."""
-        view = self.login_display()
-        prompt = view.get("prompt") or {}
-        for pos, button in enumerate(prompt.get("buttons") or []):
-            # O TikTok escreve "E-mail" (com hífen) e às vezes só o
-            # endereço mascarado: "email" puro não casava e caía no
-            # toque por coordenada, que errava o botão.
-            label = str(button.get("label") or "").strip().lower()
-            compact = label.replace("-", "").replace(" ", "")
-            if "email" in compact or "@" in label:
-                index = button.get("i")
-                self.tiktok.press(int(index) if index is not None else pos)
-                return
-        self.tiktok.tap(0.5, 0.55)
+        self._login_action_lock("pedir o código por email outra vez")
+        try:
+            view = self.login_display()
+            prompt = view.get("prompt") or {}
+            for pos, button in enumerate(prompt.get("buttons") or []):
+                # O TikTok escreve "E-mail" (com hífen) e às vezes só o
+                # endereço mascarado: "email" puro não casava e caía no
+                # toque por coordenada, que errava o botão.
+                label = str(button.get("label") or "").strip().lower()
+                compact = label.replace("-", "").replace(" ", "")
+                if "email" in compact or "@" in label:
+                    index = button.get("i")
+                    self.tiktok.press(int(index) if index is not None else pos)
+                    return
+            self.tiktok.tap(0.5, 0.55)
+        finally:
+            self._login_lock.release()
 
     def request_new_qr(self):
-        """Pede um QR novo ao TikSocket e limpa o QR segurado, para a
-        página mostrar o novo na próxima consulta."""
-        self._qr_cache = None
-        self._qr_cache_at = 0.0
-        self.code_screenshot = None
-        self.code_screenshot_at = 0.0
-        return self.tiktok.request_qr()
+        """Pede um QR novo ao TikSocket e limpa QR/prompt guardados, para
+        a página não mostrar o antigo (nem prompt fantasma) enquanto o
+        novo não chega."""
+        self._login_action_lock("pedir outro QR")
+        try:
+            self._qr_cache = None
+            self._qr_cache_at = 0.0
+            self.last_qr = None
+            self.last_prompt = None
+            self._last_login_view = None
+            self.code_screenshot = None
+            self.code_screenshot_at = 0.0
+            return self.tiktok.request_qr()
+        finally:
+            self._login_lock.release()
 
     def submit_code(self, code):
         """Envia o código de verificação ao TikTok pelo TikSocket.
 
-        Antes a ponte só repassava e respondia ok mesmo se o robô não
-        achasse o campo na tela do TikTok (código digitado "no vazio",
-        nenhum evento, nenhum erro). Agora: valida os dígitos, exige a
-        confirmação de digitação do robô, guarda a foto da tela com o
-        código digitado (só em memória) e registra o evento na página —
-        sempre sem registrar o código.
+        Sucesso só com prova completa do robô: código digitado no campo
+        (code_typed) E botão de confirmação clicado (clicked). Robô
+        velho, que não devolve esses campos, é erro visível pedindo
+        atualizar ponte e robô juntos — nunca "enviado" sem clique, que
+        era o defeito original (Enter no vazio respondendo sucesso).
+        A foto-prova (campo mascarado) é guardada mesmo quando o clique
+        falha, para a página mostrar onde parou. O código em si nunca
+        vai para log.
         """
         digits = re.sub(r"\D+", "", str(code or ""))
         if not (4 <= len(digits) <= 12):
             raise ValueError("código inválido: confira os dígitos e tente de novo")
+        self._login_action_lock("enviar o código outra vez")
         try:
-            result = self.tiktok.submit_code(digits)
-        except Exception as exc:
-            self.note(f"Código de verificação NÃO enviado ao TikTok: {exc}")
-            raise
-        result = result if isinstance(result, dict) else {}
-        if result.get("code_typed") is False:
-            self.note("Código de verificação NÃO foi digitado na tela do TikTok")
-            raise RuntimeError(
-                "o robô não conseguiu digitar o código na tela do TikTok — "
-                "o código NÃO foi enviado"
-            )
-        shot = result.get("code_screenshot") or ""
-        if isinstance(shot, str) and shot.startswith("data:image/") and "," in shot:
             try:
-                self.code_screenshot = base64.b64decode(shot.split(",", 1)[1])
-                self.code_screenshot_at = time.time()
-            except ValueError:
-                self.code_screenshot = None
-                self.code_screenshot_at = 0.0
-        self.note(
-            "Código de verificação digitado na tela do TikTok e enviado "
-            "(foto da tela na página da ponte)"
-            if self.code_screenshot
-            else "Código de verificação enviado ao TikTok pelo robô"
-        )
-        return {
-            "state": result.get("state") or "",
-            "code_typed": bool(result.get("code_typed")),
-            "has_code_screenshot": bool(self.code_screenshot),
-        }
+                result = self.tiktok.submit_code(digits)
+            except Exception as exc:
+                self.note(f"Código de verificação NÃO enviado ao TikTok: {exc}")
+                raise
+            result = result if isinstance(result, dict) else {}
+            shot = result.get("code_screenshot") or ""
+            if isinstance(shot, str) and shot.startswith("data:image/") and "," in shot:
+                try:
+                    self.code_screenshot = base64.b64decode(shot.split(",", 1)[1])
+                    self.code_screenshot_at = time.time()
+                except ValueError:
+                    self.code_screenshot = None
+                    self.code_screenshot_at = 0.0
+            if result.get("code_typed") is not True or result.get("clicked") is not True:
+                if "code_typed" not in result or "clicked" not in result:
+                    detalhe = (
+                        "o robô não confirmou digitação e clique (robô "
+                        "desatualizado?) — atualize a ponte e o robô juntos; "
+                        "o código NÃO foi confirmado como enviado"
+                    )
+                elif result.get("code_typed") is not True:
+                    detalhe = (
+                        "o robô não conseguiu digitar o código na tela do "
+                        "TikTok — o código NÃO foi enviado"
+                    )
+                else:
+                    detalhe = str(result.get("error") or "").strip() or (
+                        "o botão de confirmação do TikTok não foi clicado — "
+                        "o código NÃO foi enviado"
+                    )
+                self.note(f"Código de verificação NÃO enviado ao TikTok: {detalhe}")
+                raise RuntimeError(detalhe)
+            outcome = str(result.get("outcome") or "unknown")
+            if outcome == "rejected":
+                self.note(
+                    "Código de verificação clicado no TikTok, mas recusado "
+                    "(errado ou expirado) — confira e envie outro"
+                )
+            elif outcome == "accepted_or_advanced":
+                self.note(
+                    "Código de verificação digitado e confirmado no TikTok "
+                    "(a tela avançou; foto mascarada na página da ponte)"
+                )
+            else:
+                self.note(
+                    "Código de verificação digitado e botão clicado no "
+                    "TikTok; aguardando a confirmação dele"
+                )
+            return {
+                "state": result.get("state") or "",
+                "status": result.get("status") or "",
+                "profile": result.get("profile") or {},
+                "code_typed": True,
+                "clicked": True,
+                "clicked_via": str(result.get("clicked_via") or ""),
+                "outcome": outcome,
+                "has_code_screenshot": bool(self.code_screenshot),
+            }
+        finally:
+            self._login_lock.release()
 
     def code_screenshot_image(self):
         """Foto-prova do código digitado, se ainda fresca (10 min)."""

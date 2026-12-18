@@ -7,9 +7,12 @@ FROM mcr.microsoft.com/playwright/python:v1.49.0-noble
 # janela de verificação não cobre aquele ponto, nenhum campo era marcado,
 # o código era digitado "no vazio", Enter, e a resposta era sucesso sem
 # enviar nada (sem erro e sem evento). O patch procura o campo na página
-# inteira, confere o valor digitado, clica no botão em pt/en, falha
-# visível se não achar/digitar e devolve a foto da tela com o código
-# digitado (prova visual na página da ponte, sem log do código).
+# inteira, confere o valor digitado, espera o botão de confirmação
+# habilitar e clica nele dentro do diálogo do código (rótulos pt/en,
+# inclusive "Enviar código"/"Próximo passo"/"Avançar"), falha visível
+# se não achar campo/botão (Enter nunca é sucesso), aguarda o desfecho
+# na tela e devolve a foto com o campo mascarado (prova visual na
+# página da ponte, sem vazar nem logar o código).
 COPY patches/ /tmp/patches/
 
 RUN apt-get update \

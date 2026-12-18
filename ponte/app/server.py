@@ -226,6 +226,10 @@ class BridgeHTTPServer:
                     "profile": view.get("profile") or {},
                     "qr": view.get("qr") or {},
                     "prompt": prompt,
+                    # True enquanto um envio de código está em andamento
+                    # no robô: quem consulta sabe que é para aguardar,
+                    # não clicar de novo.
+                    "busy": bool(view.get("busy")),
                 }
                 if view.get("error"):
                     payload["error"] = view.get("error")
@@ -517,11 +521,13 @@ def render_status_page(service, view, token_suffix, notice=None):
         state_text = f"Estado: {state or service.connection}"
 
     qr_html = ""
-    if qr.get("image"):
+    # QR só fora de conectado/verificação: em "verify" o QR já foi
+    # consumido e mostrá-lo de novo (fantasma) faz escanear código morto.
+    if qr.get("image") and state not in ("open", "aberto", "verify", "verificacao"):
         qr_html = (
             '<p>Escaneie com o TikTok no celular: Perfil, ícone de escanear no canto superior.</p>'
             f'<img src="{_esc(qr["image"])}" alt="QR de login do TikTok" class="qr">'
-            '<form method="post" action="/login/qr' + token_suffix + '">'
+            '<form class="once-form" method="post" action="/login/qr' + token_suffix + '">'
             '<button type="submit">Gerar outro QR</button></form>'
         )
     elif state not in ("open", "aberto", "verify", "verificacao"):
@@ -529,12 +535,15 @@ def render_status_page(service, view, token_suffix, notice=None):
         # precisa aparecer aqui também, senão não há como pedir o QR.
         qr_html = (
             '<p>O QR ainda não apareceu. Toque em Pedir QR, aguarde alguns segundos e atualize a página.</p>'
-            '<form method="post" action="/login/qr' + token_suffix + '">'
+            '<form class="once-form" method="post" action="/login/qr' + token_suffix + '">'
             '<button type="submit">Pedir QR</button></form>'
         )
 
     prompt_html = ""
-    if prompt:
+    # A seção de verificação aparece com prompt OU em estado "verify"
+    # mesmo sem prompt: o TikSocket nem sempre manda o prompt quando a
+    # verificação é por código, e sem o campo não há como enviar.
+    if prompt or state in ("verify", "verificacao"):
         title = _esc(prompt.get("title") or "Verificação do TikTok")
         lines = "".join(f"<li>{_esc(line)}</li>" for line in prompt.get("lines") or [])
         # Os botões do TikTok viram botões de verdade na página: cada um
@@ -550,7 +559,7 @@ def render_status_page(service, view, token_suffix, notice=None):
             if idx is None:
                 idx = pos
             buttons_html += (
-                '<form method="post" action="/login/press' + token_suffix + '" style="display:inline;">'
+                '<form class="once-form" method="post" action="/login/press' + token_suffix + '" style="display:inline;">'
                 f'<input type="hidden" name="index" value="{int(idx)}">'
                 f'<button type="submit">{_esc(label)}</button></form> '
             )
@@ -563,7 +572,7 @@ def render_status_page(service, view, token_suffix, notice=None):
         # do código, para o fluxo ser: clicar aqui, receber o código,
         # digitar na caixa abaixo e enviar.
         prompt_html += (
-            '<form method="post" action="/login/email' + token_suffix + '">'
+            '<form class="once-form" method="post" action="/login/email' + token_suffix + '">'
             '<button type="submit">Enviar código por email</button></form>'
         )
         # O campo de código aparece sempre que há um prompt de verificação:
@@ -586,7 +595,8 @@ def render_status_page(service, view, token_suffix, notice=None):
             prompt_html += (
                 "<h3>Foto da tela do TikTok com o código digitado</h3>"
                 "<p>Prova do envio: é a tela do robô no TikTok, com o "
-                "código já digitado lá dentro.</p>"
+                "campo do código preenchido (borrado na foto, para não "
+                "vazar o código).</p>"
                 f'<img src="/login/code-screenshot{token_suffix}" '
                 'alt="Tela do TikTok com o código de verificação digitado" '
                 'class="captcha">'
@@ -695,16 +705,47 @@ def render_status_page(service, view, token_suffix, notice=None):
         return response.json().catch(function () { return {}; }).then(function (data) {
           if (response.ok && data.ok) {
             var hora = new Date().toLocaleTimeString('pt-BR');
-            showStatus('✓ Código ' + code.split('').join(' ') +
-              ' enviado às ' + hora + '. Aguarde a confirmação do TikTok; ' +
-              'se o estado não mudar, toque em Atualizar.', 'ok');
-            button.textContent = 'Código enviado ✓';
+            // Desfecho observado na tela do TikTok, não só "clicou":
+            // recusado reabilita para enviar outro; aceito/avançou e
+            // aguardando retomam a atualização automática da página
+            // (antes travava em "enviado ✓" para sempre).
+            if (data.outcome === 'rejected') {
+              busy = false;
+              input.disabled = false;
+              button.disabled = false;
+              button.textContent = 'Enviar código';
+              showStatus('✗ O TikTok recusou o código (errado ou ' +
+                'expirado) às ' + hora + '. Confira os dígitos, peça ' +
+                'um código novo se precisar e envie de novo.', 'erro');
+              input.focus();
+            } else if (data.state === 'open') {
+              var conta = data.profile && data.profile.username
+                ? ' Conta @' + data.profile.username + '.' : '';
+              showStatus('✓ Código aceito às ' + hora + ' — conectado!' +
+                conta + ' A página atualiza sozinha em alguns segundos.', 'ok');
+              button.textContent = 'Conectado ✓';
+              window.setTimeout(function () { window.location.reload(); }, 4000);
+            } else if (data.outcome === 'accepted_or_advanced') {
+              showStatus('✓ Código ' + code.split('').join(' ') +
+                ' digitado e confirmado às ' + hora + ' — a tela do ' +
+                'TikTok avançou. A página atualiza sozinha em alguns ' +
+                'segundos para mostrar o próximo passo.', 'ok');
+              button.textContent = 'Código enviado ✓';
+              window.setTimeout(function () { window.location.reload(); }, 5000);
+            } else {
+              showStatus('⏳ Código ' + code.split('').join(' ') +
+                ' digitado e botão clicado às ' + hora + ', aguardando ' +
+                'a confirmação do TikTok. Não clique de novo: a página ' +
+                'atualiza sozinha em alguns segundos.', 'verificando');
+              button.textContent = 'Aguardando confirmação...';
+              window.setTimeout(function () { window.location.reload(); }, 8000);
+            }
             if (data.has_code_screenshot) {
               var proof = document.getElementById('code-proof');
               if (proof) {
                 var sep = form.action.indexOf('?') >= 0 ? '&' : '?';
                 proof.innerHTML = '<h3>Foto da tela do TikTok com o código digitado</h3>' +
-                  '<p>Prova do envio: é a tela do robô no TikTok, com o código já digitado lá dentro.</p>' +
+                  '<p>Prova do envio: é a tela do robô no TikTok, com o campo do código preenchido (borrado na foto).</p>' +
                   '<img alt="Tela do TikTok com o código de verificação digitado" ' +
                   'class="captcha">';
                 proof.querySelector('img').src =
@@ -985,6 +1026,17 @@ def render_status_page(service, view, token_suffix, notice=None):
       });
     });
   }
+  // Botões de uso único (Email, QR, botões do TikTok): desabilita no
+  // primeiro toque, para duplo clique não disparar duas ações na tela
+  // do TikTok. Sem JavaScript, o formulário continua funcionando.
+  document.querySelectorAll('form.once-form').forEach(function (onceForm) {
+    onceForm.addEventListener('submit', function () {
+      onceForm.querySelectorAll('button').forEach(function (onceButton) {
+        onceButton.disabled = true;
+        onceButton.textContent = 'Aguarde...';
+      });
+    });
+  });
   // Atualiza sozinha a cada 15 s, mas nunca enquanto algo estiver
   // sendo digitado, verificando ou com sucesso/erro na tela.
   setInterval(function () {

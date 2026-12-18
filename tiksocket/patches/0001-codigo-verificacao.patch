@@ -1,5 +1,4 @@
 diff --git a/src/tiksocket/client.py b/src/tiksocket/client.py
-index 2fd67d6..c2b3d6e 100644
 --- a/src/tiksocket/client.py
 +++ b/src/tiksocket/client.py
 @@ -112,8 +112,8 @@ class TikSocket(EventEmitter):
@@ -14,27 +13,34 @@ index 2fd67d6..c2b3d6e 100644
      async def press_button(self, index: int) -> None:
          await self._login().press(index)
 diff --git a/src/tiksocket/login.py b/src/tiksocket/login.py
-index 0fc3e32..ae2ad77 100644
 --- a/src/tiksocket/login.py
 +++ b/src/tiksocket/login.py
-@@ -19,7 +19,72 @@ from .models import Profile, QRCode, VerifyPrompt
+@@ -19,7 +19,168 @@ from .models import Profile, QRCode, VerifyPrompt
  
  log = logging.getLogger("tiksocket")
  Emit = Callable[[str, object], Awaitable[None]]
 -SUBMIT = re.compile(r"verify|confirm|submit|next|continue|log in|ok", re.I)
 +SUBMIT = re.compile(
-+    r"verificar|confirmar|enviar|continuar|pr[oó]ximo|entrar|verify|confirm|submit|next|continue|log in|^ok$",
++    r"verificar|confirmar|enviar|validar|continuar|pr[oó]ximo|avan[çc]ar"
++    r"|concluir|entrar|verify|confirm|submit|send|validate|next|continue"
++    r"|done|log in|login|^ok$",
 +    re.I,
 +)
 +# Marca os campos candidatos a código em TODA a página (não só no
 +# contêiner detectado a partir do canvas do QR: a janela de verificação
 +# nem sempre cobre aquele ponto, e aí nenhum campo era marcado, o código
 +# era digitado "no vazio" e o envio respondia sucesso sem enviar nada).
++# Caixinhas de um dígito só valem as do MESMO contêiner (diálogo/form),
++# ordenadas pela posição visual — misturar caixinhas de outra janela ou
++# digitar fora de ordem também fazia o código não entrar. O diálogo do
++# código fica marcado para o botão ser procurado só dentro dele.
 +CODE_INPUTS_JS = r"""() => {
++  const dialogSel = "[role=dialog], [aria-modal=true], [class*=modal i], [class*=Modal]";
 +  const seen = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
 +    return r.width > 2 && r.height > 2 && st.visibility !== "hidden" && st.display !== "none"
 +      && +st.opacity !== 0 && !el.disabled && !el.readOnly; };
 +  document.querySelectorAll("[data-ea-code-input]").forEach((el) => el.removeAttribute("data-ea-code-input"));
++  document.querySelectorAll("[data-ea-code-dialog]").forEach((el) => el.removeAttribute("data-ea-code-dialog"));
 +  const bad = /search|busca|e-?mail|usu[aá]rio|username|senha|password/i;
 +  const hint = /code|c[oó]digo|otp|verif|pin/i;
 +  const scored = [];
@@ -52,58 +58,150 @@ index 0fc3e32..ae2ad77 100644
 +    if (type === "tel" || type === "number") score += 20;
 +    if (el.maxLength === 1) score += 30;
 +    else if (el.maxLength >= 4 && el.maxLength <= 8) score += 30;
-+    if (el.closest("[role=dialog], [aria-modal=true], [class*=modal i], [class*=Modal]")) score += 25;
-+    scored.push({ el, score });
++    const dialog = el.closest(dialogSel);
++    if (dialog) score += 25;
++    scored.push({ el, score, dialog });
 +  });
 +  if (!scored.length) return 0;
 +  scored.sort((a, b) => b.score - a.score);
 +  const split = scored.filter((x) => x.el.maxLength === 1);
-+  const chosen = split.length >= 4 ? split : [scored[0]];
++  let chosen;
++  if (split.length >= 4) {
++    const groups = new Map();
++    split.forEach((x) => {
++      const box = x.dialog || x.el.closest("form") || x.el.parentElement;
++      if (!groups.has(box)) groups.set(box, []);
++      groups.get(box).push(x);
++    });
++    const candidates = [...groups.values()].filter((g) => g.length >= 4);
++    const total = (g) => g.reduce((sum, x) => sum + x.score, 0);
++    candidates.sort((a, b) =>
++      ((b[0].dialog ? 1 : 0) - (a[0].dialog ? 1 : 0)) ||
++      (b.length - a.length) || (total(b) - total(a)));
++    chosen = candidates.length ? candidates[0].slice() : split.slice();
++    chosen.sort((a, b) => {
++      const ra = a.el.getBoundingClientRect();
++      const rb = b.el.getBoundingClientRect();
++      if (Math.abs(ra.top - rb.top) > 10) return ra.top - rb.top;
++      return ra.left - rb.left;
++    });
++  } else {
++    chosen = [scored[0]];
++  }
 +  chosen.forEach((x, i) => x.el.setAttribute("data-ea-code-input", i));
++  const dialog = chosen[0].dialog || chosen[0].el.closest(dialogSel);
++  if (dialog) dialog.setAttribute("data-ea-code-dialog", "1");
 +  return chosen.length;
 +}"""
++# Botão de confirmação do código. Diferenças para a versão anterior, que
++# falhava na operação: (1) botão desabilitado não some da busca — ele é
++# devolvido como disabled para o Python esperar habilitar (o TikTok só
++# habilita depois que o código entra); (2) rótulos reais em pt/en
++# ("Enviar código", "Próximo passo", "Avançar"...) casam; (3) havendo
++# diálogo do código marcado, botão de fundo ("Entrar"/"Log in" da
++# página atrás) é descartado, nunca clicado no lugar do confirmar.
 +CODE_SUBMIT_JS = r"""() => {
-+  const seen = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
++  const dialogSel = "[role=dialog], [aria-modal=true], [class*=modal i], [class*=Modal]";
++  const visible = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
 +    return r.width > 2 && r.height > 2 && st.visibility !== "hidden" && st.display !== "none"
-+      && +st.opacity !== 0 && !el.disabled && el.getAttribute("aria-disabled") !== "true"; };
++      && +st.opacity !== 0; };
++  const enabled = (el) => !el.disabled && el.getAttribute("aria-disabled") !== "true";
 +  document.querySelectorAll("[data-ea-code-submit]").forEach((el) => el.removeAttribute("data-ea-code-submit"));
-+  const good = /^(verificar|confirmar|enviar|continuar|pr[oó]ximo|entrar|verify|confirm|submit|next|continue|log in|ok)$/i;
-+  const bad = /reenviar|resend|cancelar|cancel|voltar|back|e-?mail|sms|telefone|phone/i;
++  const dialog = document.querySelector("[data-ea-code-dialog]");
++  const input = document.querySelector("[data-ea-code-input]");
++  const form = input ? input.closest("form") : null;
++  const exact = /^(verificar|confirmar|enviar|enviar código|enviar codigo|validar|validar código|continuar|próximo|proximo|próximo passo|proximo passo|próxima etapa|avançar|avancar|concluir|entrar|verify|confirm|submit|send|send code|validate|next|next step|continue|done|log in|login|ok)$/i;
++  const contains = /verificar|confirmar|enviar código|validar|continuar|próximo passo|avançar|verify|confirm|submit|send code|next step|continue/i;
++  const bad = /reenviar|resend|cancelar|cancel|voltar|back|e-?mail|sms|telefone|phone|esqueci|forgot|criar conta|sign up|cadastre|ajuda|help/i;
 +  const scored = [];
 +  document.querySelectorAll("button, [role=button], input[type=submit]").forEach((el) => {
-+    if (!seen(el)) return;
++    if (!visible(el)) return;
++    if (dialog && !dialog.contains(el)) return;
 +    const label = (el.innerText || el.value || el.getAttribute("aria-label") || "")
-+      .trim().replace(/\s+/g, " ");
++      .trim().replace(/\s+/g, " ")
++      .replace(/^[^A-Za-zÀ-ÿ]+/, "").replace(/[^A-Za-zÀ-ÿ]+$/, "");
 +    if (!label || bad.test(label)) return;
++    let tier = 0;
 +    let score = 0;
-+    if (good.test(label)) score += 100;
-+    else if (/verificar|confirmar|continuar|verify|confirm|continue/i.test(label)) score += 50;
++    if (exact.test(label)) { tier = 2; score += 100; }
++    else if (contains.test(label)) { tier = 1; score += 50; }
 +    else return;
-+    if (el.closest("[role=dialog], [aria-modal=true], [class*=modal i], [class*=Modal]")) score += 25;
++    if (dialog) score += 40;
++    else if (el.closest(dialogSel)) score += 25;
++    if (form && el.closest("form") === form) score += 40;
 +    if (/primary|confirm|verify|submit/i.test(String(el.className))) score += 10;
-+    scored.push({ el, score });
++    scored.push({ el, label, tier, score, on: enabled(el) });
 +  });
-+  if (!scored.length) return 0;
-+  scored.sort((a, b) => b.score - a.score);
-+  scored[0].el.setAttribute("data-ea-code-submit", "0");
++  if (!scored.length) return { found: 0, disabled: 0, label: "" };
++  scored.sort((a, b) =>
++    (b.tier - a.tier) || ((b.on ? 1 : 0) - (a.on ? 1 : 0)) ||
++    (b.score - a.score));
++  const best = scored[0];
++  if (!best.on) return { found: 0, disabled: 1, label: best.label };
++  best.el.setAttribute("data-ea-code-submit", "0");
++  return { found: 1, disabled: 0, label: best.label };
++}"""
++# Foto-prova sem vazar o código: borra o campo antes do screenshot e
++# desfaz depois. A foto prova que o campo estava preenchido na tela do
++# TikTok sem mostrar os dígitos.
++CODE_MASK_JS = r"""() => {
++  document.querySelectorAll("[data-ea-code-input]").forEach((el) => {
++    el.setAttribute("data-ea-prev-filter", el.style.filter || "");
++    el.setAttribute("data-ea-prev-outline", el.style.outline || "");
++    el.style.filter = "blur(8px)";
++    el.style.outline = "3px solid #22c55e";
++  });
 +  return 1;
++}"""
++CODE_UNMASK_JS = r"""() => {
++  document.querySelectorAll("[data-ea-code-input]").forEach((el) => {
++    el.style.filter = el.getAttribute("data-ea-prev-filter") || "";
++    el.style.outline = el.getAttribute("data-ea-prev-outline") || "";
++    el.removeAttribute("data-ea-prev-filter");
++    el.removeAttribute("data-ea-prev-outline");
++  });
++  return 1;
++}"""
++# Desfecho observável depois do clique: erro de código visível na tela
++# (ou campo limpo pelo TikTok) = recusado; campo sumiu/escondeu = a tela
++# avançou; campo continua preenchido = ainda pendente. Clicar sozinho
++# nunca é declarado sucesso.
++CODE_OUTCOME_JS = r"""() => {
++  const visible = (el) => { const r = el.getBoundingClientRect(); const st = getComputedStyle(el);
++    return r.width > 2 && r.height > 2 && st.visibility !== "hidden" && st.display !== "none"
++      && +st.opacity !== 0; };
++  const rejected = /código (inválido|incorreto|errado|expirado)|codigo (invalido|incorreto|errado|expirado)|invalid code|incorrect code|expired code|code (is )?(invalid|incorrect|expired)|verificação falhou|verification failed/i;
++  let refused = false;
++  document.querySelectorAll("[role=alert], [aria-live], [class*=error i], [class*=erro i], [class*=toast i]")
++    .forEach((el) => {
++      if (visible(el) && rejected.test(el.innerText || "")) refused = true;
++    });
++  if (refused) return "rejected";
++  const inputs = [...document.querySelectorAll("[data-ea-code-input]")].filter(visible);
++  if (!inputs.length) return "accepted_or_advanced";
++  if (inputs.every((el) => !el.value)) return "rejected";
++  return "pending";
 +}"""
  
  
  def has_session(cookies: list[dict]) -> bool:
-@@ -242,28 +307,71 @@ class QRLogin:
+@@ -242,28 +403,147 @@ class QRLogin:
              raise NotConnected("no login in progress")
          return self.page
  
 -    async def submit_code(self, code: str) -> None:
 +    async def submit_code(self, code: str) -> dict:
-+        """Digita o código na janela do TikTok e clica em verificar.
++        """Digita o código na janela do TikTok e clica em confirmar.
 +
 +        Falha visível (nunca sucesso silencioso): sem campo de código na
 +        tela, ou se o valor digitado não conferir no campo, levanta erro
-+        em vez de digitar "no vazio" e responder ok. Devolve a foto da
-+        tela com o código digitado (prova visual para a página da ponte);
-+        o código nunca vai para log.
++        em vez de digitar "no vazio" e responder ok. Sem botão de
++        confirmação clicável também não é sucesso: devolve
++        clicked=False com o motivo (Enter nunca é o caminho — era ele
++        que respondia sucesso sem enviar nada). Devolve a foto da tela
++        com o campo mascarado (prova visual para a página da ponte), se
++        clicou, em qual botão e o desfecho observado na tela; o código
++        nunca vai para log.
 +        """
          page = self._alive()
 -        code = re.sub(r"\s+", "", code or "")[:12]
@@ -114,7 +212,7 @@ index 0fc3e32..ae2ad77 100644
 -        boxes = page.locator("[data-ea-input]")
 -        count = await boxes.count()
 +        count = 0
-+        for _ in range(20):  # a janela pode ainda estar abrindo
++        for _ in range(20):  # a janela pode ainda estar abrindo (~10 s)
 +            count = int(await page.evaluate(CODE_INPUTS_JS) or 0)
 +            if count:
 +                break
@@ -158,99 +256,381 @@ index 0fc3e32..ae2ad77 100644
 +                "o código não ficou digitado no campo do TikTok — "
 +                "o código NÃO foi enviado"
 +            )
++        # Foto-prova mascarada, com teto curto: fotografar nunca segura
++        # o clique (antes eram até 10 s antes de clicar).
 +        screenshot = None
 +        try:
-+            screenshot = await page.screenshot(type="jpeg", quality=70, timeout=10000)
++            await page.evaluate(CODE_MASK_JS)
++            try:
++                screenshot = await page.screenshot(
++                    type="jpeg", quality=70, timeout=3000
++                )
++            finally:
++                await page.evaluate(CODE_UNMASK_JS)
 +        except Exception:
 +            screenshot = None
-+        await page.wait_for_timeout(400)
-+        found_submit = int(await page.evaluate(CODE_SUBMIT_JS) or 0)
-+        if found_submit:
-+            await page.locator("[data-ea-code-submit]").first.click(timeout=5000)
-         else:
-             await page.keyboard.press("Enter")
++        # Espera o botão habilitar (o TikTok habilita depois que o
++        # código entra): procurar uma vez só, 400 ms depois, achava o
++        # botão ainda desabilitado e caía no Enter. Teto ~5 s.
++        clicked = False
++        clicked_via = ""
++        disabled_label = ""
++        for _ in range(20):
++            found = await page.evaluate(CODE_SUBMIT_JS)
++            info = (
++                found
++                if isinstance(found, dict)
++                else {"found": int(found or 0), "disabled": 0, "label": ""}
++            )
++            if info.get("found"):
++                clicked_via = str(info.get("label") or "")
++                try:
++                    await page.locator(
++                        "[data-ea-code-submit]"
++                    ).first.click(timeout=5000)
++                except Exception as exc:
++                    raise Unavailable(
++                        "o clique no botão de confirmação do TikTok não "
++                        "foi concluído — o código NÃO foi confirmado "
++                        "como enviado; confira a tela e tente de novo"
++                    ) from exc
++                clicked = True
++                break
++            if info.get("disabled"):
++                disabled_label = str(info.get("label") or "")
++            await page.wait_for_timeout(250)
++        if not clicked:
++            if disabled_label:
++                error = (
++                    f'o botão "{disabled_label}" do TikTok continuou '
++                    "desabilitado — o código NÃO foi enviado"
++                )
++            else:
++                error = (
++                    "botão de confirmação não encontrado na tela do "
++                    "TikTok — o código NÃO foi enviado"
++                )
++            return {
++                "typed": True,
++                "clicked": False,
++                "clicked_via": "",
++                "outcome": "not_sent",
++                "error": error,
++                "screenshot": screenshot,
++            }
++        # Depois do clique, aguarda o desfecho observável na tela
++        # (recusado / tela avançou) com teto curto; sem desfecho, o
++        # resultado é "unknown", nunca sucesso declarado.
++        outcome = "unknown"
++        for _ in range(16):  # ~4 s
++            await page.wait_for_timeout(250)
++            try:
++                seen_outcome = str(
++                    await page.evaluate(CODE_OUTCOME_JS) or ""
++                )
++            except Exception:
++                seen_outcome = ""
++            if seen_outcome in ("rejected", "accepted_or_advanced"):
++                outcome = seen_outcome
++                break
+-        else:
+-            await page.keyboard.press("Enter")
          self.started = max(self.started, time.time() - self.ttl + 180)
-+        return {"typed": True, "screenshot": screenshot}
++        return {
++            "typed": True,
++            "clicked": True,
++            "clicked_via": clicked_via,
++            "outcome": outcome,
++            "screenshot": screenshot,
++        }
  
      async def press(self, index: int) -> None:
          page = self._alive()
 diff --git a/src/tiksocket/server/app.py b/src/tiksocket/server/app.py
-index d97846a..c1da1c2 100644
 --- a/src/tiksocket/server/app.py
 +++ b/src/tiksocket/server/app.py
-@@ -192,9 +192,15 @@ async def login_state(request):
+@@ -192,9 +192,62 @@ async def login_state(request):
  
++def _login_view_signature(view):
++    """Assinatura do estado do login para detectar mudança de tela sem
++    comparar a vista inteira (o QR, por exemplo, muda sozinho)."""
++    if not isinstance(view, dict):
++        return None
++    profile = view.get("profile") or {}
++    prompt = view.get("prompt") or {}
++    return (
++        view.get("state") or "",
++        view.get("status") or "",
++        profile.get("username") or "",
++        prompt.get("title") or "",
++        bool(prompt.get("needs_code")),
++        bool(prompt.get("captcha")),
++    )
++
++
  async def login_code(request):
      data = await _body(request)
 -    await _account(request).sock.submit_code(str(data.get("code") or ""))
-+    result = await _account(request).sock.submit_code(str(data.get("code") or ""))
-     await asyncio.sleep(2.5)
+-    await asyncio.sleep(2.5)
 -    return await login_state(request)
-+    view = request.app[MANAGER].login_view(_account(request))
++    account = _account(request)
++    try:
++        before = _login_view_signature(
++            request.app[MANAGER].login_view(account)
++        )
++    except Exception:
++        before = None
++    result = await account.sock.submit_code(str(data.get("code") or ""))
++    view = request.app[MANAGER].login_view(account)
++    outcome = result.get("outcome") if isinstance(result, dict) else None
++    # Espera a tela mudar (conectou, nova verificação, quebra-cabeça)
++    # com teto de ~6 s, em vez de dormir 2,5 s fixos e devolver o
++    # estado velho. Recusado/não enviado já é desfecho: não espera.
++    if outcome not in ("rejected", "not_sent"):
++        for _ in range(12):
++            if _login_view_signature(view) != before:
++                break
++            await asyncio.sleep(0.5)
++            view = request.app[MANAGER].login_view(account)
++    if not isinstance(view, dict):
++        view = {}
 +    if isinstance(result, dict):
 +        view["code_typed"] = bool(result.get("typed"))
-+        # Foto da tela do TikTok com o código digitado (prova visual).
-+        # Só na resposta desta chamada: não é gravada nem logada.
++        view["clicked"] = bool(result.get("clicked"))
++        view["clicked_via"] = str(result.get("clicked_via") or "")
++        view["outcome"] = str(result.get("outcome") or "unknown")
++        if result.get("error"):
++            view["error"] = str(result.get("error"))
++        # Foto da tela do TikTok com o campo do código mascarado
++        # (prova visual). Só na resposta desta chamada: não é gravada
++        # nem logada.
 +        view["code_screenshot"] = _data_url(result.get("screenshot"), "image/jpeg")
++    else:
++        # Robô sem confirmação de digitação/clique: a ponte trata como
++        # NÃO enviado, nunca como sucesso.
++        view["code_typed"] = False
++        view["clicked"] = False
++        view["outcome"] = "not_sent"
 +    return web.json_response(view)
  
  
  async def login_press(request):
 diff --git a/tests/test_login_code.py b/tests/test_login_code.py
 new file mode 100644
-index 0000000..361688c
 --- /dev/null
 +++ b/tests/test_login_code.py
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,214 @@
 +import asyncio
 +import unittest
++
 +from tiksocket.errors import Unavailable
-+from tiksocket.login import QRLogin, CODE_INPUTS_JS
++from tiksocket.login import (
++    CODE_INPUTS_JS,
++    CODE_MASK_JS,
++    CODE_OUTCOME_JS,
++    CODE_SUBMIT_JS,
++    CODE_UNMASK_JS,
++    QRLogin,
++)
++
 +
 +class Box:
-+    def __init__(self, page): self.page = page
++    def __init__(self, page, selector):
++        self.page, self.selector = page, selector
++
 +    @property
-+    def first(self): return self
-+    async def click(self, timeout=None): self.page.clicked = True
-+    async def fill(self, value, timeout=None): self.page.value = value
-+    async def input_value(self, timeout=None): return self.page.value
++    def first(self):
++        return self
++
++    def nth(self, index):
++        return self
++
++    async def click(self, timeout=None):
++        if "submit" in self.selector:
++            self.page.submit_clicks += 1
++        else:
++            self.page.clicked = True
++
++    async def fill(self, value, timeout=None):
++        self.page.value = value
++
++    async def input_value(self, timeout=None):
++        return self.page.value
++
 +
 +class Keyboard:
-+    def __init__(self, page): self.page = page
-+    async def type(self, text, delay=None): self.page.value = text
-+    async def press(self, key): self.page.pressed.append(key)
++    def __init__(self, page):
++        self.page = page
++
++    async def type(self, text, delay=None):
++        self.page.value = text
++
++    async def press(self, key):
++        self.page.pressed.append(key)
++
 +
 +class Page:
-+    def __init__(self, inputs=1, submit=1):
-+        self.inputs, self.submit, self.value = inputs, submit, ""
-+        self.pressed, self.clicked = [], False
-+    def is_closed(self): return False
++    """Página falsa: evaluate responde conforme o JS pedido.
++
++    submit_seq simula o botão de confirmação ao longo do tempo
++    (desabilitado -> habilitado, ou ausente); outcome simula o
++    desfecho observado na tela depois do clique.
++    """
++
++    def __init__(
++        self,
++        inputs=1,
++        submit_seq=None,
++        outcome="accepted_or_advanced",
++        screenshot_ok=True,
++    ):
++        self.inputs = inputs
++        self.submit_seq = (
++            list(submit_seq)
++            if submit_seq is not None
++            else [{"found": 1, "disabled": 0, "label": "Enviar código"}]
++        )
++        self.outcome = outcome
++        self.screenshot_ok = screenshot_ok
++        self.value = ""
++        self.pressed = []
++        self.clicked = False
++        self.submit_clicks = 0
++        self.submit_evals = 0
++        self.masked = False
++        self.masked_at_screenshot = None
++
++    def is_closed(self):
++        return False
++
 +    async def evaluate(self, js):
-+        return self.inputs if js is CODE_INPUTS_JS else self.submit
-+    def locator(self, sel): return Box(self)
++        if js is CODE_INPUTS_JS:
++            return self.inputs
++        if js is CODE_SUBMIT_JS:
++            self.submit_evals += 1
++            if len(self.submit_seq) > 1:
++                return self.submit_seq.pop(0)
++            return self.submit_seq[0]
++        if js is CODE_OUTCOME_JS:
++            return self.outcome
++        if js is CODE_MASK_JS:
++            self.masked = True
++            return 1
++        if js is CODE_UNMASK_JS:
++            self.masked = False
++            return 1
++        return 0
++
++    def locator(self, selector):
++        return Box(self, selector)
++
 +    @property
-+    def keyboard(self): return Keyboard(self)
-+    async def wait_for_timeout(self, ms): pass
-+    async def screenshot(self, **kw): return b"jpeg"
++    def keyboard(self):
++        return Keyboard(self)
++
++    async def wait_for_timeout(self, ms):
++        pass
++
++    async def screenshot(self, **kwargs):
++        self.masked_at_screenshot = self.masked
++        if not self.screenshot_ok:
++            raise RuntimeError("screenshot falhou")
++        return b"jpeg"
++
 +
 +def login(page):
 +    obj = QRLogin.__new__(QRLogin)
 +    obj.page, obj.started, obj.ttl = page, 0, 300
 +    return obj
 +
++
 +class TestSubmitCode(unittest.TestCase):
-+    def test_codigo_digitado_e_foto(self):
++    def test_codigo_digitado_clicado_e_foto_mascarada(self):
 +        page = Page()
 +        result = asyncio.run(login(page).submit_code("12 3456"))
 +        self.assertEqual(page.value, "123456")
 +        self.assertTrue(result["typed"])
++        self.assertTrue(result["clicked"])
++        self.assertEqual(result["clicked_via"], "Enviar código")
++        self.assertEqual(result["outcome"], "accepted_or_advanced")
 +        self.assertEqual(result["screenshot"], b"jpeg")
++        # Foto tirada com o campo borrado e desfeita depois.
++        self.assertTrue(page.masked_at_screenshot)
++        self.assertFalse(page.masked)
++        self.assertEqual(page.submit_clicks, 1)
++        self.assertNotIn("Enter", page.pressed)
 +
 +    def test_sem_campo_falha_visivel(self):
 +        page = Page(inputs=0)
 +        with self.assertRaisesRegex(Unavailable, "NÃO foi enviado"):
 +            asyncio.run(login(page).submit_code("123456"))
 +        self.assertEqual(page.value, "")
++        self.assertEqual(page.submit_clicks, 0)
++
++    def test_botao_habilita_depois_e_clica(self):
++        # O TikTok só habilita o botão depois que o código entra:
++        # procurar uma vez só achava desabilitado e caía no Enter.
++        disabled = {"found": 0, "disabled": 1, "label": "Enviar código"}
++        enabled = {"found": 1, "disabled": 0, "label": "Enviar código"}
++        page = Page(submit_seq=[disabled, disabled, disabled, enabled])
++        result = asyncio.run(login(page).submit_code("123456"))
++        self.assertTrue(result["clicked"])
++        self.assertEqual(result["clicked_via"], "Enviar código")
++        self.assertEqual(page.submit_evals, 4)
++        self.assertEqual(page.submit_clicks, 1)
++        self.assertNotIn("Enter", page.pressed)
++
++    def test_rotulos_pt_e_dialogo_no_js(self):
++        for label in ("enviar código", "próximo passo", "avançar",
++                      "validar", "reenviar"):
++            self.assertIn(label, CODE_SUBMIT_JS)
++        # Botão só dentro do diálogo do código; fundo descartado.
++        self.assertIn("data-ea-code-dialog", CODE_INPUTS_JS)
++        self.assertIn("data-ea-code-dialog", CODE_SUBMIT_JS)
++        self.assertIn("dialog.contains(el)", CODE_SUBMIT_JS)
++
++    def test_sem_botao_erro_visivel_sem_enter(self):
++        page = Page(submit_seq=[{"found": 0, "disabled": 0, "label": ""}])
++        result = asyncio.run(login(page).submit_code("123456"))
++        self.assertTrue(result["typed"])
++        self.assertFalse(result["clicked"])
++        self.assertEqual(result["outcome"], "not_sent")
++        self.assertIn("NÃO foi enviado", result["error"])
++        self.assertEqual(page.submit_clicks, 0)
++        self.assertNotIn("Enter", page.pressed)
++        # A foto-prova volta mesmo no erro, para mostrar onde parou.
++        self.assertEqual(result["screenshot"], b"jpeg")
++
++    def test_botao_desabilitado_para_sempre(self):
++        page = Page(
++            submit_seq=[{"found": 0, "disabled": 1, "label": "Verificar"}]
++        )
++        result = asyncio.run(login(page).submit_code("123456"))
++        self.assertFalse(result["clicked"])
++        self.assertEqual(result["outcome"], "not_sent")
++        self.assertIn("desabilitado", result["error"])
++        self.assertIn("NÃO foi enviado", result["error"])
++        self.assertNotIn("Enter", page.pressed)
++
++    def test_codigo_recusado_outcome(self):
++        page = Page(outcome="rejected")
++        result = asyncio.run(login(page).submit_code("123456"))
++        self.assertTrue(result["clicked"])
++        self.assertEqual(result["outcome"], "rejected")
++
++    def test_sem_desfecho_nao_e_sucesso(self):
++        page = Page(outcome="pending")
++        result = asyncio.run(login(page).submit_code("123456"))
++        self.assertTrue(result["clicked"])
++        self.assertEqual(result["outcome"], "unknown")
++
++    def test_foto_falha_nao_segura_clique(self):
++        page = Page(screenshot_ok=False)
++        result = asyncio.run(login(page).submit_code("123456"))
++        self.assertTrue(result["clicked"])
++        self.assertIsNone(result["screenshot"])
++        self.assertFalse(page.masked)
++
 +
 +if __name__ == "__main__":
 +    unittest.main()

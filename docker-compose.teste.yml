@@ -13,7 +13,7 @@ version: "3.7"
 
 services:
   tiksocket:
-    image: ghcr.io/gleicyleneteixeira/tiktok-bridge-tiksocket:teste
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:teste
     environment:
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN_TESTE:?defina TIKSOCKET_TOKEN_TESTE no cofre}
       TIKSOCKET_KEY: ${TIKSOCKET_KEY_TESTE:?defina TIKSOCKET_KEY_TESTE no cofre}
@@ -39,7 +39,7 @@ services:
         condition: on-failure
 
   ponte:
-    image: ghcr.io/gleicyleneteixeira/tiktok-bridge-ponte:teste
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:teste
     environment:
       TIKSOCKET_URL: http://tiksocket:8787
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN_TESTE:?defina TIKSOCKET_TOKEN_TESTE no cofre}
@@ -92,7 +92,7 @@ services:
   # Login manual de teste: DESLIGADO por padrão (replicas 0). Ligar só
   # durante a prova, com conta de teste, e voltar para 0 ao terminar.
   manual-login:
-    image: ghcr.io/gleicyleneteixeira/tiktok-bridge-manual-login:teste
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-manual-login:teste
     environment:
       MANUAL_LOGIN_ACCOUNT: ${MANUAL_LOGIN_ACCOUNT_TESTE:-teste}
       MANUAL_LOGIN_TOKEN: ${MANUAL_LOGIN_TOKEN_TESTE:-}

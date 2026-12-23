@@ -348,6 +348,7 @@ class Gateway:
         class Handler(BaseHTTPRequestHandler):
             server_version = "manual-login"
             sys_version = ""
+            protocol_version = "HTTP/1.1"
 
             def log_message(self, fmt, *args):  # sem URL/token em log
                 log.info("gateway %s", self.command)
@@ -451,6 +452,7 @@ class Gateway:
                     conn.close()
 
             def handle_websocket(self):
+                self.close_connection = False
                 if not self._authorized():
                     return self._json(401, {"error": "unauthorized"})
                 upstream = socket.create_connection(

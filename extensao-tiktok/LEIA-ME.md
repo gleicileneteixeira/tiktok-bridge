@@ -1,8 +1,5 @@
-# Extensão TikTok para ATTO — teste só leitura
+# Extensão TikTok etapa 2 — DM nova no ATTO teste
 
-1. Chrome/Edge: Extensões > Modo do desenvolvedor > Carregar sem compactação > esta pasta.
-2. Abra as opções, confira a ponte de teste, cole o token da ponte de teste e ligue.
-3. Abra tiktok.com/messages já logada e abra uma conversa. A DM visível vai para a caixa tiktok-teste.
-4. Não responde, não clica, não digita e não faz login no TikTok.
+Atualize por cima, recarregue em Extensões, abra opções, confira ponte de teste, cole a chave, ligue e salve. Salvar refaz a base: só DMs novas depois disso vão para caixa tiktok-teste, sem duplicar localmente e com dedupe na ponte.
 
-Limite do teste: lê o texto visível da conversa aberta; seletores do TikTok podem mudar e mensagens próprias podem aparecer conforme a tela. Conferir na caixa antes de confiar.
+Não abre conversa, não marca lida, não responde, não comenta e não faz login.

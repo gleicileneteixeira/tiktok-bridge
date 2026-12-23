@@ -1,0 +1,2 @@
+chrome.storage.local.get(["bridge","token","enabled"]).then(v=>{for(const k of ["bridge","token"])if(v[k])document.getElementById(k).value=v[k];document.getElementById("enabled").checked=!!v.enabled;});
+document.getElementById("save").onclick=async()=>{await chrome.storage.local.set({bridge:document.getElementById("bridge").value.trim(),token:document.getElementById("token").value.trim(),enabled:document.getElementById("enabled").checked});document.getElementById("msg").textContent="Salvo.";};

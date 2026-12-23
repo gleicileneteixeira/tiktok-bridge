@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "TikTok para ATTO (teste só leitura)",
-  "version": "0.2.3",
+  "version": "0.2.5",
   "description": "Etapa 2: lê lista Business Suite e manda só DMs novas para ponte de teste/ATTO. Não responde nem faz login.",
   "permissions": [
-    "storage"
+    "storage",
+    "tabs",
+    "alarms"
   ],
   "host_permissions": [
     "https://www.tiktok.com/*",
@@ -25,5 +27,8 @@
   "options_page": "options.html",
   "action": {
     "default_popup": "options.html"
+  },
+  "background": {
+    "service_worker": "background.js"
   }
 }

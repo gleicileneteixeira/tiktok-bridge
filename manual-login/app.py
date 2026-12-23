@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import http.client
+import mimetypes
 import json
 import logging
 import os
@@ -437,7 +438,11 @@ class Gateway:
                         for k, v in resp.getheaders()
                         if k.lower() in ("content-type", "cache-control")
                     }
-                    self._send(resp.status, body, headers.get("Content-Type", "application/octet-stream"))
+                    ctype = headers.get("Content-Type", "")
+                    if not ctype or ctype.startswith("application/octet-stream"):
+                        guessed, _ = mimetypes.guess_type(urlparse(upstream_path).path)
+                        ctype = guessed or "application/octet-stream"
+                    self._send(resp.status, body, ctype)
                 except OSError:
                     self._json(502, {"error": "janela ainda não está pronta"})
                 finally:

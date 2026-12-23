@@ -531,8 +531,7 @@ button{font-size:16px;padding:10px 16px;border-radius:8px;border:0}</style></hea
 <body><main><h1>Conectar TikTok</h1>
 <p id="msg">Preparando a janela segura…</p>
 <div id="box" hidden>
-<iframe title="Login manual do TikTok"
- src="/vnc/vnc.html?autoconnect=true&resize=scale&path=websockify"></iframe>
+<iframe id="frame" title="Login manual do TikTok"></iframe>
 <p><button id="cancel" type="button">Cancelar</button></p></div>
 <script>
 const msg=document.getElementById('msg'), box=document.getElementById('box');
@@ -544,6 +543,7 @@ async function auth(){
       body:JSON.stringify({token})});
     if(!r.ok){msg.textContent='Link inválido, expirado ou janela já em uso.';return;}
   }
+  document.getElementById('frame').src='/vnc/vnc.html?autoconnect=true&resize=scale&path=websockify';
   box.hidden=false; msg.textContent='Faça o login na janela abaixo. Ela fecha sozinha ao conectar.';
   poll();
 }

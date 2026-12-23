@@ -1,2 +1,8 @@
-chrome.storage.local.get(["bridge","token","enabled"]).then(v=>{for(const k of ["bridge","token"])if(v[k])document.getElementById(k).value=v[k];document.getElementById("enabled").checked=!!v.enabled;});
-document.getElementById("save").onclick=async()=>{await chrome.storage.local.set({bridge:document.getElementById("bridge").value.trim(),token:document.getElementById("token").value.trim(),enabled:document.getElementById("enabled").checked});document.getElementById("msg").textContent="Salvo.";};
+connect.onclick=async()=>{try{const r=await fetch(bridge.value.trim().replace(/\/$/,"")+"/extension/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:pair.value.trim()})});const d=await r.json();if(!r.ok)throw new Error(d.error||"falhou");token.value=d.token;enabled.checked=true;await chrome.storage.local.set({bridge:bridge.value.trim(),token:d.token,enabled:true,baseline_done:false});msg.textContent="Conectado. Base refeita.";}catch(e){msg.textContent="Não conectou: "+e.message;}};
+chrome.storage.local.get(["bridge","token","enabled"]).then(v=>{if(v.bridge)bridge.value=v.bridge;if(v.token)token.value=v.token;enabled.checked=!!v.enabled;});
+save.onclick=async()=>{await chrome.storage.local.set({bridge:bridge.value.trim(),token:token.value.trim(),enabled:enabled.checked,baseline_done:false});msg.textContent="Salvo. Base refeita: só novas daqui em diante.";};
+async function show(){const v=await chrome.storage.local.get(["last_dm","sent_last","send_error"]);const d=v.last_dm;
+if(!d){status.textContent="Abra a lista do Business Suite e dê F5.";return;}
+status.textContent="Estado: "+d.state+" | novas: "+(d.fresh||0)+" | enviadas ao ATTO: "+(v.sent_last||0)+(v.send_error?" | erro: "+v.send_error:"")+" | "+new Date(d.at).toLocaleTimeString();
+box.innerHTML="";for(const t of d.texts){const p=document.createElement("p");p.textContent=t;box.append(p);}}
+show();setInterval(show,2000);

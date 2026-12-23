@@ -6,7 +6,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         xvfb x11vnc novnc websockify openbox \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir cryptography \
+    && pip install --no-cache-dir cryptography playwright==1.49.0 \
     && playwright install chromium
 
 WORKDIR /app

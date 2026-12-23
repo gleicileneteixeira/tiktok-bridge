@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "TikTok para ATTO (teste só leitura)",
-  "version": "0.1.0",
-  "description": "Lê DMs abertas na aba logada do TikTok e manda para a ponte. Não responde, não faz login.",
+  "version": "0.2.2",
+  "description": "Etapa 2: lê lista Business Suite e manda só DMs novas para ponte de teste/ATTO. Não responde nem faz login.",
   "permissions": [
     "storage"
   ],
@@ -13,11 +13,13 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.tiktok.com/messages*"
+        "https://www.tiktok.com/messages*",
+        "https://www.tiktok.com/business-suite/messages*"
       ],
       "js": [
         "content.js"
-      ]
+      ],
+      "all_frames": true
     }
   ],
   "options_page": "options.html",

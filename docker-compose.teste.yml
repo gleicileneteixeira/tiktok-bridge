@@ -85,7 +85,6 @@ services:
         - "traefik.http.routers.tiktok-ponte-teste.rule=Host(`${BRIDGE_HOSTNAME_TESTE:-tiktok-ponte-teste.bigcreditos.com.br}`)"
         - "traefik.http.routers.tiktok-ponte-teste.entrypoints=websecure"
         - "traefik.http.routers.tiktok-ponte-teste.tls.certresolver=letsencryptresolver"
-        - "traefik.http.routers.tiktok-ponte-teste.middlewares=sslheader@docker"
         - "traefik.http.services.tiktok-ponte-teste.loadbalancer.server.port=8080"
         - "traefik.http.services.tiktok-ponte-teste.loadbalancer.passHostHeader=true"
 
@@ -124,7 +123,6 @@ services:
         - "traefik.http.routers.tiktok-login-teste.rule=Host(`${MANUAL_LOGIN_HOSTNAME_TESTE:-tiktok-login-teste.bigcreditos.com.br}`)"
         - "traefik.http.routers.tiktok-login-teste.entrypoints=websecure"
         - "traefik.http.routers.tiktok-login-teste.tls.certresolver=letsencryptresolver"
-        - "traefik.http.routers.tiktok-login-teste.middlewares=sslheader@docker"
         - "traefik.http.services.tiktok-login-teste.loadbalancer.server.port=8080"
         - "traefik.http.services.tiktok-login-teste.loadbalancer.passHostHeader=true"
 

@@ -22,7 +22,9 @@ O webhook é autenticado pela assinatura HMAC do Chatwoot:
 com tolerância de 5 minutos para o relógio. Sem assinatura válida, 401.
 
 A página de status é protegida por token quando BRIDGE_STATUS_TOKEN está
-definido (?token= ou Authorization: Bearer).
+definido. O token NÃO fica na URL: abrir /?token=<redacted> uma vez troca o
+token por cookie HttpOnly e redireciona para / limpo; links e formulários
+internos vão sem token. APIs aceitam Authorization: Bearer ou o cookie.
 """
 
 import hashlib
@@ -126,18 +128,31 @@ class BridgeHTTPServer:
                 length = int(self.headers.get("Content-Length") or 0)
                 return self.rfile.read(length) if length else b""
 
+            def _cookie_value(self):
+                token = self.config_status_token
+                return hmac.new(
+                    token.encode("utf-8"), b"ponte-status-v1", hashlib.sha256
+                ).hexdigest()
+
             def _status_token_ok(self):
                 token = self.config_status_token
                 if not token:
                     return True
-                query = parse_qs(urlparse(self.path).query)
-                given = (query.get("token") or [""])[0]
                 auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-                return bool(given and given == token) or bool(auth and auth == token)
+                if auth and hmac.compare_digest(auth, token):
+                    return True
+                cookie = self.headers.get("Cookie", "")
+                for part in cookie.split(";"):
+                    name, _, value = part.strip().partition("=")
+                    if name == "ponte_status" and hmac.compare_digest(
+                        value, self._cookie_value()
+                    ):
+                        return True
+                return False
 
             def _token_suffix(self):
-                token = self.config_status_token
-                return f"?token={token}" if token else ""
+                # Token nunca mais em link/formulário: cookie HttpOnly.
+                return ""
 
             # -- rotas ---------------------------------------------------
 
@@ -168,6 +183,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/register-inbox":
                     self._handle_register_inbox()
                     return
+                if parsed.path == "/session/reload":
+                    self._handle_session_reload()
+                    return
                 if parsed.path in ("/login/code", "/login/tap", "/login/press", "/login/qr", "/login/email"):
                     self._handle_login_action(parsed.path)
                     return
@@ -176,11 +194,28 @@ class BridgeHTTPServer:
             # -- página de status ----------------------------------------
 
             def _handle_status_page(self):
+                token = self.config_status_token
+                query = parse_qs(urlparse(self.path).query)
+                given = (query.get("token") or [""])[0]
+                if token and given:
+                    if hmac.compare_digest(given, token):
+                        # Troca única: cookie HttpOnly + URL limpa.
+                        self.send_response(303)
+                        self.send_header("Location", "/")
+                        self.send_header(
+                            "Set-Cookie",
+                            f"ponte_status={self._cookie_value()}; Path=/; "
+                            "HttpOnly; SameSite=Strict; Max-Age=28800",
+                        )
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    else:
+                        self._send(401, "<h1>Não autorizado</h1>")
+                    return
                 if not self._status_token_ok():
-                    self._send(401, "<h1>Não autorizado</h1><p>Abra a página com o token.</p>")
+                    self._send(401, "<h1>Não autorizado</h1><p>Abra a página pelo link privado uma vez.</p>")
                     return
                 view = service.login_display()
-                query = parse_qs(urlparse(self.path).query)
                 notice = None
                 if (query.get("code_sent") or [""])[0] == "1":
                     # Só o fato do envio volta na URL — nunca o código.
@@ -200,6 +235,23 @@ class BridgeHTTPServer:
                         service, view, self._token_suffix(), notice=notice
                     ),
                 )
+
+            def _handle_session_reload(self):
+                """POST /session/reload: recarrega sessão do login manual.
+
+                Autenticado por cookie/Bearer (nunca token na URL). Não
+                desconecta nem refaz login; só relê a sessão salva e
+                prova com leitura autenticada.
+                """
+                if not self._status_token_ok():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                try:
+                    result = service.reload_session()
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(502, {"error": str(exc)})
+                    return
+                self._send_json(200 if result.get("probe_ok") else 409, result)
 
             def _handle_login_state(self):
                 """GET /login: estado do login em JSON, para o Chatwoot
@@ -230,6 +282,8 @@ class BridgeHTTPServer:
                     # no robô: quem consulta sabe que é para aguardar,
                     # não clicar de novo.
                     "busy": bool(view.get("busy")),
+                    "last_probe_at": view.get("last_probe_at"),
+                    "probe_interval_seconds": view.get("probe_interval_seconds"),
                 }
                 if view.get("error"):
                     payload["error"] = view.get("error")
@@ -509,8 +563,10 @@ def render_status_page(service, view, token_suffix, notice=None):
     prompt = view.get("prompt") or {}
     error = view.get("error")
 
-    if state == "open":
+    if state in ("open", "aberto"):
         state_text = "Conectado — o robô está logado no TikTok."
+    elif state in ("close", "fechado", "desconectado"):
+        state_text = "Desconectado — a sessão do robô caiu/expirou. É preciso conectar de novo."
     elif state == "qr":
         state_text = "Aguardando login — escaneie o QR abaixo com o celular."
     elif state == "verify":

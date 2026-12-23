@@ -286,9 +286,14 @@ class BridgeHTTPServer:
                 if not chat_id or not msg_id or not text:
                     self._send_json(400, {"error": "chat_id, message_id e text obrigatórios"})
                     return
+                # IDs da lista podem ter espaço/emoji: Chatwoot recebe
+                # identificador limpo e estável, nome continua legível.
+                safe_chat = hashlib.sha256(chat_id.encode("utf-8")).hexdigest()[:32]
+                safe_msg = hashlib.sha256(msg_id.encode("utf-8")).hexdigest()[:32]
+                clean_name = name.splitlines()[0][:80] or "TikTok"
                 service.handle_dm_message(
-                    {"id": chat_id, "name": name},
-                    {"id": msg_id, "chat_id": chat_id, "text": text, "kind": "text", "from_me": False},
+                    {"id": safe_chat, "name": clean_name},
+                    {"id": safe_msg, "chat_id": safe_chat, "text": text, "kind": "text", "from_me": False},
                 )
                 self._send_json(200, {"ok": True})
 

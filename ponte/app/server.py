@@ -183,6 +183,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/register-inbox":
                     self._handle_register_inbox()
                     return
+                if parsed.path == "/extension/pair":
+                    self._handle_extension_pair()
+                    return
                 if parsed.path == "/extension/dm":
                     self._handle_extension_dm()
                     return
@@ -238,6 +241,23 @@ class BridgeHTTPServer:
                         service, view, self._token_suffix(), notice=notice
                     ),
                 )
+
+            def _handle_extension_pair(self):
+                # Código curto de uso único: entrega a chave só para a
+                # extensão, por HTTPS, sem passar pelo chat/print.
+                expected = getattr(service.config, "extension_pair_code", "") if hasattr(service, "config") else ""
+                # config também fica no Handler via build_server
+                expected = expected or getattr(self, "config_extension_pair_code", "")
+                try:
+                    payload = json.loads(self._read_body() or b"{}")
+                except ValueError:
+                    payload = {}
+                given = str(payload.get("code") or "").strip()
+                if not expected or not given or given != expected or getattr(Handler, "_pair_used", False):
+                    self._send_json(401, {"error": "código inválido ou já usado"})
+                    return
+                Handler._pair_used = True
+                self._send_json(200, {"ok": True, "token": self.config_status_token})
 
             def _handle_extension_dm(self):
                 # Extensão no navegador da dona, só leitura: recebe DM já
@@ -562,6 +582,7 @@ class BridgeHTTPServer:
                 self._send_json(200, {"ok": True})
 
         Handler.config_status_token = config.bridge_status_token
+        Handler.config_extension_pair_code = getattr(self.config, "extension_pair_code", "")
         server = ThreadingHTTPServer((config.bridge_host, config.bridge_port), Handler)
         server.daemon_threads = True
         return server

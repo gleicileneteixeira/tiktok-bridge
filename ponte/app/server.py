@@ -116,7 +116,7 @@ class BridgeHTTPServer:
                 self.wfile.write(body)
 
             def _send_json(self, status, payload):
-                self._send(status, json.dumps(payload), "application/json")
+                self._send(status, json.dumps(payload), "application/json", {"Access-Control-Allow-Origin": "https://www.tiktok.com"})
 
             def _redirect(self, location):
                 self.send_response(303)
@@ -155,6 +155,15 @@ class BridgeHTTPServer:
                 return ""
 
             # -- rotas ---------------------------------------------------
+
+            def do_OPTIONS(self):
+                # Extensão no TikTok chama a ponte de outra origem.
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", "https://www.tiktok.com")
+                self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def do_GET(self):
                 parsed = urlparse(self.path)

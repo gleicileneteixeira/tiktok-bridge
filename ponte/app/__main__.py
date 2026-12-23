@@ -56,6 +56,7 @@ def main():
 
     threading.Thread(target=service.sse_loop, name="sse", daemon=True).start()
     threading.Thread(target=service.comment_loop, name="comentarios", daemon=True).start()
+    threading.Thread(target=service.probe_loop, name="prova-sessao", daemon=True).start()
     BridgeHTTPServer(config, service).start()
 
 

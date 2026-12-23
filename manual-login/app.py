@@ -459,14 +459,11 @@ class Gateway:
                     (gateway.cfg.novnc_host, gateway.cfg.novnc_port), timeout=15
                 )
                 try:
-                    request = (
-                        "GET /websockify HTTP/1.1\r\n"
-                        f"Host: {gateway.cfg.novnc_host}:{gateway.cfg.novnc_port}\r\n"
-                        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
-                        f"Sec-WebSocket-Key: {self.headers.get('Sec-WebSocket-Key', '')}\r\n"
-                        f"Sec-WebSocket-Version: {self.headers.get('Sec-WebSocket-Version', '13')}\r\n"
-                        "Sec-WebSocket-Protocol: binary\r\n\r\n"
-                    )
+                    lines = ["GET /websockify HTTP/1.1", f"Host: {gateway.cfg.novnc_host}:{gateway.cfg.novnc_port}"]
+                    for key, value in self.headers.items():
+                        if key.lower() not in ("host", "cookie"):
+                            lines.append(f"{key}: {value}")
+                    request = "\r\n".join(lines) + "\r\n\r\n"
                     upstream.sendall(request.encode())
                     # Repassa a resposta do handshake sem interpretar frames.
                     buffer = b""
@@ -476,8 +473,7 @@ class Gateway:
                             return
                         buffer += chunk
                     head, rest = buffer.split(b"\r\n\r\n", 1)
-                    self.wfile.write(head + b"\r\n\r\n" + rest)
-                    self.wfile.flush()
+                    self.connection.sendall(head + b"\r\n\r\n" + rest)
                     self._relay(upstream)
                 finally:
                     upstream.close()

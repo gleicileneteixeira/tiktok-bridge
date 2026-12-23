@@ -379,6 +379,8 @@ class Gateway:
                 path = urlparse(self.path).path
                 if path == "/health":
                     return self._json(200, {"ok": True})
+                if path in ("/package.json", "/vnc/package.json"):
+                    return self._json(200, {"name": "novnc", "version": "1.6.0"})
                 if path == "/":
                     return self._send(200, LANDING.encode())
                 if path == "/status":
@@ -479,19 +481,32 @@ class Gateway:
                     upstream.close()
 
             def _relay(self, upstream: socket.socket):
-                self.connection.setblocking(False)
-                upstream.setblocking(False)
-                sockets = [self.connection, upstream]
                 import select
 
-                while not gateway.state.terminal:
-                    readable, _, _ = select.select(sockets, [], [], 5)
-                    for sock in readable:
-                        data = sock.recv(65536)
-                        if not data:
-                            return
-                        target = upstream if sock is self.connection else self.connection
-                        target.sendall(data)
+                self.connection.setblocking(False)
+                upstream.setblocking(False)
+                queues = {self.connection: bytearray(), upstream: bytearray()}
+                peers = {self.connection: upstream, upstream: self.connection}
+                try:
+                    while not gateway.state.terminal:
+                        writable = [s for s, q in queues.items() if q]
+                        readable, ready, _ = select.select(list(queues), writable, [], 5)
+                        for sock in readable:
+                            try:
+                                data = sock.recv(65536)
+                            except (BlockingIOError, InterruptedError):
+                                continue
+                            if not data:
+                                return
+                            queues[peers[sock]].extend(data)
+                        for sock in ready:
+                            try:
+                                sent = sock.send(queues[sock])
+                            except (BlockingIOError, InterruptedError):
+                                continue
+                            del queues[sock][:sent]
+                except OSError:
+                    return
 
         return Handler
 

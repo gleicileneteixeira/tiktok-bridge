@@ -106,6 +106,48 @@ services:
         - "traefik.http.services.tiktok-ponte.loadbalancer.server.port=8080"
         - "traefik.http.services.tiktok-ponte.loadbalancer.passHostHeader=true"
 
+  # Login manual em tela ao vivo (Etapa 2, prova isolada).
+  # DESLIGADO por padrão: replicas 0. Só sobe com MANUAL_LOGIN_REPLICAS=1
+  # durante a prova, para UMA conta nova, e volta para 0 ao terminar.
+  # VNC/websockify ficam em 127.0.0.1 dentro do contêiner; só o gateway
+  # 8080 é alcançável, atrás de token/expiração. Ver manual-login/README.md.
+  manual-login:
+    image: ghcr.io/gleicyleneteixeira/tiktok-bridge-manual-login:${IMAGE_TAG:-latest}
+    environment:
+      MANUAL_LOGIN_ACCOUNT: ${MANUAL_LOGIN_ACCOUNT:-}
+      MANUAL_LOGIN_TOKEN: ${MANUAL_LOGIN_TOKEN:-}
+      MANUAL_LOGIN_EXPECTED_USERNAME: ${MANUAL_LOGIN_EXPECTED_USERNAME:-}
+      MANUAL_LOGIN_TTL_SECONDS: ${MANUAL_LOGIN_TTL_SECONDS:-600}
+      TIKSOCKET_KEY: ${TIKSOCKET_KEY}
+      TIKSOCKET_TZ: ${TIKSOCKET_TZ:-America/Sao_Paulo}
+    volumes:
+      - tiktok-bridge-tiktok-data:/data
+    networks:
+      - minha_rede
+    deploy:
+      replicas: ${MANUAL_LOGIN_REPLICAS:-0}
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1024M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+      restart_policy:
+        condition: none
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=minha_rede"
+        - "traefik.http.routers.tiktok-manual-login.rule=Host(`${MANUAL_LOGIN_HOSTNAME:-tiktok-login.bigcreditos.com.br}`)"
+        - "traefik.http.routers.tiktok-manual-login.entrypoints=websecure"
+        - "traefik.http.routers.tiktok-manual-login.tls.certresolver=letsencryptresolver"
+        - "traefik.http.routers.tiktok-manual-login.middlewares=sslheader@docker"
+        - "traefik.http.services.tiktok-manual-login.loadbalancer.server.port=8080"
+        - "traefik.http.services.tiktok-manual-login.loadbalancer.passHostHeader=true"
+
 volumes:
   # Volumes externos: precisam ser criados antes, no Portainer
   # (Volumes -> Add volume). Sobrevivem à remoção da stack, então a

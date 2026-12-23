@@ -30,10 +30,9 @@ openbox >/dev/null 2>&1 &
 # -noshared: um espectador por vez. Sem senha porque a porta não sai
 # do contêiner; a autenticação é do gateway, antes do proxy.
 x11vnc -display "$DISPLAY" -localhost -rfbport 5900 -noshared \
-  -forever -quiet -noxdamage >/dev/null 2>&1 &
+  -forever -noxdamage &
 
-websockify --web /usr/share/novnc 127.0.0.1:6081 127.0.0.1:5900 \
-  >/dev/null 2>&1 &
+websockify --web /usr/share/novnc 127.0.0.1:6081 127.0.0.1:5900 &
 
 cleanup() {
   kill "$XVFB_PID" 2>/dev/null || true

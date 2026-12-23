@@ -32,6 +32,9 @@ STATUS_SOURCE_ID = "tiktok-status"
 # escanear. Só troca antes disso se o TikTok disser que expirou, se um
 # evento de QR novo chegar ou se pedir outro QR no botão.
 QR_CACHE_SECONDS = 90
+# Prova autenticada da sessão: "conectado" só depois de leitura real
+# (listar conversas) e a prova se repete a cada 10 minutos.
+SESSION_PROBE_INTERVAL_SECONDS = 600
 
 _FRIENDLY_ERRORS = {
     "request_pending": "a pessoa ainda não aceitou sua mensagem (só dá para mandar 1 mensagem até ela aceitar)",
@@ -45,7 +48,8 @@ _FRIENDLY_ERRORS = {
 
 
 class BridgeService:
-    def __init__(self, config, store, tiktok, chatwoot):
+    def __init__(self, config, store, tiktok, chatwoot, time_fn=None):
+        self._time_fn = time_fn or time.time
         self.config = config
         self.store = store
         self.tiktok = tiktok
@@ -84,6 +88,8 @@ class BridgeService:
         self._stop = threading.Event()
         self._my_username = None
         self._disconnect_alert_sent = False
+        self.last_probe_at = 0.0  # epoch da última leitura autenticada ok
+        self.last_probe_ok = False
         self._comments_bootstrapped = (
             self.store.get_state("comments_bootstrapped") == "1"
         )
@@ -140,6 +146,91 @@ class BridgeService:
             return _FRIENDLY_ERRORS[code]
         text = str(exc)[:200]
         return text or "erro desconhecido"
+
+    @staticmethod
+    def _is_logged_out_error(exc):
+        """True quando o TikSocket diz que a sessão caiu (409/logged_out).
+
+        O login_state pode continuar dizendo "open" com perfil guardado
+        mesmo depois de a sessão expirar; quem prova a verdade é uma
+        operação real (listar conversas/notificações)."""
+        code = str(getattr(exc, "code", "") or "").lower()
+        status = getattr(exc, "status", None)
+        text = str(exc).lower()
+        return code == "logged_out" or (
+            status == 409
+            and any(
+                marker in text
+                for marker in ("logged_out", "login expired", "session ended")
+            )
+        )
+
+    def _mark_logged_out(self, exc, *, alert=True):
+        """Marca desconectado sem gerar QR/código nem tocar no login."""
+        self.connection = "fechado"
+        self._last_login_state = "close"
+        self.last_error = _FRIENDLY_ERRORS["logged_out"]
+        self.last_qr = None
+        self.last_prompt = None
+        if alert:
+            self._disconnect_alert()
+
+    def _note_operation_error(self, prefix, exc):
+        self.note(f"{prefix}: {exc}")
+        if self._is_logged_out_error(exc):
+            self._mark_logged_out(exc)
+
+    def probe_session(self, force=False):
+        """Leitura autenticada que prova a sessão. True só se respondeu.
+
+        Dentro do intervalo de 10 min devolve a última prova ok sem
+        bater no TikTok de novo; vencido o intervalo, prova outra vez.
+        """
+        now = self._time_fn()
+        if (
+            not force
+            and self.last_probe_ok
+            and now - self.last_probe_at < SESSION_PROBE_INTERVAL_SECONDS
+        ):
+            return True
+        try:
+            self.tiktok.chats()
+        except Exception as exc:  # noqa: BLE001
+            self.last_probe_ok = False
+            if self._is_logged_out_error(exc):
+                self._mark_logged_out(exc)
+            else:
+                self.last_error = f"não consegui provar a sessão: {exc}"
+            return False
+        self.last_probe_at = now
+        self.last_probe_ok = True
+        self.connection = "aberto"
+        self.last_error = ""
+        self._disconnect_alert_sent = False
+        self.note(
+            "Sessão provada por leitura autenticada às "
+            + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+        )
+        return True
+
+    def probe_loop(self):
+        """Repete a prova a cada 10 min enquanto parece conectado."""
+        while not self._stop.is_set():
+            if self.connection == "aberto" or self._last_login_state in ("open", "aberto"):
+                self.probe_session()
+            self._stop.wait(60)
+
+    def reload_session(self):
+        """Pede ao TikSocket recarregar a sessão salva pelo login manual.
+
+        Depois da recarga, força prova autenticada nova: só diz
+        conectado se a leitura responder com a sessão nova.
+        """
+        result = self.tiktok.reload_session()
+        self.last_probe_ok = False
+        self.last_probe_at = 0.0
+        ok = self.probe_session(force=True)
+        return {"reloaded": True, "probe_ok": ok, "result": result}
 
     # -- escuta de DMs (SSE) --------------------------------------------
 
@@ -205,7 +296,9 @@ class BridgeService:
         try:
             chats = self.tiktok.chats()
         except Exception as exc:  # noqa: BLE001
-            self.note(f"Não consegui listar as conversas para sincronizar: {exc}")
+            self._note_operation_error(
+                "Não consegui listar as conversas para sincronizar", exc
+            )
             return
         if not isinstance(chats, list):
             return
@@ -218,7 +311,9 @@ class BridgeService:
             try:
                 messages = self.tiktok.messages(chat_id)
             except Exception as exc:  # noqa: BLE001
-                self.note(f"Não consegui ler as mensagens de {chat_id}: {exc}")
+                self._note_operation_error(
+                    f"Não consegui ler as mensagens de {chat_id}", exc
+                )
                 continue
             for message in messages or []:
                 self.handle_dm_message(chat, message)
@@ -321,7 +416,9 @@ class BridgeService:
         try:
             notices = self.tiktok.notifications(kind="comment", count=30)
         except Exception as exc:  # noqa: BLE001
-            self.note(f"Não consegui ler as notificações de comentário: {exc}")
+            self._note_operation_error(
+                "Não consegui ler as notificações de comentário", exc
+            )
             notices = []
         if isinstance(notices, list):
             for notice in notices:
@@ -344,7 +441,9 @@ class BridgeService:
                                 post_id, post.get("url"), seen_posts
                             )
         except Exception as exc:  # noqa: BLE001
-            self.note(f"Não consegui varrer os vídeos recentes: {exc}")
+            self._note_operation_error(
+                "Não consegui varrer os vídeos recentes", exc
+            )
         if not self._comments_bootstrapped:
             self._comments_bootstrapped = True
             self.store.set_state("comments_bootstrapped", "1")
@@ -354,7 +453,9 @@ class BridgeService:
         try:
             me = self.tiktok.me()
         except Exception as exc:  # noqa: BLE001
-            self.note(f"Não consegui descobrir o usuário do TikTok: {exc}")
+            self._note_operation_error(
+                "Não consegui descobrir o usuário do TikTok", exc
+            )
             return None
         profile = me.get("profile") if isinstance(me, dict) else None
         username = profile.get("username") if isinstance(profile, dict) else None
@@ -370,7 +471,9 @@ class BridgeService:
         try:
             comments = self.tiktok.post_comments(post_id, limit=50)
         except Exception as exc:  # noqa: BLE001
-            self.note(f"Não consegui ler os comentários do vídeo {post_id}: {exc}")
+            self._note_operation_error(
+                f"Não consegui ler os comentários do vídeo {post_id}", exc
+            )
             return
         if not isinstance(comments, list):
             return
@@ -643,10 +746,31 @@ class BridgeService:
             }
         view = dict(view)
         state = str(view.get("state") or "")
+        if state in ("open", "aberto"):
+            # Não acreditar só no login_state: ele já mostrou
+            # "@gleicy.cnh conectado (confirmed)" com a sessão morta
+            # (operações respondendo 409 logged_out e DM nenhuma
+            # chegando). Prova leve e somente leitura antes de dizer
+            # conectado; sem gerar QR/código e sem desconectar nada.
+            if not self.probe_session():
+                if self.connection == "fechado":
+                    view["state"] = "close"
+                    view["status"] = "desconectado"
+                    view["error"] = (
+                        "Desconectado — a sessão do robô caiu/expirou. "
+                        "É preciso conectar de novo."
+                    )
+                    view["qr"] = {}
+                    view["prompt"] = {}
+                    view["last_probe_at"] = self.last_probe_at or None
+                    self._last_login_view = dict(view)
+                    return view
+                # Erro transitório da prova não vira desconexão falsa;
+                # mantém a vista, mas registra o motivo.
+            view["last_probe_at"] = self.last_probe_at or None
+            view["probe_interval_seconds"] = SESSION_PROBE_INTERVAL_SECONDS
         self._last_login_state = state
-        if state == "open":
-            self.connection = "aberto"
-        elif state == "qr":
+        if state == "qr":
             self.connection = "qr"
         elif state == "verify":
             self.connection = "verificacao"

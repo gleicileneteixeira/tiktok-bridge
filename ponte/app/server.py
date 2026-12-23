@@ -183,6 +183,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/register-inbox":
                     self._handle_register_inbox()
                     return
+                if parsed.path == "/extension/dm":
+                    self._handle_extension_dm()
+                    return
                 if parsed.path == "/session/reload":
                     self._handle_session_reload()
                     return
@@ -235,6 +238,30 @@ class BridgeHTTPServer:
                         service, view, self._token_suffix(), notice=notice
                     ),
                 )
+
+            def _handle_extension_dm(self):
+                # Extensão no navegador da dona, só leitura: recebe DM já
+                # aberta na aba logada e entrega na caixa. Nunca responde.
+                if not self._status_token_ok():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                try:
+                    payload = json.loads(self._read_body() or b"{}")
+                except ValueError:
+                    self._send_json(400, {"error": "json inválido"})
+                    return
+                chat_id = str(payload.get("chat_id") or "").strip()[:200]
+                msg_id = str(payload.get("message_id") or "").strip()[:200]
+                text = str(payload.get("text") or "").strip()[:4000]
+                name = str(payload.get("name") or "TikTok").strip()[:200]
+                if not chat_id or not msg_id or not text:
+                    self._send_json(400, {"error": "chat_id, message_id e text obrigatórios"})
+                    return
+                service.handle_dm_message(
+                    {"id": chat_id, "name": name},
+                    {"id": msg_id, "chat_id": chat_id, "text": text, "kind": "text", "from_me": False},
+                )
+                self._send_json(200, {"ok": True})
 
             def _handle_session_reload(self):
                 """POST /session/reload: recarrega sessão do login manual.

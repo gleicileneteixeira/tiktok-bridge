@@ -112,7 +112,7 @@ services:
   # VNC/websockify ficam em 127.0.0.1 dentro do contêiner; só o gateway
   # 8080 é alcançável, atrás de token/expiração. Ver manual-login/README.md.
   manual-login:
-    image: ghcr.io/gleicyleneteixeira/tiktok-bridge-manual-login:${IMAGE_TAG:-latest}
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-manual-login:${IMAGE_TAG:-latest}
     environment:
       MANUAL_LOGIN_ACCOUNT: ${MANUAL_LOGIN_ACCOUNT:-}
       MANUAL_LOGIN_TOKEN: ${MANUAL_LOGIN_TOKEN:-}

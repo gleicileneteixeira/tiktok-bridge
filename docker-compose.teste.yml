@@ -1,0 +1,143 @@
+# TikTok -> Chatwoot — STACK DE TESTE da branch login-manual-tela-ao-vivo
+#
+# Separada da produção: imagens :teste, volumes próprios, hostnames
+# próprios, tokens/chaves próprios e caixa TikTok Lite de teste própria.
+# NUNCA reutilizar volumes, tokens ou caixa da produção aqui.
+# Ver TESTE-BRANCH.md para subir e remover sem tocar na produção.
+#
+# Só os gateways (ponte e login manual) são alcançáveis de fora, pelo
+# Traefik. TikSocket (8787), VNC e depuração do navegador NÃO publicam
+# porta nenhuma.
+
+version: "3.7"
+
+services:
+  tiksocket:
+    image: ghcr.io/gleicyleneteixeira/tiktok-bridge-tiksocket:teste
+    environment:
+      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN_TESTE:?defina TIKSOCKET_TOKEN_TESTE no cofre}
+      TIKSOCKET_KEY: ${TIKSOCKET_KEY_TESTE:?defina TIKSOCKET_KEY_TESTE no cofre}
+      TIKSOCKET_TZ: ${TIKSOCKET_TZ:-America/Sao_Paulo}
+    volumes:
+      - tiktok-teste-tiktok-data:/data
+    networks:
+      - tiktok-teste-net
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1024M
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+      restart_policy:
+        condition: on-failure
+
+  ponte:
+    image: ghcr.io/gleicyleneteixeira/tiktok-bridge-ponte:teste
+    environment:
+      TIKSOCKET_URL: http://tiksocket:8787
+      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN_TESTE:?defina TIKSOCKET_TOKEN_TESTE no cofre}
+      TIKTOK_ACCOUNT: ${TIKTOK_ACCOUNT_TESTE:-teste}
+      CHATWOOT_URL: ${CHATWOOT_URL:-https://atender.bigcreditos.com.br}
+      # Caixa de teste se cadastra sozinha ao ser criada apontando para
+      # a ponte de teste; identifier/secret manuais ficam vazios.
+      CHATWOOT_INBOX_IDENTIFIER: ${CHATWOOT_INBOX_IDENTIFIER_TESTE:-}
+      CHATWOOT_WEBHOOK_SECRET: ${CHATWOOT_WEBHOOK_SECRET_TESTE:-}
+      BRIDGE_HOST: 0.0.0.0
+      BRIDGE_PORT: 8080
+      BRIDGE_STATUS_TOKEN: ${BRIDGE_STATUS_TOKEN_TESTE:?defina BRIDGE_STATUS_TOKEN_TESTE no cofre}
+      BRIDGE_MASTER_KEY: ${BRIDGE_MASTER_KEY_TESTE:-}
+      BRIDGE_DATA_DIR: /data
+      COMMENT_POLL_SECONDS: ${COMMENT_POLL_SECONDS:-300}
+      COMMENT_BLOCK_WORDS: ${COMMENT_BLOCK_WORDS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - tiktok-teste-ponte-data:/data
+    networks:
+      - tiktok-teste-net
+      - minha_rede
+    depends_on:
+      - tiksocket
+    restart: unless-stopped
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1024M
+        reservations:
+          cpus: "0.25"
+          memory: 128M
+      restart_policy:
+        condition: on-failure
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=minha_rede"
+        - "traefik.http.routers.tiktok-ponte-teste.rule=Host(`${BRIDGE_HOSTNAME_TESTE:-tiktok-ponte-teste.bigcreditos.com.br}`)"
+        - "traefik.http.routers.tiktok-ponte-teste.entrypoints=websecure"
+        - "traefik.http.routers.tiktok-ponte-teste.tls.certresolver=letsencryptresolver"
+        - "traefik.http.routers.tiktok-ponte-teste.middlewares=sslheader@docker"
+        - "traefik.http.services.tiktok-ponte-teste.loadbalancer.server.port=8080"
+        - "traefik.http.services.tiktok-ponte-teste.loadbalancer.passHostHeader=true"
+
+  # Login manual de teste: DESLIGADO por padrão (replicas 0). Ligar só
+  # durante a prova, com conta de teste, e voltar para 0 ao terminar.
+  manual-login:
+    image: ghcr.io/gleicyleneteixeira/tiktok-bridge-manual-login:teste
+    environment:
+      MANUAL_LOGIN_ACCOUNT: ${MANUAL_LOGIN_ACCOUNT_TESTE:-teste}
+      MANUAL_LOGIN_TOKEN: ${MANUAL_LOGIN_TOKEN_TESTE:-}
+      MANUAL_LOGIN_EXPECTED_USERNAME: ${MANUAL_LOGIN_EXPECTED_USERNAME_TESTE:-}
+      MANUAL_LOGIN_TTL_SECONDS: ${MANUAL_LOGIN_TTL_SECONDS:-600}
+      TIKSOCKET_KEY: ${TIKSOCKET_KEY_TESTE:?defina TIKSOCKET_KEY_TESTE no cofre}
+      TIKSOCKET_TZ: ${TIKSOCKET_TZ:-America/Sao_Paulo}
+    volumes:
+      - tiktok-teste-tiktok-data:/data
+    networks:
+      - minha_rede
+    deploy:
+      replicas: ${MANUAL_LOGIN_REPLICAS_TESTE:-0}
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1024M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+      restart_policy:
+        condition: none
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=minha_rede"
+        - "traefik.http.routers.tiktok-login-teste.rule=Host(`${MANUAL_LOGIN_HOSTNAME_TESTE:-tiktok-login-teste.bigcreditos.com.br}`)"
+        - "traefik.http.routers.tiktok-login-teste.entrypoints=websecure"
+        - "traefik.http.routers.tiktok-login-teste.tls.certresolver=letsencryptresolver"
+        - "traefik.http.routers.tiktok-login-teste.middlewares=sslheader@docker"
+        - "traefik.http.services.tiktok-login-teste.loadbalancer.server.port=8080"
+        - "traefik.http.services.tiktok-login-teste.loadbalancer.passHostHeader=true"
+
+volumes:
+  # Volumes externos próprios do teste: criar antes no Portainer
+  # (Volumes -> Add volume) e remover no fim do teste.
+  tiktok-teste-tiktok-data:
+    external: true
+  tiktok-teste-ponte-data:
+    external: true
+
+networks:
+  tiktok-teste-net:
+  minha_rede:
+    external: true
+    name: minha_rede

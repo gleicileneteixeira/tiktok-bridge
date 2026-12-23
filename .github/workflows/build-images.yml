@@ -1,15 +1,14 @@
-# Constrói as duas imagens da ponte e publica no GHCR.
-# Segue o padrão do workflow que ela já usa para o Chatwoot
-# (publish_ee_docker.yml): a cada push, constrói e publica com a tag
-# do nome da branch, e a main ganha também a tag "latest".
-# Roda a cada push em qualquer branch e manualmente
-# (Actions -> Run workflow).
+# Constrói as imagens da ponte (TikSocket, ponte e login manual) e publica no GHCR.
+# Publicação:
+# - Push na main: latest + main + sha-<sha curto> (produção).
+# - Disparo manual (Actions -> Run workflow, em qualquer branch):
+#   SOMENTE a tag "teste" nas três imagens. Nunca latest/main/sha.
+# - Push em branch de revisão: não roda e não publica nada.
 #
-# Tags publicadas (exemplo para a branch main):
-#   latest          -> última build da main (é a que a stack usa)
-#   main            -> build da branch main
-#   sha-<sha curto> -> build exata; para voltar a uma versão anterior,
-#                      coloque IMAGE_TAG=sha-<sha> na stack do Portainer
+# Etiquetas exatas da montagem manual de teste:
+#   ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:teste
+#   ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:teste
+#   ghcr.io/gleicileneteixeira/tiktok-bridge-manual-login:teste
 #
 # O repositório é público, então os pacotes do GHCR ficam públicos e o
 # servidor baixa as imagens sem credencial. Se a visibilidade do
@@ -20,7 +19,7 @@ name: build-images
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -41,36 +40,84 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Tags do TikSocket
+      - name: Tags do TikSocket (main)
+        if: github.event_name == 'push'
         id: meta-tiksocket
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/gleicyleneteixeira/tiktok-bridge-tiksocket
+          images: ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=branch
             type=sha
 
-      - name: Build e push TikSocket
+      - name: Build e push TikSocket (main)
+        if: github.event_name == 'push'
         uses: docker/build-push-action@v6
         with:
           context: ./tiksocket
           push: true
           tags: ${{ steps.meta-tiksocket.outputs.tags }}
 
-      - name: Tags da ponte
+      - name: Tags da ponte (main)
+        if: github.event_name == 'push'
         id: meta-ponte
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/gleicyleneteixeira/tiktok-bridge-ponte
+          images: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=branch
             type=sha
 
-      - name: Build e push ponte
+      - name: Build e push ponte (main)
+        if: github.event_name == 'push'
         uses: docker/build-push-action@v6
         with:
           context: ./ponte
           push: true
           tags: ${{ steps.meta-ponte.outputs.tags }}
+
+      - name: Tags do login manual (main)
+        if: github.event_name == 'push'
+        id: meta-manual-login
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/gleicileneteixeira/tiktok-bridge-manual-login
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha
+
+      - name: Build e push login manual (main)
+        if: github.event_name == 'push'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./manual-login
+          push: true
+          tags: ${{ steps.meta-manual-login.outputs.tags }}
+
+      # Montagem manual de teste: publica SOMENTE :teste.
+      - name: Build e push TikSocket (teste)
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./tiksocket
+          push: true
+          tags: ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:teste
+
+      - name: Build e push ponte (teste)
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./ponte
+          push: true
+          tags: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:teste
+
+      - name: Build e push login manual (teste)
+        if: github.event_name == 'workflow_dispatch'
+        uses: docker/build-push-action@v6
+        with:
+          context: ./manual-login
+          push: true
+          tags: ghcr.io/gleicileneteixeira/tiktok-bridge-manual-login:teste

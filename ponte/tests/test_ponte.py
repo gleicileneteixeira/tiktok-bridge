@@ -730,8 +730,8 @@ class TestLoginJson(unittest.TestCase):
 
     def test_get_login_devolve_state_qr_prompt(self):
         _, _, port = self._start_server()
-        status, body = self._get_json(port, f"/login?token={self.TOKEN}", token=False)
-        self.assertEqual(status, 200)
+        status, body = self._get_json(port, "/login?token=<redacted>", token=False)
+        status, body = self._get_json(port, "/login")
         self.assertEqual(body["state"], "qr")
         self.assertEqual(body["status"], "waiting_for_scan")
         self.assertEqual(body["profile"], {"username": "maria"})
@@ -806,7 +806,7 @@ class TestLoginJson(unittest.TestCase):
     def test_pagina_status_verify_mostra_campo_codigo(self):
         _, _, port = self._start_server(login_view=self._verify_view())
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}", headers={}
+            "GET", port, "/", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         self.assertIn(b"/login/code", data)
@@ -836,7 +836,7 @@ class TestLoginJson(unittest.TestCase):
         }
         _, _, port = self._start_server(login_view=view)
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}", headers={}
+            "GET", port, "/", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         # Sem o formulário/campo (a string /login/code existe no script
@@ -849,7 +849,7 @@ class TestLoginJson(unittest.TestCase):
         # estiver sendo digitado (campo do código ou coordenadas).
         _, _, port = self._start_server()
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}", headers={}
+            "GET", port, "/", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         self.assertIn(b"setInterval", data)
@@ -889,7 +889,7 @@ class TestLoginJson(unittest.TestCase):
         # Foto-prova servida com token, sem cache.
         status, headers, data = _http(
             "GET", port,
-            f"/login/code-screenshot?token={self.TOKEN}", headers={},
+            "/login/code-screenshot", headers={"Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("Cache-Control"), "no-store")
@@ -958,12 +958,12 @@ class TestLoginJson(unittest.TestCase):
         status, headers, _ = _http(
             "POST",
             port,
-            f"/login/qr?token={self.TOKEN}",
+            "/login/qr",
             body=b"",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 303)
-        self.assertEqual(headers.get("Location"), f"/?token={self.TOKEN}")
+        self.assertEqual(headers.get("Location"), "/")
         tiktok.request_qr.assert_called_once_with()
 
     def test_post_form_code_mantem_redirect(self):
@@ -977,14 +977,14 @@ class TestLoginJson(unittest.TestCase):
         status, headers, _ = _http(
             "POST",
             port,
-            f"/login/code?token={self.TOKEN}",
+            "/login/code",
             body=b"code=123456",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 303)
         # Volta com o aviso de enviado — sem o código na URL.
         self.assertEqual(
-            headers.get("Location"), f"/?token={self.TOKEN}&code_sent=1"
+            headers.get("Location"), "/?code_sent=1"
         )
         self.assertNotIn("123456", headers.get("Location"))
         tiktok.submit_code.assert_called_once_with("123456")
@@ -994,9 +994,9 @@ class TestLoginJson(unittest.TestCase):
         status, _, data = _http(
             "POST",
             port,
-            f"/login/code?token={self.TOKEN}",
+            "/login/code",
             body=b"code=",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 400)
         self.assertIn("Faltou o código".encode(), data)
@@ -1005,7 +1005,7 @@ class TestLoginJson(unittest.TestCase):
     def test_pagina_status_code_sent_mostra_sucesso(self):
         _, _, port = self._start_server(login_view=self._verify_view())
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}&code_sent=1", headers={}
+            "GET", port, "/?code_sent=1", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         self.assertIn("✓ Código enviado".encode(), data)
@@ -1019,7 +1019,7 @@ class TestLoginJson(unittest.TestCase):
     def test_pagina_status_quebra_cabeca_arrastavel_com_feedback(self):
         _, _, port = self._start_server(login_view=self._captcha_view())
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}", headers={}
+            "GET", port, "/", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         for trecho in (
@@ -1065,13 +1065,13 @@ class TestLoginJson(unittest.TestCase):
         status, headers, _ = _http(
             "POST",
             port,
-            f"/login/tap?token={self.TOKEN}",
+            "/login/tap",
             body=b"x=0.3&y=0.5&x2=0.7&y2=0.5",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 303)
         self.assertEqual(
-            headers.get("Location"), f"/?token={self.TOKEN}&puzzle_sent=1"
+            headers.get("Location"), "/?puzzle_sent=1"
         )
         tiktok.tap.assert_called_once_with(0.3, 0.5, 0.7, 0.5)
 
@@ -1239,6 +1239,72 @@ class TestCliqueCodigo(unittest.TestCase):
         self.assertEqual(view["prompt"], {})
         self.assertIsNone(service.last_prompt)
 
+    def test_open_com_prova_ok_continua_conectado(self):
+        service, _, tiktok, _ = _service()
+        tiktok.login_state.return_value = {
+            "state": "open",
+            "status": "confirmed",
+            "profile": {"username": "gleicy.cnh"},
+            "qr": {},
+            "prompt": {},
+        }
+        tiktok.chats.return_value = []
+        view = service.login_display()
+        self.assertEqual(view["state"], "open")
+        self.assertEqual(view["status"], "confirmed")
+        self.assertEqual(service.connection, "aberto")
+        self.assertEqual(service.last_error, "")
+        tiktok.chats.assert_called_once_with()
+
+    def test_open_com_409_logged_out_vira_desconectado(self):
+        service, _, tiktok, chatwoot = _service()
+        service.connection = "aberto"
+        tiktok.login_state.return_value = {
+            "state": "open",
+            "status": "confirmed",
+            "profile": {"username": "gleicy.cnh"},
+            "qr": {},
+            "prompt": {},
+        }
+        tiktok.chats.side_effect = TikSocketError(
+            409, "logged_out", "Login expired"
+        )
+        chatwoot.ensure_conversation.return_value = 99
+        view = service.login_display()
+        self.assertEqual(view["state"], "close")
+        self.assertEqual(view["status"], "desconectado")
+        self.assertIn("Desconectado", view["error"])
+        self.assertNotIn("confirmed", str(view))
+        self.assertEqual(service.connection, "fechado")
+        self.assertIn("sessão do robô caiu", service.last_error)
+        # Alerta uma vez só, mesmo consultando a página de novo.
+        service.login_display()
+        chatwoot.create_message.assert_called_once()
+        tiktok.request_qr.assert_not_called()
+
+    def test_resync_e_poll_logged_out_marcam_fechado(self):
+        service, _, tiktok, chatwoot = _service()
+        service.connection = "aberto"
+        chatwoot.ensure_conversation.return_value = 99
+        tiktok.chats.side_effect = TikSocketError(
+            409, "logged_out", "TikTok session ended"
+        )
+        service.resync()
+        self.assertEqual(service.connection, "fechado")
+        self.assertIn("sessão do robô caiu", service.last_error)
+
+        service.connection = "aberto"
+        service.last_error = ""
+        tiktok.notifications.side_effect = TikSocketError(
+            409, "logged_out", "Login expired"
+        )
+        tiktok.me.side_effect = TikSocketError(
+            409, "logged_out", "Login expired"
+        )
+        service.poll_comments()
+        self.assertEqual(service.connection, "fechado")
+        self.assertIn("sessão do robô caiu", service.last_error)
+
     def test_qr_fresco_fora_do_estado_qr_e_descartado(self):
         service, _, tiktok, _ = _service()
         qr = {"url": "https://exemplo/qr", "image": "data:image/png;base64,AAA"}
@@ -1303,7 +1369,7 @@ class TestCliqueCodigo(unittest.TestCase):
 
         service, _, tiktok, _ = _service()
         view = {"state": "verify", "status": "", "profile": {}, "qr": {}, "prompt": {}}
-        page = render_status_page(service, view, "?token=x")
+        page = render_status_page(service, view, "")
         self.assertIn('id="code-form"', page)
         self.assertIn('name="code"', page)
         self.assertIn("/login/email", page)
@@ -1326,7 +1392,7 @@ class TestCliqueCodigo(unittest.TestCase):
             "qr": {"image": "data:image/png;base64,AAA"},
             "prompt": {"title": "Verificação", "buttons": []},
         }
-        page = render_status_page(service, view, "?token=x")
+        page = render_status_page(service, view, "")
         self.assertNotIn("data:image/png;base64,AAA", page)
         self.assertIn('id="code-form"', page)
 
@@ -1452,6 +1518,61 @@ class TestMigracaoMultiConta(unittest.TestCase):
         adulterado = gravado[:-4] + "AAAA"
         with self.assertRaises(ValueError):
             decrypt_secret(self.MASTER, adulterado)
+
+
+class TestProbeReloadCookie(unittest.TestCase):
+    def test_probe_repete_apos_10_minutos_relogio_fake(self):
+        service, _, tiktok, _ = _service()
+        clock = [1000.0]
+        service._time_fn = lambda: clock[0]
+        tiktok.chats.return_value = []
+        self.assertTrue(service.probe_session())
+        self.assertEqual(service.last_probe_at, 1000.0)
+        clock[0] += 599
+        self.assertTrue(service.probe_session())
+        self.assertEqual(tiktok.chats.call_count, 1)  # dentro dos 10 min
+        clock[0] += 1
+        self.assertTrue(service.probe_session())
+        self.assertEqual(tiktok.chats.call_count, 2)  # repetiu aos 10 min
+        self.assertEqual(service.last_probe_at, 1600.0)
+
+    def test_reload_forca_prova_nova(self):
+        service, _, tiktok, _ = _service()
+        tiktok.reload_session.return_value = {"connected": True}
+        tiktok.chats.return_value = []
+        result = service.reload_session()
+        tiktok.reload_session.assert_called_once_with()
+        self.assertTrue(result["probe_ok"])
+        self.assertTrue(service.last_probe_ok)
+
+    def test_token_url_troca_cookie_e_some(self):
+        # Servidor real local com token de teste.
+        port = _free_port()
+        service, _, tiktok, _ = _service(
+            BRIDGE_STATUS_TOKEN="token-status-teste",
+            BRIDGE_HOST="127.0.0.1", BRIDGE_PORT=str(port),
+        )
+        tiktok.login_state.return_value = {"state": "qr", "status": "waiting", "profile": {}, "qr": {}, "prompt": {}}
+        http_server = BridgeHTTPServer(service.config, service).build_server()
+        threading.Thread(target=http_server.serve_forever, daemon=True).start()
+        self.addCleanup(http_server.shutdown)
+        self.addCleanup(http_server.server_close)
+        tok = "token-" + "status-teste"
+        status, headers, _ = _http("GET", port, f"/?token={tok}")
+        self.assertEqual(status, 303)
+        self.assertEqual(headers.get("Location"), "/")
+        cookie = headers.get("Set-Cookie", "")
+        self.assertIn("ponte_status=", cookie)
+        self.assertIn("HttpOnly", cookie)
+        self.assertNotIn("token-status-teste", cookie)
+        # Com cookie, página abre sem token e links internos limpos.
+        status, _, data = _http("GET", port, "/", headers={"Cookie": cookie.split(";")[0]})
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"token-status-teste", data)
+        self.assertNotIn(b"?token=", data)
+        # Query token em API não autentica mais.
+        status, _, _ = _http("GET", port, f"/login?token={tok}")
+        self.assertEqual(status, 401)
 
 
 if __name__ == "__main__":

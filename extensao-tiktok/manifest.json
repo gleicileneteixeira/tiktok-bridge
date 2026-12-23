@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "TikTok para ATTO (teste só leitura)",
+  "version": "0.1.0",
+  "description": "Lê DMs abertas na aba logada do TikTok e manda para a ponte. Não responde, não faz login.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://www.tiktok.com/*",
+    "https://tiktok-ponte-teste.bigcreditos.com.br/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.tiktok.com/messages*"
+      ],
+      "js": [
+        "content.js"
+      ]
+    }
+  ],
+  "options_page": "options.html",
+  "action": {
+    "default_popup": "options.html"
+  }
+}

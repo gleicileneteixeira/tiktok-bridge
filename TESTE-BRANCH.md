@@ -6,9 +6,9 @@ Montagem **manual** (GitHub Actions → `build-images` → Run workflow,
 escolhendo a branch `login-manual-tela-ao-vivo`) publica **somente**:
 
 ```text
-ghcr.io/gleicyleneteixeira/tiktok-bridge-tiksocket:teste
-ghcr.io/gleicyleneteixeira/tiktok-bridge-ponte:teste
-ghcr.io/gleicyleneteixeira/tiktok-bridge-manual-login:teste
+ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:teste
+ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:teste
+ghcr.io/gleicileneteixeira/tiktok-bridge-manual-login:teste
 ```
 
 Nunca `latest`, nunca `main`, nunca `sha-*` nessa montagem manual.

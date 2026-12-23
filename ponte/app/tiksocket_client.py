@@ -167,6 +167,14 @@ class TikSocketClient:
     def puzzle_screenshot(self):
         return self._request("GET", self._account_path("/login/screenshot"), raw=True)
 
+    def reload_session(self):
+        """Recarrega no TikSocket a sessão salva externamente (login manual).
+
+        O robô para o listener, descarta contextos em cache, faz leitura
+        autenticada e só reinicia o listener se a prova passar.
+        """
+        return self._request("POST", self._account_path("/session/reload"), {}, timeout=90)
+
     def me(self):
         return self._request("GET", self._account_path("/me"))
 

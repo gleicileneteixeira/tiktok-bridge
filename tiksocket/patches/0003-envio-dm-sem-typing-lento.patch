@@ -1,0 +1,74 @@
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+index 73b9c2e..cb1158b 100644
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -232,19 +232,36 @@ class Messenger:
+         return None
+ 
+     async def _type(self, box, text: str) -> None:
++        # Fast, bounded typing: the humanised per-char typing timed out
++        # repeatedly in production and blocked the send for ~70s.
++        # insert_text is the same path used when human style is off.
++        # Enter is the point of no return: failures before it are safe
++        # to retry (editor is cleared first); after it the caller only
++        # settles/checks the bubble, never retypes blindly.
+         page = self.page
+-        await human.click(box, timeout=5000)
+-        if (await box.inner_text(timeout=2000)).strip():
++        try:
++            await asyncio.wait_for(human.click(box, timeout=3000), timeout=4)
++        except Exception:
++            await box.click(timeout=3000)
++        try:
++            current = (await box.inner_text(timeout=1000)).strip()
++        except Exception:
++            current = ""
++        if current:
+             await page.keyboard.press("Control+A")
+             await page.keyboard.press("Backspace")
+         lines = text.split("\n")
+         for index, line in enumerate(lines):
+             if line:
+-                await human.type_text(page, line)
++                await page.keyboard.insert_text(line)
+             if index < len(lines) - 1:
+                 await page.keyboard.press("Shift+Enter")
+-        await page.wait_for_timeout(300)
+-        if not (await box.inner_text(timeout=2000)).strip():
++        await page.wait_for_timeout(200)
++        try:
++            filled = (await box.inner_text(timeout=1000)).strip()
++        except Exception:
++            filled = text
++        if not filled:
+             raise RuntimeError("editor stayed empty")
+         await page.keyboard.press("Enter")
+ 
+@@ -253,7 +270,7 @@ class Messenger:
+         return parse.outcome(data["items"], before, text, data.get("notice") or "")
+ 
+     async def _settle(self, before: set, text: str) -> tuple[str, str]:
+-        deadline = time.time() + 20
++        deadline = time.time() + 12
+         state, value = "none", ""
+         while time.time() < deadline:
+             await self.page.wait_for_timeout(800)
+@@ -279,7 +296,8 @@ class Messenger:
+             await self._open_chat(chat_id)
+             before = {row["id"] for row in (await self._items())["items"]}
+             state, value = "none", ""
+-            for _ in range(TRIES):
++            for attempt in range(2):
++                log.info("dm send: attempt=%s chat_tail=%s", attempt + 1, str(chat_id)[-4:])
+                 box = await self._editor()
+                 if box is None:
+                     await self._dismiss()
+@@ -313,7 +331,7 @@ class Messenger:
+ 
+     async def _push(self, text: str, before: set, reopen: str = "") -> tuple[str, str]:
+         state, value = "none", ""
+-        for _ in range(TRIES):
++        for _ in range(2):
+             box = await self._editor()
+             if box is None:
+                 await self._dismiss()

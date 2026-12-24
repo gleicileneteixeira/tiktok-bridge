@@ -23,6 +23,7 @@ import urllib.request
 # margem de rede sem cortar um envio que ainda está acontecendo —
 # cortar no meio faria a pessoa clicar de novo e disputar a tela.
 SUBMIT_CODE_TIMEOUT_SECONDS = 90
+SEND_TIMEOUT_SECONDS = 35
 
 
 class TikSocketError(Exception):
@@ -189,9 +190,18 @@ class TikSocketClient:
 
     def send_message(self, chat_id, text, client_id):
         path = self._account_path(f"/chats/{urllib.parse.quote(str(chat_id), safe='')}/messages")
-        return self._request(
-            "POST", path, {"text": text, "client_id": str(client_id)[:64]}
-        )
+        try:
+            return self._request(
+                "POST", path, {"text": text, "client_id": str(client_id)[:64]},
+                timeout=SEND_TIMEOUT_SECONDS,
+            )
+        except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason).lower():
+                # Unknown outcome: never auto-retry a timeout, the
+                # message may already be in the chat.
+                raise TikSocketError(0, "timeout", "envio demorou demais e o resultado é incerto") from exc
+            raise
 
     def notifications(self, kind="comment", count=30):
         query = urllib.parse.urlencode({"count": count, "kind": kind})
@@ -219,6 +229,7 @@ class TikSocketClient:
             "POST",
             self._account_path("/post/reply"),
             {"post": post_ref, "comment_id": str(comment_id), "text": text},
+            timeout=SEND_TIMEOUT_SECONDS,
         )
 
     def download(self, url, timeout=30):

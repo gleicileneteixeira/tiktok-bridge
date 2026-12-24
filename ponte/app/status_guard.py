@@ -74,6 +74,9 @@ class StatusGuard:
         return self._record("espera_sessao_resultado", result=str(result),
                             waited_s=int(waited_s), process=process)
 
+    def log_outbound(self, event, process="ponte-envio", **fields):
+        return self._record(event, process=process, **fields)
+
     def log_volume(self, mounted, process=""):
         return self._record("volume", mounted=bool(mounted), process=process)
 

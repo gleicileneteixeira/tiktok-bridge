@@ -87,6 +87,8 @@ class BridgeService:
         self._stop = threading.Event()
         self._my_username = None
         self._disconnect_alert_sent = False
+        self._outbound_seen = set()
+        self._outbound_lock = threading.Lock()
         self._comments_bootstrapped = (
             self.store.get_state("comments_bootstrapped") == "1"
         )
@@ -582,6 +584,16 @@ class BridgeService:
         content = (payload.get("content") or "").strip()
         message_id = payload.get("id")
         display_id = conversation.get("id")
+        if message_id is not None:
+            with self._outbound_lock:
+                if message_id in self._outbound_seen:
+                    self.guard.log_outbound("webhook_duplicado_ignorado", message_id=message_id)
+                    return
+                self._outbound_seen.add(message_id)
+        self.guard.log_outbound(
+            "webhook_recebido", tipo=tipo, message_id=message_id,
+            display_id=display_id, chars=len(content),
+        )
         if not self.guard.allow_query():
             self._notify_agent(
                 display_id,
@@ -603,6 +615,15 @@ class BridgeService:
 
     def _send_dm(self, display_id, chat_id, content, payload, message_id):
         if not chat_id:
+            self.counters["erro"] += 1
+            self.last_error = "conversa sem identificador do TikTok"
+            self.guard.log_outbound("envio_falhou", motivo="sem_identificador", message_id=message_id)
+            self.note("Resposta NÃO enviada: conversa sem identificador do TikTok")
+            self._notify_agent(
+                display_id,
+                "Não consegui enviar no TikTok: esta conversa não tem o "
+                "identificador da pessoa guardado, então não envio no escuro.",
+            )
             return
         attachments = payload.get("attachments") or []
         if not content and attachments:
@@ -614,22 +635,51 @@ class BridgeService:
             return
         if not content:
             return
-        try:
-            self.tiktok.send_message(chat_id, content, client_id=f"chatwoot-{message_id}")
-            self.counters["enviada"] += 1
-            self.last_send_at = self._now()
-            self.note(f"Resposta enviada no TikTok (chat {chat_id})")
-        except Exception as exc:  # noqa: BLE001
-            self.counters["erro"] += 1
-            self.last_error = str(exc)
-            self._guard_logged_out(exc, "ponte-envio")
-            self._notify_agent(
-                display_id,
-                f"Não consegui enviar no TikTok: {self._friendly_error(exc)}",
-            )
+        client_id = f"chatwoot-{message_id}"
+        for attempt in (1, 2):
+            try:
+                self.guard.log_outbound(
+                    "envio_tentativa", tentativa=attempt, message_id=message_id,
+                    chat_tail=str(chat_id)[-4:],
+                )
+                self.tiktok.send_message(chat_id, content, client_id=client_id)
+                self.counters["enviada"] += 1
+                self.last_send_at = self._now()
+                self.guard.log_outbound("envio_entregue", tentativa=attempt, message_id=message_id)
+                self.note(f"Resposta enviada no TikTok (chat ...{str(chat_id)[-4:]})")
+                return
+            except Exception as exc:  # noqa: BLE001
+                status = getattr(exc, "status", None)
+                # Retry seguro: só erro explícito 502/503 do TikSocket,
+                # uma vez, com o MESMO client_id — o TikSocket deduplica
+                # por client_id e confere a bolha antes de redigitar.
+                # Timeout nunca repete: resultado incerto, pode duplicar.
+                if attempt == 1 and status in (502, 503):
+                    self.guard.log_outbound(
+                        "envio_retry", tentativa=attempt, status=status,
+                        message_id=message_id,
+                    )
+                    continue
+                self.counters["erro"] += 1
+                self.last_error = str(exc)
+                self.guard.log_outbound(
+                    "envio_falhou", tentativa=attempt, status=status,
+                    codigo=getattr(exc, "code", "") or type(exc).__name__,
+                    message_id=message_id,
+                )
+                self.note(f"Resposta NÃO enviada no TikTok: {self._friendly_error(exc)}")
+                self._guard_logged_out(exc, "ponte-envio")
+                self._notify_agent(
+                    display_id,
+                    f"Não consegui enviar no TikTok: {self._friendly_error(exc)}",
+                )
+                return
 
     def _reply_comment(self, display_id, post_id, comment_id, content, message_id):
         if not post_id or not comment_id:
+            self.counters["erro"] += 1
+            self.guard.log_outbound("envio_falhou", motivo="sem_identificador_comentario", message_id=message_id)
+            self._notify_agent(display_id, "Não consegui responder no TikTok: conversa sem identificador do comentário/vídeo.")
             return
         if len(content) > COMMENT_MAX_CHARS:
             self._notify_agent(

@@ -1,0 +1,709 @@
+"""Caixinha local: página simples para ler DMs/comentários e responder
+direto pelo TikSocket, sem Chatwoot.
+
+Uso local apenas (roda em conjunto com o TikSocket no docker-compose.local.yml).
+Não substitui a ponte; serve para testar leitura e resposta na mão.
+
+Rotas:
+- GET  /                    página (DMs + comentários + caixinhas de resposta)
+- POST /enviar-dm           envia texto para uma conversa (DM)
+- POST /responder-comentario responde um comentário (até 150 caracteres)
+"""
+
+import html
+import json
+import os
+import threading
+import time
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .tiksocket_client import TikSocketClient, TikSocketError
+
+COMMENT_MAX_CHARS = 150
+COMMENTS_CACHE_SECONDS = 60
+COMMENTS_REFRESH_OPTION = True
+
+_STYLE = """
+* { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+       background: #0b0d12; color: #e7e9ee; }
+header { padding: 18px 22px; background: #11151d; border-bottom: 1px solid #232a36;
+         display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+h1 { font-size: 18px; margin: 0 14px 0 0; }
+h2 { font-size: 16px; margin: 0 0 10px; }
+a { color: #6fb3ff; text-decoration: none; }
+a:hover { text-decoration: underline; }
+main { max-width: 1150px; margin: 0 auto; padding: 18px; }
+.card { background: #11151d; border: 1px solid #232a36; border-radius: 12px; padding: 16px; margin-bottom: 18px; }
+.badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px;
+         background: #1d2736; color: #b8c4d9; }
+.badge.ok { background: #10361f; color: #7de2a0; }
+.badge.err { background: #3a1519; color: #ff9ba3; }
+.banner { padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 14px; }
+.banner.ok { background: #10361f; color: #a4f0bd; border: 1px solid #1e5c35; }
+.banner.err { background: #3a1519; color: #ffb3b8; border: 1px solid #6b2730; }
+.grid { display: grid; grid-template-columns: 280px 1fr; gap: 16px; }
+@media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+.chat { display: block; padding: 10px 12px; border-radius: 9px; color: #e7e9ee; margin-bottom: 6px;
+        border: 1px solid transparent; background: #151b25; }
+.chat.active { border-color: #3f83d9; background: #172334; }
+.chat .unread { float: right; background: #3f83d9; color: #fff; font-size: 11px;
+                padding: 1px 7px; border-radius: 999px; }
+.msgs { max-height: 420px; overflow-y: auto; padding: 8px; background: #0d1118;
+        border: 1px solid #1e2532; border-radius: 10px; margin-bottom: 12px; }
+.msg { max-width: 78%; padding: 8px 11px; border-radius: 10px; margin: 7px 0; font-size: 14px;
+       white-space: pre-wrap; word-break: break-word; }
+.msg.me { margin-left: auto; background: #1d4f91; }
+.msg.them { margin-right: auto; background: #1d2532; }
+.msg .who { display: block; font-size: 11px; opacity: .65; margin-bottom: 2px; }
+textarea, input[type=text] { width: 100%; background: #0d1118; color: #e7e9ee; border: 1px solid #2b3546;
+                  border-radius: 9px; padding: 10px 12px; font: inherit; }
+textarea { min-height: 64px; resize: vertical; }
+button { background: #2f6fd0; color: #fff; border: 0; border-radius: 9px; padding: 10px 16px;
+         font: inherit; font-weight: 600; cursor: pointer; margin-top: 8px; }
+button:hover { background: #3f83e6; }
+.muted { color: #8b97ab; font-size: 13px; }
+.comment { border: 1px solid #1e2532; border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #0d1118; }
+.comment .author { font-weight: 600; margin-bottom: 4px; }
+.comment .text { margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
+.post { margin-bottom: 16px; }
+.post .link { font-size: 13px; margin-bottom: 8px; display: block; }
+.counter { font-size: 12px; color: #8b97ab; margin-top: 4px; }
+button:disabled { opacity: .55; cursor: default; }
+.popup-inbox { position: fixed; right: 12px; bottom: 12px; z-index: 9999;
+               display: flex; flex-direction: column; gap: 10px;
+               width: min(380px, calc(100vw - 24px));
+               max-height: calc(100dvh - 24px); overflow-y: auto; }
+.popup { background: #11151d; border: 1px solid #3f83d9; border-radius: 12px; padding: 12px;
+         box-shadow: 0 8px 30px rgba(0, 0, 0, .55); }
+.popup-head { display: flex; justify-content: space-between; gap: 8px; align-items: center;
+              margin-bottom: 6px; }
+.popup-close { margin: 0; padding: 2px 9px; background: #232a36; font-size: 16px; line-height: 1.2; }
+.popup-msg { background: #0d1118; border-radius: 9px; padding: 9px 11px; margin-bottom: 8px;
+             white-space: pre-wrap; word-break: break-word; font-size: 14px;
+             max-height: 160px; overflow-y: auto; }
+.popup textarea { min-height: 54px; }
+.popup-status { font-size: 12px; margin-top: 6px; min-height: 16px; color: #8b97ab; }
+.popup-status.ok { color: #7de2a0; }
+.popup-status.err { color: #ff9ba3; }
+@media (max-width: 480px) {
+  .popup-inbox { right: 8px; bottom: 8px; width: calc(100vw - 16px); }
+}
+"""
+
+
+def _esc(value):
+    return html.escape(str(value if value is not None else ""))
+
+
+def _client():
+    return TikSocketClient(
+        os.environ.get("TIKSOCKET_URL", "http://tiksocket:8787"),
+        os.environ.get("TIKSOCKET_TOKEN", ""),
+        os.environ.get("TIKTOK_ACCOUNT", "default"),
+    )
+
+
+def _friendly_error(exc):
+    code = str(getattr(exc, "code", "") or "")
+    messages = {
+        "request_pending": "a pessoa ainda não aceitou sua mensagem (só dá para mandar 1 mensagem até ela aceitar)",
+        "rate_limited": "o TikTok pediu para esperar um pouco (limite de ritmo)",
+        "logged_out": "a sessão caiu — escaneie o QR de novo na página de status (porta 8080)",
+        "captcha": "o TikTok pediu verificação — veja a página de status (porta 8080)",
+        "not_delivered": "o TikTok recusou a mensagem",
+        "not_found": "não achei essa conversa/comentário no TikTok (pode ter sido apagado)",
+        "changed": "o TikTok mudou a página e o robô quebrou — é preciso atualizar o TikSocket",
+    }
+    if code in messages:
+        return messages[code]
+    text = str(exc)
+    return text[:300] or "erro desconhecido"
+
+
+class LocalUI:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._comments_caches = {}
+        self._chats_cache = {"at": 0.0, "data": None}
+        self._messages_cache = {}
+
+    # -- leitura com cache curto -------------------------------------------
+
+    def chats(self, force=False):
+        with self._lock:
+            cache = self._chats_cache
+            if not force and cache["data"] is not None and time.time() - cache["at"] < 5:
+                return cache["data"]
+        data = _client().chats()
+        with self._lock:
+            self._chats_cache = {"at": time.time(), "data": data}
+        return data
+
+    def messages(self, chat_id, force=True):
+        key = str(chat_id)
+        with self._lock:
+            cache = self._messages_cache.get(key)
+            if not force and cache and time.time() - cache["at"] < 5:
+                return cache["data"]
+        data = _client().messages(chat_id)
+        with self._lock:
+            self._messages_cache[key] = {"at": time.time(), "data": data}
+        return data
+
+    def comments(self, limit_posts=1, force=False):
+        limit_posts = max(1, min(int(limit_posts), 5))
+        with self._lock:
+            cache = self._comments_caches.get(limit_posts)
+            if not force and cache is not None and time.time() - cache["at"] < COMMENTS_CACHE_SECONDS:
+                return cache["data"]
+        client = _client()
+        me = client.me()
+        profile = me.get("profile") if isinstance(me, dict) else None
+        username = (profile or {}).get("username") or ""
+        result = {"username": username, "me": me, "posts": [], "error": ""}
+        if not username:
+            result["error"] = "não descobri seu usuário do TikTok (sessão pode não estar conectada)"
+            with self._lock:
+                self._comments_caches[limit_posts] = {"at": time.time(), "data": result}
+            return result
+        try:
+            posts = client.user_posts(username, limit=limit_posts)
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = _friendly_error(exc)
+            return result
+        for post in posts or []:
+            if not isinstance(post, dict) or not post.get("id"):
+                continue
+            post_id = post.get("id")
+            try:
+                comments = client.post_comments(post_id, limit=50)
+            except Exception as exc:  # noqa: BLE001
+                result["posts"].append({
+                    "id": post_id, "url": post.get("url"), "comments": [],
+                    "error": _friendly_error(exc),
+                })
+                continue
+            result["posts"].append({
+                "id": post_id,
+                "url": post.get("url"),
+                "caption": post.get("description") or post.get("caption") or "",
+                "comments": comments if isinstance(comments, list) else [],
+                "error": "",
+            })
+        with self._lock:
+            self._comments_caches[limit_posts] = {"at": time.time(), "data": result}
+        return result
+
+
+UI = LocalUI()
+
+
+class EventInbox:
+    """Guarda as DMs que chegam pelo SSE do TikSocket para o pop-up da página."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._items = []
+        self._seen = set()
+
+    def publish(self, chat, message):
+        if not isinstance(message, dict) or message.get("from_me"):
+            return
+        msg_id = str(message.get("id") or message.get("server_id") or "")
+        chat_id = str((chat or {}).get("id") or message.get("chat_id") or "")
+        if not msg_id or not chat_id:
+            return
+        kind = message.get("kind") or "text"
+        text = message.get("text") or ""
+        if not text:
+            text = "[imagem]" if kind == "image" else f"[{kind}]"
+        item = {
+            "id": msg_id,
+            "chat_id": chat_id,
+            "chat_name": (chat or {}).get("name") or chat_id,
+            "text": text,
+        }
+        with self._lock:
+            if msg_id in self._seen:
+                return
+            self._seen.add(msg_id)
+            if len(self._seen) > 500:
+                self._seen = set(list(self._seen)[-300:])
+            self._seq += 1
+            item["seq"] = self._seq
+            self._items.append(item)
+            if len(self._items) > 100:
+                self._items = self._items[-100:]
+
+    def current_seq(self):
+        with self._lock:
+            return self._seq
+
+    def since(self, since):
+        with self._lock:
+            if since is None:
+                return self._seq, []
+            return self._seq, [item for item in self._items if item["seq"] > since]
+
+
+EVENT_INBOX = EventInbox()
+
+
+def _event_listener():
+    """Escuta o SSE do TikSocket e alimenta os pop-ups da caixinha."""
+    backoff = 3
+    while True:
+        try:
+            for event, payload in _client().events():
+                backoff = 3
+                if event != "messages.upsert":
+                    continue
+                chat = (payload or {}).get("chat") or {}
+                for message in (payload or {}).get("messages") or []:
+                    EVENT_INBOX.publish(chat, message)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Caixinha: eventos do TikSocket caíram ({exc}); tentando de novo em {backoff}s",
+                  flush=True)
+        time.sleep(backoff)
+        backoff = min(backoff * 2, 30)
+
+
+def _popup_parts():
+    since = EVENT_INBOX.current_seq()
+    markup = [
+        "<div id='popup-inbox' class='popup-inbox'></div>",
+        "<script>",
+        "(function(){",
+        f"var since={since};",
+        "function beep(){try{var C=window.AudioContext||window.webkitAudioContext;",
+        "var c=new C(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);",
+        "o.frequency.value=880;g.gain.value=0.05;o.start();",
+        "setTimeout(function(){o.stop();c.close();},180);}catch(e){}}",
+        "function showPopup(ev){",
+        "var inbox=document.getElementById('popup-inbox');if(!inbox)return;",
+        "var card=document.createElement('div');card.className='popup';",
+        "var head=document.createElement('div');head.className='popup-head';",
+        "var title=document.createElement('strong');",
+        "title.textContent='Nova DM de '+(ev.chat_name||ev.chat_id);",
+        "var close=document.createElement('button');close.type='button';close.className='popup-close';",
+        "close.textContent='\\u00d7';close.onclick=function(){card.remove();};",
+        "head.appendChild(title);head.appendChild(close);",
+        "var msg=document.createElement('div');msg.className='popup-msg';msg.textContent=ev.text||'';",
+        "var ta=document.createElement('textarea');ta.placeholder='Responder (só texto)...';",
+        "var send=document.createElement('button');send.type='button';send.textContent='Responder';",
+        "var status=document.createElement('div');status.className='popup-status';",
+        "send.onclick=function(){var text=ta.value.trim();if(!text){ta.focus();return;}",
+        "send.disabled=true;status.className='popup-status';status.textContent='Enviando...';",
+        "fetch('/api/enviar-dm',{method:'POST',headers:{'Content-Type':'application/json'},",
+        "body:JSON.stringify({chat_id:ev.chat_id,text:text})})",
+        ".then(function(r){return r.json();}).then(function(data){",
+        "if(data&&data.ok){status.className='popup-status ok';status.textContent='Resposta enviada \\u2713';",
+        "ta.disabled=true;send.disabled=true;setTimeout(function(){card.remove();},2000);}",
+        "else{status.className='popup-status err';",
+        "status.textContent=(data&&data.erro)||'falhou ao enviar';send.disabled=false;}})",
+        ".catch(function(){status.className='popup-status err';",
+        "status.textContent='sem conexão com a caixinha';send.disabled=false;});};",
+        "card.appendChild(head);card.appendChild(msg);card.appendChild(ta);",
+        "card.appendChild(send);card.appendChild(status);inbox.appendChild(card);",
+        "if(window.Notification&&Notification.permission==='granted'){try{",
+        "var n=new Notification('Nova DM de '+(ev.chat_name||ev.chat_id),{body:ev.text||''});",
+        "n.onclick=function(){window.focus();n.close();};}catch(e){}}",
+        "beep();",
+        "}",
+        "function poll(){fetch('/api/eventos?since='+encodeURIComponent(since),{cache:'no-store'})",
+        ".then(function(r){return r.json();}).then(function(data){",
+        "if(data&&typeof data.seq==='number'){var eventos=data.eventos||[];since=data.seq;",
+        "eventos.forEach(showPopup);}}).catch(function(){})",
+        ".then(function(){setTimeout(poll,3000);});}",
+        "setTimeout(poll,1000);",
+        "var btn=document.getElementById('btn-notif');",
+        "if(btn){if(!window.Notification){btn.style.display='none';}",
+        "else if(Notification.permission==='granted'){btn.style.display='none';}",
+        "else if(Notification.permission==='denied'){btn.textContent='Aviso do Windows bloqueado';}",
+        "btn.addEventListener('click',function(e){e.preventDefault();",
+        "Notification.requestPermission().then(function(p){",
+        "if(p==='granted'){btn.style.display='none';}",
+        "else{btn.textContent='Aviso do Windows bloqueado';}});});}",
+        "})();",
+        "</script>",
+    ]
+    return markup
+
+
+def _render_page(params):
+    selected_chat = (params.get("chat") or [""])[0]
+    aviso = (params.get("aviso") or [""])[0]
+    erro = (params.get("erro") or [""])[0]
+    client = _client()
+
+    # Estado da sessão
+    login = {}
+    login_error = ""
+    try:
+        login = client.login_state()
+    except Exception as exc:  # noqa: BLE001
+        login_error = _friendly_error(exc)
+    state = ""
+    profile = ""
+    if isinstance(login, dict):
+        state = login.get("state") or login.get("status") or ""
+        p = login.get("profile")
+        if isinstance(p, dict):
+            profile = p.get("username") or ""
+
+    # DMs
+    chats = []
+    chats_error = ""
+    try:
+        chats = UI.chats(force=True)
+    except Exception as exc:  # noqa: BLE001
+        chats_error = _friendly_error(exc)
+    if not selected_chat and chats:
+        for c in chats:
+            if isinstance(c, dict) and c.get("unread"):
+                selected_chat = str(c.get("id"))
+                break
+        if not selected_chat:
+            selected_chat = str(chats[0].get("id", ""))
+
+    messages = []
+    messages_error = ""
+    if selected_chat:
+        try:
+            messages = UI.messages(selected_chat)
+        except Exception as exc:  # noqa: BLE001
+            messages_error = _friendly_error(exc)
+
+    parts = []
+    parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
+    parts.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
+    parts.append("<title>Caixinha local — TikTok</title>")
+    parts.append(f"<style>{_STYLE}</style></head><body>")
+    parts.append("<header><h1>Caixinha local — TikTok</h1>")
+    connected = state == "open" and bool(profile)
+    badge_class = "ok" if connected else "err"
+    badge_text = "Conectado" if connected else (state or "desconhecido")
+    if profile:
+        badge_text += f" (@{profile})"
+    parts.append(f"<span class='badge {badge_class}'>{_esc(badge_text)}</span>")
+    parts.append("<a class='badge' href='/'>Atualizar</a>")
+    parts.append("<a class='badge' href='#' id='btn-notif'>Ativar aviso do Windows</a>")
+    parts.append("<a class='badge' href='http://localhost:8080/' target='_blank' rel='noopener'>Login / QR (porta 8080)</a>")
+    parts.append("</header><main>")
+    if aviso:
+        parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
+    if erro or login_error:
+        parts.append(f"<div class='banner err'>{_esc(erro or login_error)}</div>")
+
+    # Seção DMs
+    parts.append("<div class='card'><h2>Mensagens diretas (DMs)</h2>")
+    if chats_error:
+        parts.append(f"<div class='banner err'>Não consegui listar as conversas: {_esc(chats_error)}</div>")
+    parts.append("<div class='grid'><div>")
+    if not chats:
+        parts.append("<p class='muted'>Nenhuma conversa de DM encontrada.</p>")
+    for chat in chats:
+        if not isinstance(chat, dict):
+            continue
+        chat_id = str(chat.get("id") or "")
+        name = chat.get("name") or chat_id
+        active = " active" if chat_id == selected_chat else ""
+        unread = f"<span class='unread'>{_esc(chat.get('unread'))}</span>" if chat.get("unread") else ""
+        q = urllib.parse.urlencode({"chat": chat_id})
+        parts.append(f"<a class='chat{active}' href='/?{q}'>{_esc(name)}{unread}</a>")
+    parts.append("</div><div>")
+    if selected_chat:
+        parts.append(f"<div class='msgs'>")
+        if messages_error:
+            parts.append(f"<div class='banner err'>{_esc(messages_error)}</div>")
+        elif not messages:
+            parts.append("<p class='muted'>Nenhuma mensagem nessa conversa.</p>")
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            from_me = bool(msg.get("from_me"))
+            kind = msg.get("kind") or "text"
+            text = msg.get("text") or ""
+            if not text:
+                text = "[imagem]" if kind == "image" else f"[{kind}]"
+            who = "Você" if from_me else "Contato"
+            css = "me" if from_me else "them"
+            parts.append(f"<div class='msg {css}'><span class='who'>{who}</span>{_esc(text)}</div>")
+        parts.append("</div>")
+        parts.append(
+            f"<form method='post' action='/enviar-dm'>"
+            f"<input type='hidden' name='chat_id' value='{_esc(selected_chat)}'>"
+            f"<textarea name='text' placeholder='Escreva a resposta para esta DM (só texto)...' required></textarea>"
+            f"<button type='submit'>Enviar DM</button></form>"
+        )
+        parts.append("<p class='muted'>DM só aceita texto. Quem nunca falou com a conta só recebe 1 mensagem até aceitar.</p>")
+    else:
+        parts.append("<p class='muted'>Selecione uma conversa ao lado.</p>")
+    parts.append("</div></div></div>")
+
+    # Seção comentários (página separada: a busca dos comentários é lenta)
+    parts.append("<div class='card'><h2>Comentários recentes</h2>")
+    parts.append(
+        "<p class='muted'>A leitura dos comentários vídeo por vídeo é lenta "
+        "(pode levar até ~1 min). Abra a página de comentários quando for responder.</p>"
+    )
+    parts.append("<p><a class='chat' style='display:inline-block;background:#2f6fd0;color:#fff;' "
+                 "href='/comentarios'>Abrir comentários para responder</a></p>")
+    parts.append("</div>")
+    parts.append("</main>")
+    parts.extend(_popup_parts())
+    parts.append(
+        "<script>"
+        "function checkReload(){"
+        "var a=document.activeElement;"
+        "var editing=a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT');"
+        "var hasText=false;"
+        "document.querySelectorAll('textarea,input[type=text]').forEach(function(el){if(el.value.trim())hasText=true;});"
+        "if(!editing&&!hasText&&!document.querySelector('.popup')){location.reload();}else{setTimeout(checkReload,15000);}"
+        "}"
+        "setTimeout(checkReload,15000);"
+        "</script>"
+    )
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+def _render_comments_page(params):
+    try:
+        limit_posts = int((params.get("posts") or ["1"])[0])
+    except ValueError:
+        limit_posts = 1
+    force = (params.get("force") or [""])[0] == "1"
+    aviso = (params.get("aviso") or [""])[0]
+    erro = (params.get("erro") or [""])[0]
+    comments_data = None
+    comments_error = ""
+    try:
+        comments_data = UI.comments(limit_posts=limit_posts, force=force)
+    except Exception as exc:  # noqa: BLE001
+        comments_error = _friendly_error(exc)
+
+    parts = []
+    parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
+    parts.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
+    parts.append("<title>Comentários — Caixinha local</title>")
+    parts.append(f"<style>{_STYLE}</style></head><body>")
+    parts.append("<header><h1>Comentários recentes</h1>")
+    parts.append("<a class='badge' href='/'>← Voltar para DMs</a>")
+    parts.append("<a class='badge' href='/comentarios?force=1&posts=" + str(limit_posts) + "'>Atualizar agora</a>")
+    parts.append("<a class='badge' href='#' id='btn-notif'>Ativar aviso do Windows</a>")
+    parts.append("</header><main>")
+    if aviso:
+        parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
+    if erro:
+        parts.append(f"<div class='banner err'>{_esc(erro)}</div>")
+    if comments_error:
+        parts.append(f"<div class='banner err'>{_esc(comments_error)}</div>")
+    if comments_data and comments_data.get("error"):
+        parts.append(f"<div class='banner err'>{_esc(comments_data['error'])}</div>")
+    parts.append("<div class='card'>")
+    parts.append(
+        "<p class='muted'>Mostrando os "
+        + str(limit_posts)
+        + " vídeo(s) mais recente(s). "
+        + ("<a href='/comentarios?posts=3'>Carregar 3 vídeos</a> · "
+           if limit_posts < 3 else "")
+        + ("<a href='/comentarios?posts=5&force=1'>Carregar 5 vídeos</a>"
+           if limit_posts < 5 else "")
+        + "</p>"
+    )
+    if comments_data:
+        posts = comments_data.get("posts") or []
+        if not posts:
+            parts.append("<p class='muted'>Nenhum vídeo recente encontrado para mostrar comentários.</p>")
+        for post in posts:
+            pid = post.get("id")
+            url = post.get("url") or ""
+            parts.append("<div class='post'>")
+            if url:
+                parts.append(f"<a class='link' href='{_esc(url)}' target='_blank' rel='noopener'>Vídeo: {_esc(url)}</a>")
+            else:
+                parts.append(f"<div class='link muted'>Vídeo: {_esc(pid)}</div>")
+            if post.get("error"):
+                parts.append(f"<div class='banner err'>{_esc(post['error'])}</div>")
+            comments = post.get("comments") or []
+            if not comments:
+                parts.append("<p class='muted'>Sem comentários nesse vídeo.</p>")
+            for comment in comments[:30]:
+                if not isinstance(comment, dict):
+                    continue
+                cid = str(comment.get("id") or "")
+                if not cid:
+                    continue
+                author = comment.get("author_nickname") or (
+                    f"@{comment.get('author')}" if comment.get("author") else "TikTok"
+                )
+                text = comment.get("text") or ""
+                parts.append("<div class='comment'>")
+                parts.append(f"<div class='author'>{_esc(author)}</div>")
+                parts.append(f"<div class='text'>{_esc(text)}</div>")
+                parts.append(
+                    f"<form method='post' action='/responder-comentario' "
+                    f"onsubmit=\"return (this.text.value.trim().length > 0 && this.text.value.length <= {COMMENT_MAX_CHARS});\">"
+                    f"<input type='hidden' name='post_id' value='{_esc(pid)}'>"
+                    f"<input type='hidden' name='comment_id' value='{_esc(cid)}'>"
+                    f"<input type='hidden' name='posts' value='{_esc(limit_posts)}'>"
+                    f"<textarea name='text' maxlength='{COMMENT_MAX_CHARS}' "
+                    f"placeholder='Responder comentário (máx. {COMMENT_MAX_CHARS} caracteres)...' required></textarea>"
+                    f"<div class='counter'>máximo {COMMENT_MAX_CHARS} caracteres</div>"
+                    f"<button type='submit'>Responder comentário</button></form>"
+                )
+                parts.append("</div>")
+            parts.append("</div>")
+    parts.append("</div></main>")
+    parts.extend(_popup_parts())
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):  # noqa: D102
+        pass
+
+    def _send(self, status, body, content_type="text/html; charset=utf-8", headers=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _redirect(self, location):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _read_form(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        return urllib.parse.parse_qs(raw.decode("utf-8", "replace"))
+
+    def _send_json(self, status, payload):
+        self._send(
+            status,
+            json.dumps(payload, ensure_ascii=False),
+            "application/json; charset=utf-8",
+            {"Cache-Control": "no-store"},
+        )
+
+    def do_GET(self):  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/health":
+            self._send(200, json.dumps({"status": "ok"}), "application/json")
+            return
+        if parsed.path == "/api/eventos":
+            params = urllib.parse.parse_qs(parsed.query)
+            since_raw = (params.get("since") or [""])[0]
+            try:
+                since = int(since_raw) if since_raw != "" else None
+            except ValueError:
+                since = None
+            seq, eventos = EVENT_INBOX.since(since)
+            self._send_json(200, {"seq": seq, "eventos": eventos})
+            return
+        if parsed.path == "/":
+            params = urllib.parse.parse_qs(parsed.query)
+            try:
+                self._send(200, _render_page(params))
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
+            return
+        if parsed.path == "/comentarios":
+            params = urllib.parse.parse_qs(parsed.query)
+            try:
+                self._send(200, _render_comments_page(params))
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
+            return
+        self._send(404, "not found", "text/plain; charset=utf-8")
+
+    def do_POST(self):  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/enviar-dm":
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            try:
+                body = json.loads(raw.decode("utf-8", "replace") or "{}")
+            except ValueError:
+                body = {}
+            chat_id = str((body or {}).get("chat_id") or "").strip()
+            text = str((body or {}).get("text") or "").strip()
+            if not chat_id or not text:
+                self._send_json(400, {"ok": False, "erro": "faltou a conversa ou o texto"})
+                return
+            try:
+                _client().send_message(chat_id, text, client_id=f"local-{uuid.uuid4().hex[:16]}")
+                self._send_json(200, {"ok": True})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(200, {"ok": False, "erro": _friendly_error(exc)})
+            return
+        form = self._read_form()
+        if parsed.path == "/enviar-dm":
+            chat_id = (form.get("chat_id") or [""])[0].strip()
+            text = (form.get("text") or [""])[0].strip()
+            query = {"chat": chat_id} if chat_id else {}
+            if not chat_id or not text:
+                query["erro"] = "selecione uma conversa e escreva o texto"
+                self._redirect("/?" + urllib.parse.urlencode(query))
+                return
+            try:
+                _client().send_message(chat_id, text, client_id=f"local-{uuid.uuid4().hex[:16]}")
+                query["aviso"] = "DM enviada"
+            except Exception as exc:  # noqa: BLE001
+                query["erro"] = f"Não consegui enviar a DM: {_friendly_error(exc)}"
+            self._redirect("/?" + urllib.parse.urlencode(query))
+            return
+        if parsed.path == "/responder-comentario":
+            post_id = (form.get("post_id") or [""])[0].strip()
+            comment_id = (form.get("comment_id") or [""])[0].strip()
+            text = (form.get("text") or [""])[0].strip()
+            posts_limit = (form.get("posts") or ["1"])[0].strip()
+            query = {"posts": posts_limit}
+            if not post_id or not comment_id or not text:
+                query["erro"] = "dados do comentário ou texto faltando"
+                self._redirect("/comentarios?" + urllib.parse.urlencode(query))
+                return
+            if len(text) > COMMENT_MAX_CHARS:
+                query["erro"] = (
+                    f"resposta tinha {len(text)} caracteres; o TikTok só aceita até "
+                    f"{COMMENT_MAX_CHARS} em comentário"
+                )
+                self._redirect("/comentarios?" + urllib.parse.urlencode(query))
+                return
+            try:
+                _client().reply_comment(post_id, comment_id, text)
+                query["aviso"] = "Resposta de comentário enviada"
+            except Exception as exc:  # noqa: BLE001
+                query["erro"] = f"Não consegui responder o comentário: {_friendly_error(exc)}"
+            self._redirect("/comentarios?" + urllib.parse.urlencode(query))
+            return
+        self._send(404, "not found", "text/plain; charset=utf-8")
+
+
+def main():
+    host = os.environ.get("CAIXINHA_HOST", "0.0.0.0")
+    port = int(os.environ.get("CAIXINHA_PORT", "8081"))
+    threading.Thread(target=_event_listener, name="eventos-tiktok", daemon=True).start()
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    print(f"Caixinha local ouvindo em {host}:{port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

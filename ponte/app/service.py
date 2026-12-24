@@ -89,6 +89,13 @@ class BridgeService:
         self._disconnect_alert_sent = False
         self._outbound_seen = set()
         self._outbound_lock = threading.Lock()
+        # Prioridade máxima do envio (2026-12-24): resposta da agente
+        # nunca espera atrás de varredura de comentário/vídeo/notificação.
+        # Varredura não inicia enquanto há envio ativo; envio não espera
+        # varredura já em andamento aqui na ponte (quem serializa a tela
+        # é o TikSocket, com a mesma prioridade no patch 0005).
+        self._send_priority = threading.Condition()
+        self._sends_active = 0
         self._comments_bootstrapped = (
             self.store.get_state("comments_bootstrapped") == "1"
         )
@@ -393,6 +400,31 @@ class BridgeService:
             self.note(f"Não consegui baixar a imagem da DM ({url}): {exc}")
             return None
 
+    # -- prioridade do envio sobre varreduras -----------------------------
+
+    def _send_begin(self):
+        with self._send_priority:
+            self._sends_active += 1
+
+    def _send_end(self):
+        with self._send_priority:
+            self._sends_active = max(0, self._sends_active - 1)
+            self._send_priority.notify_all()
+
+    def _wait_scan_turn(self, what):
+        """Varredura espera o envio terminar; nunca o contrário."""
+        started = time.monotonic()
+        with self._send_priority:
+            while self._sends_active > 0 and not self._stop.is_set():
+                self._send_priority.wait(timeout=1.0)
+        waited = time.monotonic() - started
+        if waited >= 1.0:
+            self.guard.log_outbound(
+                "varredura_pausada_envio", tipo=what,
+                espera_s=round(waited, 1),
+            )
+        return not self._stop.is_set()
+
     # -- comentários (poll de 5 min) --------------------------------------
 
     def comment_loop(self):
@@ -407,6 +439,8 @@ class BridgeService:
         if not self.guard.allow_query():
             return
         seen_posts = set()
+        if not self._wait_scan_turn("notificacoes"):
+            return
         try:
             notices = self.tiktok.notifications(kind="comment", count=30)
         except Exception as exc:  # noqa: BLE001
@@ -427,7 +461,7 @@ class BridgeService:
                     self._deliver_post_comments(post_id, None, seen_posts)
         try:
             username = self._my_username or self._fetch_my_username()
-            if username:
+            if username and self._wait_scan_turn("videos"):
                 posts = self.tiktok.user_posts(username, limit=5)
                 if isinstance(posts, list):
                     for post in posts:
@@ -471,6 +505,8 @@ class BridgeService:
         seen_posts.add(post_key)
         if not self.guard.allow_query():
             return
+        if not self._wait_scan_turn("comentarios"):
+            return
         try:
             comments = self.tiktok.post_comments(post_id, limit=50)
         except Exception as exc:  # noqa: BLE001
@@ -480,7 +516,7 @@ class BridgeService:
             return
         if not isinstance(comments, list):
             return
-        if post_url is None:
+        if post_url is None and self._wait_scan_turn("video"):
             try:
                 post = self.tiktok.post(post_id)
                 if isinstance(post, dict):
@@ -636,13 +672,38 @@ class BridgeService:
         if not content:
             return
         client_id = f"chatwoot-{message_id}"
+        self._send_begin()
+        try:
+            self._send_dm_attempts(display_id, chat_id, content, message_id, client_id)
+        finally:
+            self._send_end()
+
+    def _send_dm_attempts(self, display_id, chat_id, content, message_id, client_id):
         for attempt in (1, 2):
             try:
                 self.guard.log_outbound(
                     "envio_tentativa", tentativa=attempt, message_id=message_id,
                     chat_tail=str(chat_id)[-4:],
                 )
-                self.tiktok.send_message(chat_id, content, client_id=client_id)
+                result = self.tiktok.send_message(chat_id, content, client_id=client_id)
+                if isinstance(result, dict) and result.get("pending"):
+                    # Bolha apareceu mas o TikTok não confirmou no
+                    # servidor: resultado incerto, nunca sucesso e
+                    # nunca retry (pode duplicar). Avisa visivel.
+                    self.counters["erro"] += 1
+                    self.last_error = "envio pendente sem confirmação do TikTok"
+                    self.guard.log_outbound(
+                        "envio_incerto", tentativa=attempt,
+                        motivo="bolha_sem_confirmacao", message_id=message_id,
+                    )
+                    self.note("Resposta incerta no TikTok: bolha sem confirmação")
+                    self._notify_agent(
+                        display_id,
+                        "A mensagem apareceu na conversa do TikTok, mas o "
+                        "TikTok não confirmou o envio. Não envie de novo "
+                        "agora para não duplicar; confira na conversa.",
+                    )
+                    return
                 self.counters["enviada"] += 1
                 self.last_send_at = self._now()
                 self.guard.log_outbound("envio_entregue", tentativa=attempt, message_id=message_id)
@@ -691,6 +752,7 @@ class BridgeService:
             return
         if not content:
             return
+        self._send_begin()
         try:
             self.tiktok.reply_comment(post_id, comment_id, content)
             self.counters["enviada"] += 1
@@ -704,6 +766,8 @@ class BridgeService:
                 display_id,
                 f"Não consegui responder o comentário no TikTok: {self._friendly_error(exc)}",
             )
+        finally:
+            self._send_end()
 
     def _notify_agent(self, display_id, text):
         """Cria uma mensagem de entrada na conversa para a agente ver."""

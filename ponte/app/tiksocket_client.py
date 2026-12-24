@@ -23,7 +23,14 @@ import urllib.request
 # margem de rede sem cortar um envio que ainda está acontecendo —
 # cortar no meio faria a pessoa clicar de novo e disputar a tela.
 SUBMIT_CODE_TIMEOUT_SECONDS = 90
-SEND_TIMEOUT_SECONDS = 35
+# Prazo do envio alinhado com o TikSocket (patch 0005): fila do envio
+# no maximo 25 s (depois falha explicita 502 antes de digitar, retry
+# seguro com o mesmo client_id) + abrir conversa/editor/Enter ~20 s +
+# confirmacao da bolha ate 12 s por tentativa interna. 35 s cortava um
+# envio ainda na fila (2026-12-24: fila 52,6 s, ponte desistiu aos 35 s
+# e o robo enviou depois, resultado incerto). 90 s cobre o pior caminho
+# com margem sem deixar a agente esperando sem fim.
+SEND_TIMEOUT_SECONDS = 90
 
 
 class TikSocketError(Exception):

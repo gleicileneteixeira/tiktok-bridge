@@ -100,19 +100,23 @@ class TestFilaEnvio(unittest.TestCase):
         tiktok.send_message.assert_called_once()
         self.assertEqual(service.counters["enviada"], 1)
 
-    def test_bolha_pendente_eh_incerto_nunca_sucesso_nem_retry(self):
+    def test_bolha_pendente_conta_como_enviada_sem_retry(self):
+        # Igual à caixinha local: bolha apareceu sem erro = enviada. O
+        # `pending` do TikSocket (falta do msg-id no DOM em 12 s) não pode
+        # virar aviso de erro no Chatwoot nem resultado incerto.
         service, tiktok, chatwoot = _service()
         service.store.save_display_map(7, "tiktok-user-x")
         tiktok.send_message.return_value = {"id": "m1", "pending": True}
         service.handle_outbound(_payload())
         tiktok.send_message.assert_called_once()
-        self.assertEqual(service.counters["enviada"], 0)
-        self.assertEqual(service.counters["erro"], 1)
+        self.assertEqual(service.counters["enviada"], 1)
+        self.assertEqual(service.counters["erro"], 0)
         events = [e["event"] for e in service.guard.events]
-        self.assertIn("envio_incerto", events)
-        self.assertNotIn("envio_entregue", events)
-        chatwoot.create_message.assert_called_once()
-        self.assertIn("não confirmou", chatwoot.create_message.call_args[0][2])
+        self.assertIn("envio_entregue", events)
+        self.assertNotIn("envio_incerto", events)
+        entregue = next(e for e in service.guard.events if e["event"] == "envio_entregue")
+        self.assertEqual(entregue.get("confirmacao"), "bolha_pendente")
+        chatwoot.create_message.assert_not_called()
 
     def test_bolha_ausente_falha_visivel_com_retry_seguro(self):
         service, tiktok, chatwoot = _service()

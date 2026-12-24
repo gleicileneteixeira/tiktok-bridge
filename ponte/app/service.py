@@ -778,28 +778,23 @@ class BridgeService:
                     chat_tail=str(chat_id)[-4:],
                 )
                 result = self.tiktok.send_message(chat_id, content, client_id=client_id)
-                if isinstance(result, dict) and result.get("pending"):
-                    # Bolha apareceu mas o TikTok não confirmou no
-                    # servidor: resultado incerto, nunca sucesso e
-                    # nunca retry (pode duplicar). Avisa visivel.
-                    self.counters["erro"] += 1
-                    self.last_error = "envio pendente sem confirmação do TikTok"
-                    self.guard.log_outbound(
-                        "envio_incerto", tentativa=attempt,
-                        motivo="bolha_sem_confirmacao", message_id=message_id,
-                    )
-                    self.note("Resposta incerta no TikTok: bolha sem confirmação")
-                    self._notify_agent(
-                        display_id,
-                        "A mensagem apareceu na conversa do TikTok, mas o "
-                        "TikTok não confirmou o envio. Não envie de novo "
-                        "agora para não duplicar; confira na conversa.",
-                    )
-                    return
+                # Igual à caixinha local: se o TikSocket devolveu sem erro, a
+                # bolha já apareceu na conversa. `pending` só avisa que o
+                # TikTok não mostrou o msg-<id> de confirmação no DOM em 12 s
+                # (acontece sempre em algumas sessões); não é falha e não
+                # pode virar aviso de erro nem retry (duplicaria).
+                pending = isinstance(result, dict) and bool(result.get("pending"))
                 self.counters["enviada"] += 1
                 self.last_send_at = self._now()
-                self.guard.log_outbound("envio_entregue", tentativa=attempt, message_id=message_id)
-                self.note(f"Resposta enviada no TikTok (chat ...{str(chat_id)[-4:]})")
+                self.guard.log_outbound(
+                    "envio_entregue", tentativa=attempt, message_id=message_id,
+                    confirmacao="bolha_pendente" if pending else "servidor",
+                )
+                self.note(
+                    f"Resposta enviada no TikTok (chat ...{str(chat_id)[-4:]})"
+                    + (" — bolha apareceu; confirmação do servidor pendente"
+                       if pending else "")
+                )
                 return
             except Exception as exc:  # noqa: BLE001
                 status = getattr(exc, "status", None)

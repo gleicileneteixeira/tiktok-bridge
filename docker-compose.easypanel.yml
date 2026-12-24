@@ -23,7 +23,7 @@
 
 services:
   tiksocket:
-    image: ghcr.io/cebolinhawiz/tiktok-bridge-tiksocket:${IMAGE_TAG:-latest}
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
@@ -45,7 +45,7 @@ services:
           memory: 1024M
 
   ponte:
-    image: ghcr.io/cebolinhawiz/tiktok-bridge-ponte:${IMAGE_TAG:-latest}
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       TIKSOCKET_URL: http://tiksocket:8787

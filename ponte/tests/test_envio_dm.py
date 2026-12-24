@@ -94,3 +94,16 @@ class TestEnvioDm(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Patch0004Test(unittest.TestCase):
+    def test_patch_0004_foco_sem_human_click(self):
+        root = os.path.join(os.path.dirname(__file__), "..", "..")
+        patch = open(os.path.join(root, "tiksocket/patches/0004-envio-dm-foco-editor.patch")).read()
+        dockerfile = open(os.path.join(root, "tiksocket/Dockerfile")).read()
+        self.assertIn("box.focus", patch)
+        self.assertIn("stage=editor_focus", patch)
+        self.assertIn("stage=text_inserted", patch)
+        self.assertIn("stage=enter_pressed", patch)
+        self.assertNotIn("+            await asyncio.wait_for(human.click", patch)
+        self.assertIn("0004-envio-dm-foco-editor.patch", dockerfile)

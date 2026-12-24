@@ -24,6 +24,7 @@ RUN apt-get update \
     && git apply /tmp/patches/0001-codigo-verificacao.patch \
     && git apply /tmp/patches/0002-instrumentacao-recarga-sessao.patch \
     && git apply /tmp/patches/0003-envio-dm-sem-typing-lento.patch \
+    && git apply /tmp/patches/0004-envio-dm-foco-editor.patch \
     && pip install --no-cache-dir /tmp/tiksocket \
     && playwright install chromium \
     && rm -rf /tmp/tiksocket /tmp/patches

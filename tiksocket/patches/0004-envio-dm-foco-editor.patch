@@ -1,0 +1,95 @@
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+index c8d3cf2..bcd05fa 100644
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -222,48 +222,59 @@ class Messenger:
+         return [_message(chat_id, row) for row in parse.delivered(data["items"])]
+ 
+     async def _editor(self):
+-        for selector in EDITOR:
++        for index, selector in enumerate(EDITOR):
+             box = self.page.locator(selector).first
+             try:
+                 if await box.count() and await box.is_visible():
++                    log.info("dm send: stage=editor_found selector=%s", index)
+                     return box
+             except Exception:
+                 continue
++        log.warning("dm send: stage=editor_not_found")
+         return None
+ 
+     async def _type(self, box, text: str) -> None:
+-        # Fast, bounded typing: the humanised per-char typing timed out
+-        # repeatedly in production and blocked the send for ~70s.
+-        # insert_text is the same path used when human style is off.
+-        # Enter is the point of no return: failures before it are safe
+-        # to retry (editor is cleared first); after it the caller only
+-        # settles/checks the bubble, never retypes blindly.
++        # No human.click/mouse path here: in production it timed out
++        # inside _type (logged generically as "typing failed") before
++        # insert_text ever ran. Focus the editor directly, prove focus
++        # and inserted length, then Enter. Every stage is bounded and
++        # logged without the message text.
+         page = self.page
++        stage = "focus"
+         try:
+-            await asyncio.wait_for(human.click(box, timeout=3000), timeout=4)
+-        except Exception:
+-            await box.click(timeout=3000)
+-        try:
+-            current = (await box.inner_text(timeout=1000)).strip()
+-        except Exception:
+-            current = ""
+-        if current:
+-            await page.keyboard.press("Control+A")
+-            await page.keyboard.press("Backspace")
+-        lines = text.split("\n")
+-        for index, line in enumerate(lines):
+-            if line:
+-                await page.keyboard.insert_text(line)
+-            if index < len(lines) - 1:
+-                await page.keyboard.press("Shift+Enter")
+-        await page.wait_for_timeout(200)
+-        try:
+-            filled = (await box.inner_text(timeout=1000)).strip()
+-        except Exception:
+-            filled = text
+-        if not filled:
+-            raise RuntimeError("editor stayed empty")
+-        await page.keyboard.press("Enter")
++            await asyncio.wait_for(box.focus(timeout=3000), timeout=4)
++            focused = await asyncio.wait_for(
++                box.evaluate("e => document.activeElement === e || e.contains(document.activeElement)"),
++                timeout=3)
++            log.info("dm send: stage=editor_focus focused=%s", bool(focused))
++            if not focused:
++                raise RuntimeError("editor not focused")
++            stage = "clear"
++            current = await asyncio.wait_for(
++                box.evaluate("e => (e.innerText || e.textContent || '').trim()"), timeout=3)
++            if current:
++                await page.keyboard.press("Control+A")
++                await page.keyboard.press("Backspace")
++            stage = "insert"
++            lines = text.split("\n")
++            for index, line in enumerate(lines):
++                if line:
++                    await asyncio.wait_for(page.keyboard.insert_text(line), timeout=4)
++                if index < len(lines) - 1:
++                    await page.keyboard.press("Shift+Enter")
++            await page.wait_for_timeout(200)
++            stage = "verify"
++            filled = await asyncio.wait_for(
++                box.evaluate("e => (e.innerText || e.textContent || '').trim()"), timeout=3)
++            log.info("dm send: stage=text_inserted len=%s expected=%s", len(filled), len(text.strip()))
++            if not filled:
++                raise RuntimeError("editor stayed empty")
++            stage = "enter"
++            await asyncio.wait_for(page.keyboard.press("Enter"), timeout=4)
++            log.info("dm send: stage=enter_pressed")
++        except Exception as exc:
++            log.warning("dm send: stage=%s failed=%s", stage, type(exc).__name__)
++            raise
+ 
+     async def _check(self, before: set, text: str) -> tuple[str, str]:
+         data = await self._items()

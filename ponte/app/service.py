@@ -933,6 +933,7 @@ class BridgeService:
                 # tiksocket (imagem externa): a ponte registra que não
                 # enxerga o arquivo: sessao_salva fica para o tiksocket.
                 self.guard.log_login_accepted(process="ponte")
+                self._start_session_watch()
                 self.note(
                     "Código de verificação digitado e confirmado no TikTok "
                     "(a tela avançou; foto mascarada na página da ponte)"
@@ -954,6 +955,37 @@ class BridgeService:
             }
         finally:
             self._login_lock.release()
+
+    # Espera por sessão após login aceito: só observa a trava (sem
+    # consultar o TikTok por conta própria) e registra o resultado.
+    _session_watch_timeout_s = 120
+    _session_watch_interval_s = 2
+
+    def _start_session_watch(self):
+        self.guard.log_session_wait_start(
+            timeout_s=self._session_watch_timeout_s, process="ponte")
+        t = threading.Thread(target=self._watch_session, daemon=True)
+        t.start()
+        return t
+
+    def _watch_session(self):
+        started = time.time()
+        while True:
+            waited = time.time() - started
+            if self.guard.is_connected():
+                result = "leitura_autenticada"
+            elif not self.guard.allow_query():
+                result = "logged_out"
+            elif waited >= self._session_watch_timeout_s:
+                result = "prazo_esgotado_sem_sessao"
+            else:
+                time.sleep(self._session_watch_interval_s)
+                continue
+            self.guard.log_session_wait_result(
+                result, waited_s=waited, process="ponte")
+            self.note(f"Espera por sessão após login: {result} "
+                      f"({int(waited)}s)")
+            return result
 
     def code_screenshot_image(self):
         """Foto-prova do código digitado, se ainda fresca (10 min)."""

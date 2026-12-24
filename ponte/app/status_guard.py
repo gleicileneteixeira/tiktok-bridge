@@ -66,6 +66,14 @@ class StatusGuard:
                             size_bytes=int(size_bytes or 0),
                             volume_mounted=volume_mounted, process=process)
 
+    def log_session_wait_start(self, timeout_s=120, process=""):
+        return self._record("espera_sessao_inicio", timeout_s=int(timeout_s),
+                            process=process)
+
+    def log_session_wait_result(self, result, waited_s=0, process=""):
+        return self._record("espera_sessao_resultado", result=str(result),
+                            waited_s=int(waited_s), process=process)
+
     def log_volume(self, mounted, process=""):
         return self._record("volume", mounted=bool(mounted), process=process)
 

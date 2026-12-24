@@ -26,7 +26,7 @@ index c2b3d6e..0e90c1e 100644
          await self._update("open", profile=profile.to_dict(), is_new_login=True)
          await self.emit("creds.update", profile.to_dict())
  
-@@ -140,11 +144,13 @@ class TikSocket(EventEmitter):
+@@ -140,11 +144,14 @@ class TikSocket(EventEmitter):
          context = await self.host.context(self.auth.load_state(), self.auth.browser_folder())
          try:
              profile = await fetch_profile(context)
@@ -34,9 +34,12 @@ index c2b3d6e..0e90c1e 100644
              if profile is None:
                  await self._update("close", reason="logged_out")
                  return None
-             self.auth.save_state(await context.storage_state())
-             self.auth.save_profile(profile.to_dict())
-+            log.info("session probe: session_saved=yes")
+-            self.auth.save_state(await context.storage_state())
+-            self.auth.save_profile(profile.to_dict())
++            state = await context.storage_state()
++            self.auth.save_state(state)
++            self.auth.save_profile(profile.to_dict())
++            log.info("session probe: session_saved=yes state_size=%s profile_saved=yes", len(str(state)))
          finally:
              await self.host.release(context)
          await self._update("open", profile=profile.to_dict())
@@ -71,19 +74,27 @@ diff --git a/src/tiksocket/login.py b/src/tiksocket/login.py
 index af900c9..936efcb 100644
 --- a/src/tiksocket/login.py
 +++ b/src/tiksocket/login.py
-@@ -361,10 +361,14 @@ class QRLogin:
+@@ -361,10 +361,20 @@ class QRLogin:
                  await asyncio.sleep(2)
                  cookies = await self.context.cookies(HOME)
-                 if has_session(cookies):
-+                    log.info("login transition: session cookie detected")
+-                if has_session(cookies):
++                session_ok = has_session(cookies)
++                if not session_ok:
++                    rounds = getattr(self, "_no_cookie_rounds", 0) + 1
++                    self._no_cookie_rounds = rounds
++                    log.info("login transition: has_session=no rounds=%s elapsed_s~%s reason=waiting_session_cookie", rounds, rounds * 2)
++                if session_ok:
++                    log.info("login transition: has_session=yes rounds_without=%s", getattr(self, "_no_cookie_rounds", 0))
                      await asyncio.sleep(3)
 -                    profile = await fetch_profile(self.context) or Profile()
 +                    found = await fetch_profile(self.context)
 +                    log.info("login transition: profile discovered=%s", bool(found and found.username))
 +                    profile = found or Profile()
-                     self.auth.save_state(await self.context.storage_state())
+-                    self.auth.save_state(await self.context.storage_state())
++                    state = await self.context.storage_state()
++                    self.auth.save_state(state)
                      self.auth.save_profile(profile.to_dict())
-+                    log.info("login transition: session saved=yes profile_saved=yes")
++                    log.info("login transition: session saved=yes state_size=%s profile_saved=yes", len(str(state)))
                      if not self.done.done():
                          self.done.set_result(profile)
                      return
@@ -141,14 +152,15 @@ index 46edffa..5b2195f 100644
      r.add_delete(f"{base}/session", logout)
      r.add_post(f"{base}/posts", post)
      r.add_get(f"{base}/chats", chats)
-@@ -620,7 +634,9 @@ async def run_server(home: Path, host: str = "127.0.0.1", port: int = DEFAULT_PO
+@@ -620,7 +634,10 @@ async def run_server(home: Path, host: str = "127.0.0.1", port: int = DEFAULT_PO
      runner = web.AppRunner(app)
      await runner.setup()
      await web.TCPSite(runner, host, port).start()
 -    print(f"TikSocket running on http://{host}:{port}/?token={token}", flush=True)
-+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
++    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", force=True)
 +    # Never print the token (it was exposed in logs/URLs before).
 +    print(f"TikSocket running on http://{host}:{port}/", flush=True)
++    log.info("boot: tiksocket instrumentacao=2026-12-24 log_level=INFO")
      try:
          await asyncio.Event().wait()
      finally:

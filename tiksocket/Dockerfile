@@ -29,7 +29,9 @@ RUN apt-get update \
 
 ENV TIKSOCKET_HOME=/data \
     TIKSOCKET_HOST=0.0.0.0 \
-    TIKSOCKET_PORT=8787
+    TIKSOCKET_PORT=8787 \
+    PYTHONUNBUFFERED=1 \
+    TIKSOCKET_INSTRUMENTACAO=2026-12-24
 
 VOLUME ["/data"]
 
@@ -38,5 +40,7 @@ EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=4)"
 
-ENTRYPOINT ["tiksocket"]
+# Log INFO garantido desde a subida (basicConfig force antes do entrypoint,
+# sem token/cookie/código) + linha de boot com a instrumentação.
+ENTRYPOINT ["python", "-c", "import logging,os,sys; logging.basicConfig(level=logging.INFO,format='%(asctime)s %(levelname)s %(name)s %(message)s',force=True); print('boot: tiksocket instrumentacao='+os.environ.get('TIKSOCKET_INSTRUMENTACAO','?')+' log_level=INFO',flush=True); os.execvp('tiksocket',['tiksocket']+sys.argv[1:])"]
 CMD ["serve", "--listen"]

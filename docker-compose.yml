@@ -20,9 +20,16 @@
 
 version: "3.7"
 
+# IMAGEM GLOBAL (altere apenas aqui)
+# As duas pontas (TikSocket e ponte) usam a MESMA imagem: a troca de
+# versão é feita somente nesta linha, igual ao padrão do Chatwoot.
+# Tag sha-<sha> é a versão exata publicada pelo GitHub Actions.
+x-images:
+  &tiktok_image ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:sha-2f1cc70
+
 services:
   tiksocket:
-    image: ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:${IMAGE_TAG:-latest}
+    image: *tiktok_image
     environment:
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
       TIKSOCKET_KEY: ${TIKSOCKET_KEY}
@@ -48,7 +55,12 @@ services:
         condition: on-failure
 
   ponte:
-    image: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-latest}
+    image: *tiktok_image
+    # A imagem tem TikSocket e ponte; aqui a ponte roda com o comando
+    # próprio (o código dela fica em /opt/ponte).
+    entrypoint: ["python"]
+    command: ["-m", "app"]
+    working_dir: /opt/ponte
     environment:
       TIKSOCKET_URL: http://tiksocket:8787
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}

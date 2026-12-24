@@ -12,6 +12,7 @@ Rotas:
 - POST /login/press       -> clica um botão do TikTok pelo número
   (Email, Next... — sem coordenadas, não erra quando o modal muda de lugar)
 - POST /login/qr          -> pede um QR novo
+- POST /session/reload    -> recarrega sessao salva (cookie/Bearer, retomada manual)
 - POST /webhook/chatwoot  -> recebe message_created do Chatwoot
 - POST /register-inbox    -> cadastro automático da caixa TikTok Lite
   (o Chatwoot entrega identifier e secret ao criar a caixa)
@@ -22,7 +23,9 @@ O webhook é autenticado pela assinatura HMAC do Chatwoot:
 com tolerância de 5 minutos para o relógio. Sem assinatura válida, 401.
 
 A página de status é protegida por token quando BRIDGE_STATUS_TOKEN está
-definido (?token= ou Authorization: Bearer).
+definido. O token NAO fica na URL: abrir /?token=... uma vez troca o
+token por cookie HttpOnly e redireciona para / limpo; links e formularios
+internos vao sem token. APIs aceitam Authorization: Bearer ou o cookie.
 """
 
 import hashlib
@@ -126,18 +129,31 @@ class BridgeHTTPServer:
                 length = int(self.headers.get("Content-Length") or 0)
                 return self.rfile.read(length) if length else b""
 
+            def _cookie_value(self):
+                token = self.config_status_token
+                return hmac.new(
+                    token.encode("utf-8"), b"ponte-status-v1", hashlib.sha256
+                ).hexdigest()
+
             def _status_token_ok(self):
                 token = self.config_status_token
                 if not token:
                     return True
-                query = parse_qs(urlparse(self.path).query)
-                given = (query.get("token") or [""])[0]
                 auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-                return bool(given and given == token) or bool(auth and auth == token)
+                if auth and hmac.compare_digest(auth, token):
+                    return True
+                cookie = self.headers.get("Cookie", "")
+                for part in cookie.split(";"):
+                    name, _, value = part.strip().partition("=")
+                    if name == "ponte_status" and hmac.compare_digest(
+                        value, self._cookie_value()
+                    ):
+                        return True
+                return False
 
             def _token_suffix(self):
-                token = self.config_status_token
-                return f"?token={token}" if token else ""
+                # Token nunca mais em link/formulario: cookie HttpOnly.
+                return ""
 
             # -- rotas ---------------------------------------------------
 
@@ -168,6 +184,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/register-inbox":
                     self._handle_register_inbox()
                     return
+                if parsed.path == "/session/reload":
+                    self._handle_session_reload()
+                    return
                 if parsed.path in ("/login/code", "/login/tap", "/login/press", "/login/qr", "/login/email"):
                     self._handle_login_action(parsed.path)
                     return
@@ -175,12 +194,46 @@ class BridgeHTTPServer:
 
             # -- página de status ----------------------------------------
 
-            def _handle_status_page(self):
+            def _handle_session_reload(self):
+                """POST /session/reload: recarrega sessao do login manual.
+
+                Autenticado por cookie/Bearer (nunca token na URL). E
+                retomada manual explicita; nao marca conectado sem
+                leitura autenticada (trava de status).
+                """
                 if not self._status_token_ok():
-                    self._send(401, "<h1>Não autorizado</h1><p>Abra a página com o token.</p>")
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                try:
+                    result = service.reload_session(manual=True)
+                except Exception as exc:  # noqa: BLE001
+                    self._send_json(502, {"error": str(exc)[:200]})
+                    return
+                self._send_json(200 if result.get("probe_ok") else 409, result)
+
+            def _handle_status_page(self):
+                query = parse_qs(urlparse(self.path).query)
+                token = self.config_status_token
+                given = (query.get("token") or [""])[0]
+                if token and given:
+                    if hmac.compare_digest(given, token):
+                        # Troca unica: cookie HttpOnly + URL limpa.
+                        self.send_response(303)
+                        self.send_header("Location", "/")
+                        self.send_header(
+                            "Set-Cookie",
+                            f"ponte_status={self._cookie_value()}; Path=/; "
+                            "HttpOnly; SameSite=Strict; Max-Age=28800",
+                        )
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    else:
+                        self._send(401, "<h1>Não autorizado</h1>")
+                    return
+                if not self._status_token_ok():
+                    self._send(401, "<h1>Não autorizado</h1><p>Abra a página pelo link privado uma vez.</p>")
                     return
                 view = service.login_display()
-                query = parse_qs(urlparse(self.path).query)
                 notice = None
                 if (query.get("code_sent") or [""])[0] == "1":
                     # Só o fato do envio volta na URL — nunca o código.
@@ -230,6 +283,16 @@ class BridgeHTTPServer:
                     # no robô: quem consulta sabe que é para aguardar,
                     # não clicar de novo.
                     "busy": bool(view.get("busy")),
+                    # Status real: Conectado só após leitura autenticada
+                    # recente; open sozinho não é conectado.
+                    "guard_status": view.get("guard_status")
+                    or service.guard.status_text(),
+                    "guard_connected": bool(
+                        view.get("guard_connected", service.guard.is_connected())
+                    ),
+                    "guard_stopped": bool(
+                        view.get("guard_stopped", not service.guard.allow_query())
+                    ),
                 }
                 if view.get("error"):
                     payload["error"] = view.get("error")
@@ -509,8 +572,26 @@ def render_status_page(service, view, token_suffix, notice=None):
     prompt = view.get("prompt") or {}
     error = view.get("error")
 
-    if state == "open":
-        state_text = "Conectado — o robô está logado no TikTok."
+    guard_status = view.get("guard_status") or service.guard.status_text()
+    guard_connected = bool(
+        view.get("guard_connected", service.guard.is_connected())
+    )
+    guard_stopped = bool(
+        view.get("guard_stopped", not service.guard.allow_query())
+    )
+    if guard_stopped or guard_status == "Desconectado":
+        state_text = (
+            "Desconectado — a sessão do TikTok caiu e as consultas estão "
+            "paradas. Peça um QR novo para retomar manualmente."
+        )
+    elif guard_connected:
+        state_text = "Conectado — leitura autenticada recente confirmou o login."
+    elif state == "open":
+        # Aberto sem leitura autenticada recente não é prova de login.
+        state_text = (
+            "Desconhecido — o robô abriu, mas ainda não houve leitura "
+            "autenticada recente para confirmar o login."
+        )
     elif state == "qr":
         state_text = "Aguardando login — escaneie o QR abaixo com o celular."
     elif state == "verify":
@@ -530,7 +611,7 @@ def render_status_page(service, view, token_suffix, notice=None):
             '<form class="once-form" method="post" action="/login/qr' + token_suffix + '">'
             '<button type="submit">Gerar outro QR</button></form>'
         )
-    elif state not in ("open", "aberto", "verify", "verificacao"):
+    elif guard_stopped or state not in ("open", "aberto", "verify", "verificacao"):
         # Sem QR ainda (ex.: estado "none", login nunca iniciado): o botão
         # precisa aparecer aqui também, senão não há como pedir o QR.
         qr_html = (
@@ -721,9 +802,11 @@ def render_status_page(service, view, token_suffix, notice=None):
             } else if (data.state === 'open') {
               var conta = data.profile && data.profile.username
                 ? ' Conta @' + data.profile.username + '.' : '';
-              showStatus('✓ Código aceito às ' + hora + ' — conectado!' +
-                conta + ' A página atualiza sozinha em alguns segundos.', 'ok');
-              button.textContent = 'Conectado ✓';
+              // Aberto não é conectado: só leitura autenticada confirma.
+              showStatus('✓ Código aceito às ' + hora + ' — aguardando ' +
+                'leitura autenticada para confirmar o login.' + conta +
+                ' A página atualiza sozinha em alguns segundos.', 'ok');
+              button.textContent = 'Aguardando confirmação...';
               window.setTimeout(function () { window.location.reload(); }, 4000);
             } else if (data.outcome === 'accepted_or_advanced') {
               showStatus('✓ Código ' + code.split('').join(' ') +

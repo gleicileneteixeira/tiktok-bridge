@@ -19,11 +19,14 @@ Regras de segurança do fluxo:
 
 import base64
 import logging
+import os
 import re
 import threading
 import time
 import uuid
 from collections import deque
+
+from .status_guard import StatusGuard
 
 COMMENT_MAX_CHARS = 150
 STATUS_SOURCE_ID = "tiktok-status"
@@ -87,6 +90,17 @@ class BridgeService:
         self._comments_bootstrapped = (
             self.store.get_state("comments_bootstrapped") == "1"
         )
+        # Trava de status real: "Conectado" só após leitura autenticada
+        # recente; logged_out para consultas e avisa uma vez (ordem da
+        # Gleice, 2026-12-24). Aviso único vai para a equipe no Chatwoot.
+        self.guard = StatusGuard(alert=lambda _msg: self._disconnect_alert())
+        try:
+            self.guard.log_volume(
+                os.path.ismount(getattr(config, "data_dir", "/data") or "/data"),
+                process="ponte",
+            )
+        except Exception:  # noqa: BLE001 - registro nunca derruba a ponte
+            pass
         self._block_words = [
             word.strip().lower()
             for word in (config.comment_block_words or "").split(",")
@@ -141,11 +155,67 @@ class BridgeService:
         text = str(exc)[:200]
         return text or "erro desconhecido"
 
+    # -- trava de status real -------------------------------------------
+
+    @staticmethod
+    def _is_logged_out(exc):
+        code = str(getattr(exc, "code", "") or "").lower()
+        text = str(exc or "").lower()
+        return code == "logged_out" or any(
+            marker in text
+            for marker in ("logged_out", "login expired", "session ended")
+        )
+
+    def _guard_logged_out(self, exc, process):
+        """logged_out confirmado: Desconectado, consultas param, 1 aviso."""
+        if self._is_logged_out(exc):
+            self.connection = "fechado"
+            self.guard.on_logged_out(process=process)
+            return True
+        return False
+
+    def status_text(self):
+        return self.guard.status_text()
+
+    def reload_session(self, manual=False):
+        """Recarrega a sessao salva e prova com leitura autenticada.
+
+        Respeita a trava: parado por logged_out, so entra como retomada
+        manual explicita (manual=True, acao autenticada da dona); sem
+        isso falha visivel sem consultar. Recarregar NAO marca
+        conectado: so a leitura autenticada (chats) marca.
+        """
+        if not self.guard.allow_query():
+            if not manual:
+                return {"reloaded": False, "probe_ok": False,
+                        "error": "parado por logged_out: recarga so como retomada manual"}
+            self.guard.manual_resume()
+        try:
+            result = self.tiktok.reload_session()
+        except Exception as exc:  # noqa: BLE001
+            self._guard_logged_out(exc, "ponte-reload")
+            return {"reloaded": False, "probe_ok": False, "error": str(exc)[:200]}
+        try:
+            self.tiktok.chats()
+        except Exception as exc:  # noqa: BLE001
+            self._guard_logged_out(exc, "ponte-reload-prova")
+            return {"reloaded": True, "probe_ok": False, "error": str(exc)[:200],
+                    "result": result}
+        self.guard.mark_authenticated_read(process="ponte-reload")
+        self.connection = "aberto"
+        self.last_error = ""
+        return {"reloaded": True, "probe_ok": True, "result": result}
+
     # -- escuta de DMs (SSE) --------------------------------------------
 
     def sse_loop(self):
         backoff = 5
         while not self._stop.is_set():
+            if not self.guard.allow_query():
+                # Parado por logged_out: zero reconexão/consulta até a
+                # retomada manual dela (pedir QR/enviar código).
+                self._stop.wait(5)
+                continue
             try:
                 self.note("Conectando ao TikSocket (eventos)...")
                 for event, payload in self.tiktok.events():
@@ -157,6 +227,9 @@ class BridgeService:
                 self.note(f"Stream de eventos fechou; reconectando em {backoff}s")
             except Exception as exc:  # noqa: BLE001 - reconectar sempre
                 self.last_error = f"eventos: {exc}"
+                if self._guard_logged_out(exc, "ponte-sse"):
+                    self.note("Sessão caiu (logged_out): consultas paradas até retomada manual")
+                    continue
                 self.note(f"Eventos do TikTok caíram ({exc}); tentando de novo em {backoff}s")
             self._stop.wait(backoff)
             backoff = min(backoff * 2, 60)
@@ -169,14 +242,15 @@ class BridgeService:
         if event == "connection.update":
             connection = (payload or {}).get("connection", "")
             if connection == "open":
+                # "open" sozinho NÃO é prova de login: conectado só após
+                # leitura autenticada (resync/chats, me, poll ok).
                 self.connection = "aberto"
                 self.last_error = ""
                 self.last_qr = None
                 self.last_prompt = None
-                self._disconnect_alert_sent = False
             elif connection == "close":
                 self.connection = "fechado"
-                self._disconnect_alert()
+                self.guard.on_logged_out(process="ponte-eventos")
             elif connection:
                 self.connection = str(connection)
             return
@@ -202,11 +276,20 @@ class BridgeService:
 
     def resync(self):
         """Depois de (re)conectar, busca o que chegou enquanto estava fora."""
+        if not self.guard.allow_query():
+            return
         try:
             chats = self.tiktok.chats()
         except Exception as exc:  # noqa: BLE001
+            if self._guard_logged_out(exc, "ponte-resync"):
+                self.note("Sessão caiu (logged_out) no resync: consultas paradas")
+                return
             self.note(f"Não consegui listar as conversas para sincronizar: {exc}")
             return
+        if isinstance(chats, list):
+            # Leitura autenticada de verdade: só agora pode ser Conectado.
+            self.guard.mark_authenticated_read(process="ponte-resync")
+            self._disconnect_alert_sent = False
         if not isinstance(chats, list):
             return
         for chat in chats:
@@ -218,6 +301,8 @@ class BridgeService:
             try:
                 messages = self.tiktok.messages(chat_id)
             except Exception as exc:  # noqa: BLE001
+                if self._guard_logged_out(exc, "ponte-resync"):
+                    return
                 self.note(f"Não consegui ler as mensagens de {chat_id}: {exc}")
                 continue
             for message in messages or []:
@@ -317,12 +402,20 @@ class BridgeService:
             self._stop.wait(self.config.comment_poll_seconds)
 
     def poll_comments(self):
+        if not self.guard.allow_query():
+            return
         seen_posts = set()
         try:
             notices = self.tiktok.notifications(kind="comment", count=30)
         except Exception as exc:  # noqa: BLE001
+            if self._guard_logged_out(exc, "ponte-poll"):
+                self.note("Sessão caiu (logged_out) no poll: consultas paradas")
+                return
             self.note(f"Não consegui ler as notificações de comentário: {exc}")
             notices = []
+        else:
+            if isinstance(notices, list):
+                self.guard.mark_authenticated_read(process="ponte-poll")
         if isinstance(notices, list):
             for notice in notices:
                 if not isinstance(notice, dict):
@@ -344,6 +437,8 @@ class BridgeService:
                                 post_id, post.get("url"), seen_posts
                             )
         except Exception as exc:  # noqa: BLE001
+            if self._guard_logged_out(exc, "ponte-poll"):
+                return
             self.note(f"Não consegui varrer os vídeos recentes: {exc}")
         if not self._comments_bootstrapped:
             self._comments_bootstrapped = True
@@ -351,11 +446,16 @@ class BridgeService:
             self.note("Primeira varredura de comentários concluída (antigos ignorados)")
 
     def _fetch_my_username(self):
+        if not self.guard.allow_query():
+            return None
         try:
             me = self.tiktok.me()
         except Exception as exc:  # noqa: BLE001
+            self._guard_logged_out(exc, "ponte-me")
             self.note(f"Não consegui descobrir o usuário do TikTok: {exc}")
             return None
+        if isinstance(me, dict) and me:
+            self.guard.mark_authenticated_read(process="ponte-me")
         profile = me.get("profile") if isinstance(me, dict) else None
         username = profile.get("username") if isinstance(profile, dict) else None
         if username:
@@ -367,9 +467,13 @@ class BridgeService:
         if post_key in seen_posts:
             return
         seen_posts.add(post_key)
+        if not self.guard.allow_query():
+            return
         try:
             comments = self.tiktok.post_comments(post_id, limit=50)
         except Exception as exc:  # noqa: BLE001
+            if self._guard_logged_out(exc, "ponte-poll"):
+                return
             self.note(f"Não consegui ler os comentários do vídeo {post_id}: {exc}")
             return
         if not isinstance(comments, list):
@@ -478,6 +582,14 @@ class BridgeService:
         content = (payload.get("content") or "").strip()
         message_id = payload.get("id")
         display_id = conversation.get("id")
+        if not self.guard.allow_query():
+            self._notify_agent(
+                display_id,
+                "Não consegui enviar no TikTok: o robô está desconectado "
+                "(sessão caiu) e as consultas estão paradas até a retomada "
+                "manual na página de status.",
+            )
+            return
         if tipo == "dm":
             self._send_dm(display_id, attrs.get("tiktok_chat_id"), content, payload, message_id)
         else:
@@ -510,6 +622,7 @@ class BridgeService:
         except Exception as exc:  # noqa: BLE001
             self.counters["erro"] += 1
             self.last_error = str(exc)
+            self._guard_logged_out(exc, "ponte-envio")
             self._notify_agent(
                 display_id,
                 f"Não consegui enviar no TikTok: {self._friendly_error(exc)}",
@@ -536,6 +649,7 @@ class BridgeService:
         except Exception as exc:  # noqa: BLE001
             self.counters["erro"] += 1
             self.last_error = str(exc)
+            self._guard_logged_out(exc, "ponte-envio")
             self._notify_agent(
                 display_id,
                 f"Não consegui responder o comentário no TikTok: {self._friendly_error(exc)}",
@@ -688,6 +802,17 @@ class BridgeService:
             view["prompt"] = self.last_prompt or {}
         view.setdefault("qr", {})
         view.setdefault("prompt", {})
+        # Status real da trava junto da vista: "open" não vira Conectado.
+        view["guard_status"] = self.guard.status_text()
+        view["guard_connected"] = self.guard.is_connected()
+        view["guard_stopped"] = not self.guard.allow_query()
+        if self._is_logged_out(view.get("status")) or self._is_logged_out(
+            view.get("error")
+        ):
+            self.guard.on_logged_out(process="ponte-login-state")
+            view["guard_status"] = self.guard.status_text()
+            view["guard_connected"] = False
+            view["guard_stopped"] = True
         self._last_login_view = dict(view)
         return view
 
@@ -708,6 +833,8 @@ class BridgeService:
         onde o Email aparece (0.50, 0.55, a mesma do painel do Chatwoot)."""
         self._login_action_lock("pedir o código por email outra vez")
         try:
+            self.guard.manual_resume()  # retomada manual explícita dela
+            self._disconnect_alert_sent = False
             view = self.login_display()
             prompt = view.get("prompt") or {}
             for pos, button in enumerate(prompt.get("buttons") or []):
@@ -730,6 +857,8 @@ class BridgeService:
         novo não chega."""
         self._login_action_lock("pedir outro QR")
         try:
+            self.guard.manual_resume()  # retomada manual; não marca conectado
+            self._disconnect_alert_sent = False
             self._qr_cache = None
             self._qr_cache_at = 0.0
             self.last_qr = None
@@ -758,6 +887,8 @@ class BridgeService:
             raise ValueError("código inválido: confira os dígitos e tente de novo")
         self._login_action_lock("enviar o código outra vez")
         try:
+            self.guard.manual_resume()  # retomada manual; não marca conectado
+            self._disconnect_alert_sent = False
             try:
                 result = self.tiktok.submit_code(digits)
             except Exception as exc:
@@ -798,6 +929,10 @@ class BridgeService:
                     "(errado ou expirado) — confira e envie outro"
                 )
             elif outcome == "accepted_or_advanced":
+                # Registro sem código/token/cookie. Sessão salva é do
+                # tiksocket (imagem externa): a ponte registra que não
+                # enxerga o arquivo: sessao_salva fica para o tiksocket.
+                self.guard.log_login_accepted(process="ponte")
                 self.note(
                     "Código de verificação digitado e confirmado no TikTok "
                     "(a tela avançou; foto mascarada na página da ponte)"

@@ -1,0 +1,154 @@
+diff --git a/src/tiksocket/client.py b/src/tiksocket/client.py
+index c2b3d6e..0e90c1e 100644
+--- a/src/tiksocket/client.py
++++ b/src/tiksocket/client.py
+@@ -65,6 +65,8 @@ class TikSocket(EventEmitter):
+ 
+     async def _update(self, connection: str, **extra) -> None:
+         self.state = connection
++        # Safe transition log: state/reason only, never cookies/tokens/code.
++        log.info("connection transition: state=%s reason=%s", connection, extra.get("reason") or "")
+         await self.emit("connection.update", {"connection": connection, **extra})
+ 
+     async def connect(self, check: bool = True) -> Profile | None:
+@@ -91,12 +93,14 @@ class TikSocket(EventEmitter):
+         try:
+             profile = await login.wait()
+         except TikSocketError as exc:
++            log.info("login transition: finish=error code=%s", exc.code)
+             await self._update("close", reason=exc.code)
+             return
+         except asyncio.CancelledError:
+             return
+         if self.login is login:
+             self.login = None
++        log.info("login transition: finish=ok profile_discovered=%s", bool(profile.username))
+         await self._update("open", profile=profile.to_dict(), is_new_login=True)
+         await self.emit("creds.update", profile.to_dict())
+ 
+@@ -140,11 +144,13 @@ class TikSocket(EventEmitter):
+         context = await self.host.context(self.auth.load_state(), self.auth.browser_folder())
+         try:
+             profile = await fetch_profile(context)
++            log.info("session probe: profile_discovered=%s", bool(profile and profile.username))
+             if profile is None:
+                 await self._update("close", reason="logged_out")
+                 return None
+             self.auth.save_state(await context.storage_state())
+             self.auth.save_profile(profile.to_dict())
++            log.info("session probe: session_saved=yes")
+         finally:
+             await self.host.release(context)
+         await self._update("open", profile=profile.to_dict())
+@@ -371,6 +377,26 @@ class TikSocket(EventEmitter):
+     async def share_to_chat(self, post: str, username: str) -> ActionResult:
+         return await self._done(await self.actions.share_to_chat(post, username))
+ 
++    async def reload_session(self) -> Profile | None:
++        """Reload a session saved externally (manual-login) into events.
++
++        Stops the DM listener and drops cached browser contexts so the
++        next authenticated read and the restarted listener load the new
++        state.bin/profile.json from disk. Does not log out or clear auth.
++        Returns the live profile only after an authenticated probe.
++        """
++        log.info("session reload: stopping listener and dropping cached contexts")
++        await self.messenger.close()
++        await self.actions.web.close()
++        await self.host.drop(self.auth.browser_folder())
++        profile = await self.whoami(live=True)
++        if profile is not None:
++            self.start_listening()
++            log.info("session reload: listener restarted with reloaded session")
++        else:
++            log.info("session reload: probe failed, listener not restarted")
++        return profile
++
+     def start_listening(self, interval: float = 25.0, history: bool = False) -> asyncio.Task:
+         return self.messenger.start_listening(interval, history)
+ 
+diff --git a/src/tiksocket/login.py b/src/tiksocket/login.py
+index af900c9..936efcb 100644
+--- a/src/tiksocket/login.py
++++ b/src/tiksocket/login.py
+@@ -361,10 +361,14 @@ class QRLogin:
+                 await asyncio.sleep(2)
+                 cookies = await self.context.cookies(HOME)
+                 if has_session(cookies):
++                    log.info("login transition: session cookie detected")
+                     await asyncio.sleep(3)
+-                    profile = await fetch_profile(self.context) or Profile()
++                    found = await fetch_profile(self.context)
++                    log.info("login transition: profile discovered=%s", bool(found and found.username))
++                    profile = found or Profile()
+                     self.auth.save_state(await self.context.storage_state())
+                     self.auth.save_profile(profile.to_dict())
++                    log.info("login transition: session saved=yes profile_saved=yes")
+                     if not self.done.done():
+                         self.done.set_result(profile)
+                     return
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+index 73b9c2e..5664827 100644
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -547,6 +547,7 @@ class Messenger:
+                 self.auth.save_json("seen.json", seen)
+                 first = False
+             except LoggedOut as exc:
++                log.info("connection transition: state=close reason=%s source=listener", exc.code)
+                 await self.emit("connection.update", {"connection": "close", "reason": exc.code})
+                 return
+             except asyncio.CancelledError:
+diff --git a/src/tiksocket/server/app.py b/src/tiksocket/server/app.py
+index 46edffa..5b2195f 100644
+--- a/src/tiksocket/server/app.py
++++ b/src/tiksocket/server/app.py
+@@ -91,8 +91,14 @@ class Manager:
+                 account.login, account.qr, account.prompt = "open", None, None
+                 if self.listen:
+                     sock.start_listening()
+-            elif update.get("connection") == "close" and account.login != "open":
++            elif update.get("connection") == "close":
++                # Close always wins: previously a close after open was
++                # ignored and the status kept showing connected with a
++                # dead session (409 logged_out on every operation).
+                 account.login = "closed"
++                account.qr, account.prompt = None, None
++                log.info("connection transition: account=%s state=closed reason=%s",
++                         account.name, update.get("reason") or "")
+ 
+         sock.on("qr", on_qr)
+         sock.on("verify", on_verify)
+@@ -282,6 +288,13 @@ async def login_cookie(request):
+     return web.json_response({"profile": profile.to_dict()})
+ 
+ 
++async def session_reload(request):
++    profile = await _account(request).sock.reload_session()
++    if profile is None:
++        return web.json_response({"connected": False, "error": "logged_out"}, status=409)
++    return web.json_response({"connected": True, "profile": profile.to_dict()})
++
++
+ async def me(request):
+     profile = await _account(request).sock.whoami(live=request.query.get("live") == "1")
+     if profile is None:
+@@ -579,6 +592,7 @@ def build_app(manager: Manager, token: str = "") -> web.Application:
+     r.add_get(f"{base}/login/screenshot", login_screenshot)
+     r.add_post(f"{base}/login/cookie", login_cookie)
+     r.add_get(f"{base}/me", me)
++    r.add_post(f"{base}/session/reload", session_reload)
+     r.add_delete(f"{base}/session", logout)
+     r.add_post(f"{base}/posts", post)
+     r.add_get(f"{base}/chats", chats)
+@@ -620,7 +634,9 @@ async def run_server(home: Path, host: str = "127.0.0.1", port: int = DEFAULT_PO
+     runner = web.AppRunner(app)
+     await runner.setup()
+     await web.TCPSite(runner, host, port).start()
+-    print(f"TikSocket running on http://{host}:{port}/?token={token}", flush=True)
++    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
++    # Never print the token (it was exposed in logs/URLs before).
++    print(f"TikSocket running on http://{host}:{port}/", flush=True)
+     try:
+         await asyncio.Event().wait()
+     finally:

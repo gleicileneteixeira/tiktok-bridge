@@ -730,7 +730,7 @@ class TestLoginJson(unittest.TestCase):
 
     def test_get_login_devolve_state_qr_prompt(self):
         _, _, port = self._start_server()
-        status, body = self._get_json(port, f"/login?token={self.TOKEN}", token=False)
+        status, body = self._get_json(port, "/login")
         self.assertEqual(status, 200)
         self.assertEqual(body["state"], "qr")
         self.assertEqual(body["status"], "waiting_for_scan")
@@ -806,7 +806,7 @@ class TestLoginJson(unittest.TestCase):
     def test_pagina_status_verify_mostra_campo_codigo(self):
         _, _, port = self._start_server(login_view=self._verify_view())
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}", headers={}
+            "GET", port, "/", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         self.assertIn(b"/login/code", data)
@@ -836,7 +836,7 @@ class TestLoginJson(unittest.TestCase):
         }
         _, _, port = self._start_server(login_view=view)
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}", headers={}
+            "GET", port, "/", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         # Sem o formulário/campo (a string /login/code existe no script
@@ -849,7 +849,7 @@ class TestLoginJson(unittest.TestCase):
         # estiver sendo digitado (campo do código ou coordenadas).
         _, _, port = self._start_server()
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}", headers={}
+            "GET", port, "/", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         self.assertIn(b"setInterval", data)
@@ -889,7 +889,7 @@ class TestLoginJson(unittest.TestCase):
         # Foto-prova servida com token, sem cache.
         status, headers, data = _http(
             "GET", port,
-            f"/login/code-screenshot?token={self.TOKEN}", headers={},
+            "/login/code-screenshot", headers={"Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("Cache-Control"), "no-store")
@@ -958,12 +958,12 @@ class TestLoginJson(unittest.TestCase):
         status, headers, _ = _http(
             "POST",
             port,
-            f"/login/qr?token={self.TOKEN}",
+            "/login/qr",
             body=b"",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 303)
-        self.assertEqual(headers.get("Location"), f"/?token={self.TOKEN}")
+        self.assertEqual(headers.get("Location"), "/")
         tiktok.request_qr.assert_called_once_with()
 
     def test_post_form_code_mantem_redirect(self):
@@ -977,14 +977,14 @@ class TestLoginJson(unittest.TestCase):
         status, headers, _ = _http(
             "POST",
             port,
-            f"/login/code?token={self.TOKEN}",
+            "/login/code",
             body=b"code=123456",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 303)
         # Volta com o aviso de enviado — sem o código na URL.
         self.assertEqual(
-            headers.get("Location"), f"/?token={self.TOKEN}&code_sent=1"
+            headers.get("Location"), "/?code_sent=1"
         )
         self.assertNotIn("123456", headers.get("Location"))
         tiktok.submit_code.assert_called_once_with("123456")
@@ -994,9 +994,9 @@ class TestLoginJson(unittest.TestCase):
         status, _, data = _http(
             "POST",
             port,
-            f"/login/code?token={self.TOKEN}",
+            "/login/code",
             body=b"code=",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 400)
         self.assertIn("Faltou o código".encode(), data)
@@ -1005,7 +1005,7 @@ class TestLoginJson(unittest.TestCase):
     def test_pagina_status_code_sent_mostra_sucesso(self):
         _, _, port = self._start_server(login_view=self._verify_view())
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}&code_sent=1", headers={}
+            "GET", port, "/?code_sent=1", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         self.assertIn("✓ Código enviado".encode(), data)
@@ -1019,7 +1019,7 @@ class TestLoginJson(unittest.TestCase):
     def test_pagina_status_quebra_cabeca_arrastavel_com_feedback(self):
         _, _, port = self._start_server(login_view=self._captcha_view())
         status, _, data = _http(
-            "GET", port, f"/?token={self.TOKEN}", headers={}
+            "GET", port, "/", headers={"Authorization": f"Bearer {self.TOKEN}"}
         )
         self.assertEqual(status, 200)
         for trecho in (
@@ -1065,13 +1065,13 @@ class TestLoginJson(unittest.TestCase):
         status, headers, _ = _http(
             "POST",
             port,
-            f"/login/tap?token={self.TOKEN}",
+            "/login/tap",
             body=b"x=0.3&y=0.5&x2=0.7&y2=0.5",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 303)
         self.assertEqual(
-            headers.get("Location"), f"/?token={self.TOKEN}&puzzle_sent=1"
+            headers.get("Location"), "/?puzzle_sent=1"
         )
         tiktok.tap.assert_called_once_with(0.3, 0.5, 0.7, 0.5)
 

@@ -51,10 +51,11 @@ jobs:
             type=ref,event=branch
             type=sha
 
-      - name: Build e push TikSocket
+      - name: Build e push imagem única (TikSocket + ponte)
         uses: docker/build-push-action@v6
         with:
-          context: ./tiksocket
+          context: .
+          file: ./tiksocket/Dockerfile
           push: true
           tags: ${{ steps.meta-tiksocket.outputs.tags }}
 

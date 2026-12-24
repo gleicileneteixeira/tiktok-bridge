@@ -13,7 +13,11 @@ FROM mcr.microsoft.com/playwright/python:v1.49.0-noble
 # se não achar campo/botão (Enter nunca é sucesso), aguarda o desfecho
 # na tela e devolve a foto com o campo mascarado (prova visual na
 # página da ponte, sem vazar nem logar o código).
-COPY patches/ /tmp/patches/
+# A imagem é única: além do TikSocket, leva junto o código da ponte em
+# /opt/ponte. No Compose, os dois serviços usam a MESMA imagem (mudando só
+# o comando): assim a versão fica em um único lugar (x-images).
+COPY tiksocket/patches/ /tmp/patches/
+COPY ponte/app /opt/ponte/app
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git \
@@ -39,7 +43,7 @@ ENV TIKSOCKET_HOME=/data \
 
 VOLUME ["/data"]
 
-EXPOSE 8787
+EXPOSE 8787 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=4)"

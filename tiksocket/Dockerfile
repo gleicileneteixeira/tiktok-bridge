@@ -26,6 +26,7 @@ RUN apt-get update \
     && git apply /tmp/patches/0003-envio-dm-sem-typing-lento.patch \
     && git apply /tmp/patches/0004-envio-dm-foco-editor.patch \
     && git apply /tmp/patches/0005-fila-envio-prioridade.patch \
+    && git apply /tmp/patches/0006-sessao-nova-contexto-limpo.patch \
     && pip install --no-cache-dir /tmp/tiksocket \
     && playwright install chromium \
     && rm -rf /tmp/tiksocket /tmp/patches

@@ -1,0 +1,36 @@
+diff --git a/src/tiksocket/client.py b/src/tiksocket/client.py
+index 4e4412c..ebc13d2 100644
+--- a/src/tiksocket/client.py
++++ b/src/tiksocket/client.py
+@@ -101,6 +101,12 @@ class TikSocket(EventEmitter):
+         if self.login is login:
+             self.login = None
+         log.info("login transition: finish=ok profile_discovered=%s", bool(profile.username))
++        # A sessao nova acabou de ser salva em disco: descarta contextos
++        # antigos (inclusive o perfil persistente com cookies vencidos)
++        # para a proxima leitura/envio carregar o state.bin novo.
++        await self.messenger.close()
++        await self.actions.web.close()
++        await self.host.drop(self.auth.browser_folder())
+         await self._update("open", profile=profile.to_dict(), is_new_login=True)
+         await self.emit("creds.update", profile.to_dict())
+ 
+diff --git a/src/tiksocket/login.py b/src/tiksocket/login.py
+index b8f8ddf..8b19509 100644
+--- a/src/tiksocket/login.py
++++ b/src/tiksocket/login.py
+@@ -370,7 +370,13 @@ class QRLogin:
+                     await asyncio.sleep(3)
+                     found = await fetch_profile(self.context)
+                     log.info("login transition: profile discovered=%s", bool(found and found.username))
+-                    profile = found or Profile()
++                    if not (found and found.username):
++                        # Cookie de sessao sozinho nao prova login: nao
++                        # salva estado parcial nem encerra o login; segue
++                        # observando ate o perfil autenticado aparecer.
++                        await asyncio.sleep(2)
++                        continue
++                    profile = found
+                     state = await self.context.storage_state()
+                     self.auth.save_state(state)
+                     self.auth.save_profile(profile.to_dict())

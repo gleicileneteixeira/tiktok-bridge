@@ -184,7 +184,9 @@ class TikSocketClient:
         return self._request("POST", self._account_path("/session/reload"), {}, timeout=90)
 
     def me(self):
-        return self._request("GET", self._account_path("/me"))
+        # Prova viva: /me sem live=1 so devolve o perfil salvo em disco,
+        # sem falar com o TikTok (dava "sessao viva" falsa apos logged_out).
+        return self._request("GET", self._account_path("/me?live=1"))
 
     def chats(self):
         data = self._request("GET", self._account_path("/chats"))

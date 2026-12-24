@@ -1,9 +1,10 @@
 """Ponto de entrada da ponte TikTok <-> Chatwoot.
 
-Sobe três coisas:
+Sobe:
 - a escuta de DMs (SSE do TikSocket, com reconexão);
-- o poll de comentários (a cada COMMENT_POLL_SECONDS);
-- o servidor HTTP (webhook do Chatwoot + página de status).
+- o servidor HTTP (webhook do Chatwoot + página de status);
+- o poll de comentários só se COMMENTS_ENABLED=true (padrão: desligado,
+  DM-only por decisão da Gleice em 2026-12-24).
 
 Se a configuração estiver incompleta, o processo morre na hora e diz o
 que falta. Se o TikSocket estiver fora do ar na largada, a ponte sobe
@@ -55,7 +56,10 @@ def main():
         service.note(f"TikSocket não respondeu na largada ({exc}); tentando reconectar.")
 
     threading.Thread(target=service.sse_loop, name="sse", daemon=True).start()
-    threading.Thread(target=service.comment_loop, name="comentarios", daemon=True).start()
+    if config.comments_enabled:
+        threading.Thread(target=service.comment_loop, name="comentarios", daemon=True).start()
+    else:
+        service.note("Comentários desligados (DM-only): nenhuma varredura de comentários/vídeos")
     BridgeHTTPServer(config, service).start()
 
 

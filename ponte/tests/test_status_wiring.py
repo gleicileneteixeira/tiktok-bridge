@@ -25,6 +25,7 @@ def _service():
         "CHATWOOT_WEBHOOK_SECRET": "segredo-teste",
         "BRIDGE_DATA_DIR": tempfile.mkdtemp(),
         "COMMENT_POLL_SECONDS": "300",
+        "COMMENTS_ENABLED": "true",
     })
     store = Store(config.sqlite_path)
     tiktok, chatwoot = mock.MagicMock(), mock.MagicMock()

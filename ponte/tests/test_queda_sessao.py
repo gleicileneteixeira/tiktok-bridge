@@ -10,7 +10,7 @@ from app.tiksocket_client import TikSocketError
 def _service():
     config = Config({"TIKSOCKET_TOKEN":"t","CHATWOOT_URL":"http://127.0.0.1:9",
         "CHATWOOT_INBOX_IDENTIFIER":"TESTE","CHATWOOT_WEBHOOK_SECRET":"s",
-        "BRIDGE_DATA_DIR":tempfile.mkdtemp(),"COMMENT_POLL_SECONDS":"300"})
+        "BRIDGE_DATA_DIR":tempfile.mkdtemp(),"COMMENT_POLL_SECONDS":"300","COMMENTS_ENABLED":"true"})
     tiktok, chatwoot = mock.MagicMock(), mock.MagicMock()
     return BridgeService(config, Store(config.sqlite_path), tiktok, chatwoot), tiktok
 

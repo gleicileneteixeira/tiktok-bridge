@@ -3,9 +3,10 @@
 Fluxos:
 - DM chegando: SSE messages.upsert -> contato + conversa + mensagem no
   Chatwoot (API pública). Imagem recebida vai como anexo.
-- Comentário chegando: poll a cada 5 min (notificações + varredura dos
-  vídeos recentes). Cada comentário vira uma conversa própria, com o link
-  do vídeo na primeira mensagem.
+- Comentário chegando: DESLIGADO por padrão (DM-only, decisão da Gleice
+  em 2026-12-24). Só com COMMENTS_ENABLED=true o poll de 5 min varre
+  notificações e vídeos recentes; cada comentário vira uma conversa
+  própria, com o link do vídeo na primeira mensagem.
 - Resposta saindo: webhook message_created do Chatwoot -> envia no TikTok.
   DM só aceita texto; resposta de comentário só aceita até 150 caracteres.
 
@@ -484,9 +485,16 @@ class BridgeService:
             )
         return not self._stop.is_set()
 
-    # -- comentários (poll de 5 min) --------------------------------------
+    # -- comentários (poll de 5 min, desligado por padrão) ----------------
+
+    @property
+    def comments_enabled(self):
+        return bool(getattr(self.config, "comments_enabled", False))
 
     def comment_loop(self):
+        if not self.comments_enabled:
+            self.note("Comentários desligados (DM-only): nenhuma varredura de comentários/vídeos")
+            return
         while not self._stop.is_set():
             try:
                 self.poll_comments()
@@ -495,6 +503,8 @@ class BridgeService:
             self._stop.wait(self.config.comment_poll_seconds)
 
     def poll_comments(self):
+        if not self.comments_enabled:
+            return
         if not self.guard.allow_query():
             return
         now = time.monotonic()
@@ -579,6 +589,8 @@ class BridgeService:
         return username
 
     def _deliver_post_comments(self, post_id, post_url, seen_posts):
+        if not self.comments_enabled:
+            return
         post_key = str(post_id)
         if post_key in seen_posts:
             return
@@ -817,6 +829,18 @@ class BridgeService:
                 return
 
     def _reply_comment(self, display_id, post_id, comment_id, content, message_id):
+        if not self.comments_enabled:
+            self.counters["erro"] += 1
+            self.last_error = "comentários desligados (DM-only)"
+            self.guard.log_outbound(
+                "envio_falhou", motivo="comentarios_desligados",
+                message_id=message_id)
+            self.note("Resposta de comentário NÃO enviada: comentários desligados (DM-only)")
+            self._notify_agent(
+                display_id,
+                "Não consegui enviar no TikTok: os comentários estão "
+                "desligados e a ponte está só em DM.")
+            return
         if not post_id or not comment_id:
             self.counters["erro"] += 1
             self.guard.log_outbound("envio_falhou", motivo="sem_identificador_comentario", message_id=message_id)

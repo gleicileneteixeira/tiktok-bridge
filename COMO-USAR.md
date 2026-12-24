@@ -2,8 +2,8 @@
 
 ## O que é
 
-As mensagens do TikTok (DM e comentários) chegam no Chatwoot, na caixa
-**TikTok**, e você responde lá, igual ao WhatsApp.
+As DMs do TikTok chegam no Chatwoot, na caixa **TikTok**, e você
+responde lá, igual ao WhatsApp. Comentários estão desligados (só DM).
 
 ## Criar a caixa (cadastro automático)
 

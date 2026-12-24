@@ -28,6 +28,12 @@ class Config:
         # na tabela state, como no fluxo atual.
         self.bridge_master_key = values.get("BRIDGE_MASTER_KEY", "")
         self.data_dir = values.get("BRIDGE_DATA_DIR", "/data")
+        # DM-only por padrão (decisão da Gleice, 2026-12-24): nenhuma
+        # varredura de comentários/vídeos/notificações. Só religar com
+        # COMMENTS_ENABLED=true por ordem explícita dela.
+        self.comments_enabled = str(
+            values.get("COMMENTS_ENABLED", "false")
+        ).strip().lower() in ("1", "true", "yes", "sim", "on")
         self.comment_poll_seconds = int(values.get("COMMENT_POLL_SECONDS", "300"))
         self.comment_block_words = values.get("COMMENT_BLOCK_WORDS", "")
         self.log_level = values.get("LOG_LEVEL", "INFO").upper()

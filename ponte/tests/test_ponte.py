@@ -166,7 +166,7 @@ class TestOutbound(unittest.TestCase):
         tiktok.send_message.assert_not_called()
 
     def test_comentario_ate_150_envia(self):
-        service, _, tiktok, _ = _service()
+        service, _, tiktok, _ = _service(COMMENTS_ENABLED="true")
         service.handle_outbound(
             {
                 "event": "message_created",
@@ -187,7 +187,7 @@ class TestOutbound(unittest.TestCase):
         tiktok.reply_comment.assert_called_once_with("123", "456", "Obrigada pelo comentário!")
 
     def test_comentario_maior_que_150_nao_envia_e_avisa(self):
-        service, _, tiktok, chatwoot = _service()
+        service, _, tiktok, chatwoot = _service(COMMENTS_ENABLED="true")
         service.store.save_display_map(9, "tiktok-user-maria")
         service.handle_outbound(
             {

@@ -120,9 +120,17 @@ class StatusGuard:
         return True
 
     def manual_resume(self):
-        """Retomada só por ação manual explícita. Não marca conectado."""
+        """Retomada só por ação manual explícita. Não marca conectado.
+
+        Repetir retomada sem estar parado nao apaga leitura autenticada
+        recente (QR repetido nao derruba status/sessao boa).
+        """
+        if not self._stopped and self._last_auth_at is not None:
+            self._record("retomada_ignorada_sessao_viva")
+            return False
         self._stopped = False
         self._alert_sent = False
         self._last_auth_at = None
         self._first_auth_logged = False
         self._record("retomada_manual")
+        return True

@@ -1,0 +1,43 @@
+"""Queda de sessao 2026-12-24: listener espurio, QR concorrente, 429."""
+import os, sys, tempfile, time, unittest
+from unittest import mock
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from app.config import Config
+from app.service import BridgeService
+from app.store import Store
+from app.tiksocket_client import TikSocketError
+
+def _service():
+    config = Config({"TIKSOCKET_TOKEN":"t","CHATWOOT_URL":"http://127.0.0.1:9",
+        "CHATWOOT_INBOX_IDENTIFIER":"TESTE","CHATWOOT_WEBHOOK_SECRET":"s",
+        "BRIDGE_DATA_DIR":tempfile.mkdtemp(),"COMMENT_POLL_SECONDS":"300"})
+    tiktok, chatwoot = mock.MagicMock(), mock.MagicMock()
+    return BridgeService(config, Store(config.sqlite_path), tiktok, chatwoot), tiktok
+
+class TestQueda(unittest.TestCase):
+    def test_listener_espurio_nao_derruba_sessao_viva(self):
+        s,t=_service(); t.me.return_value={"username":"gleicy.cnh"}
+        s.handle_event("connection.update",{"connection":"close"})
+        self.assertTrue(s.guard.allow_query()); self.assertTrue(s.guard.is_connected())
+        self.assertIn("logged_out_suspeito_ignorado",[e["event"] for e in s.guard.events])
+    def test_logged_out_confirmado_para_tudo(self):
+        s,t=_service(); t.me.side_effect=TikSocketError(409,"logged_out","logged_out")
+        s.handle_event("connection.update",{"connection":"close"})
+        self.assertFalse(s.guard.allow_query())
+        self.assertIn("logged_out_confirmado",[e["event"] for e in s.guard.events])
+    def test_qr_concorrente_ignorado(self):
+        s,t=_service(); t.request_qr.return_value={"state":"qr"}
+        s.request_new_qr(); s.request_new_qr()
+        t.request_qr.assert_called_once()
+        self.assertIn("qr_concorrente_ignorado",[e["event"] for e in s.guard.events])
+    def test_429_backoff_sem_derrubar(self):
+        s,t=_service(); s._my_username="gleicy.cnh"
+        t.notifications.side_effect=TikSocketError(429,"rate_limited","wait")
+        s.poll_comments(); s.poll_comments()
+        t.notifications.assert_called_once(); self.assertTrue(s.guard.allow_query())
+        self.assertIn("rate_limit_backoff",[e["event"] for e in s.guard.events])
+    def test_pausa_varredura_pos_login(self):
+        s,t=_service(); s._login_flow_started_at=time.monotonic()
+        s.handle_event("connection.update",{"connection":"open"})
+        s.poll_comments(); t.notifications.assert_not_called()
+if __name__=="__main__": unittest.main()

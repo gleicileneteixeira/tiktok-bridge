@@ -35,6 +35,13 @@ STATUS_SOURCE_ID = "tiktok-status"
 # escanear. Só troca antes disso se o TikTok disser que expirou, se um
 # evento de QR novo chegar ou se pedir outro QR no botão.
 QR_CACHE_SECONDS = 90
+# Estabilidade da sessao (2026-12-24): apos login, varreduras de
+# comentario/video esperam; 429 gera espera crescente; um unico fluxo
+# de login por vez; logged_out so para tudo apos confirmacao.
+POST_LOGIN_SCAN_PAUSE_SECONDS = 180
+RATE_LIMIT_BACKOFF_START_SECONDS = 300
+RATE_LIMIT_BACKOFF_MAX_SECONDS = 1800
+LOGIN_FLOW_SINGLE_SECONDS = 90
 
 _FRIENDLY_ERRORS = {
     "request_pending": "a pessoa ainda não aceitou sua mensagem (só dá para mandar 1 mensagem até ela aceitar)",
@@ -96,6 +103,12 @@ class BridgeService:
         # é o TikSocket, com a mesma prioridade no patch 0005).
         self._send_priority = threading.Condition()
         self._sends_active = 0
+        self._scan_pause_until = 0.0
+        self._scan_backoff_until = 0.0
+        self._rate_limit_backoff = RATE_LIMIT_BACKOFF_START_SECONDS
+        self._login_flow_started_at = 0.0
+        self._confirming_logged_out = False
+        self._scan_pause_logged = False
         self._comments_bootstrapped = (
             self.store.get_state("comments_bootstrapped") == "1"
         )
@@ -175,13 +188,57 @@ class BridgeService:
             for marker in ("logged_out", "login expired", "session ended")
         )
 
-    def _guard_logged_out(self, exc, process):
-        """logged_out confirmado: Desconectado, consultas param, 1 aviso."""
-        if self._is_logged_out(exc):
-            self.connection = "fechado"
-            self.guard.on_logged_out(process=process)
-            return True
+    def _confirm_logged_out(self, process):
+        """Confirma queda com leitura autenticada de verdade.
+
+        Sinal espurio do listener/poll nao derruba sessao boa: se me()
+        responde, ignora e registra. So falha logged_out na prova
+        para tudo. Erro de ritmo/rede nao confirma nem conecta.
+        """
+        if self._confirming_logged_out:
+            return False
+        self._confirming_logged_out = True
+        try:
+            self.tiktok.me()
+        except Exception as exc:  # noqa: BLE001
+            if self._is_logged_out(exc):
+                self.connection = "fechado"
+                self.guard.on_logged_out(process=process)
+                self.guard.log_outbound(
+                    "logged_out_confirmado", process=process,
+                    motivo="leitura_autenticada_falhou")
+                return True
+            self.guard.log_outbound(
+                "logged_out_nao_confirmado", process=process,
+                motivo=str(getattr(exc, "code", "") or "erro_leitura")[:40])
+            return False
+        finally:
+            self._confirming_logged_out = False
+        self.guard.mark_authenticated_read(process="ponte-confirmacao")
+        self.connection = "aberto"
+        self.guard.log_outbound(
+            "logged_out_suspeito_ignorado", process=process,
+            motivo="leitura_autenticada_ok")
+        self.note("Sinal de queda ignorado: leitura autenticada confirmou sessao viva")
         return False
+
+    def _guard_logged_out(self, exc, process, suspect=False):
+        if not self._is_logged_out(exc):
+            return False
+        if suspect:
+            return self._confirm_logged_out(process)
+        # Falha logged_out numa leitura central (chats/envio/reload)
+        # ja e a confirmacao: para tudo sem consultar de novo.
+        self.connection = "fechado"
+        self.guard.on_logged_out(process=process)
+        return True
+
+    def _pause_scans_after_login(self):
+        self._scan_pause_until = time.monotonic() + POST_LOGIN_SCAN_PAUSE_SECONDS
+        self._scan_pause_logged = False
+        self.guard.log_outbound(
+            "varredura_pausada_pos_login",
+            pausa_s=POST_LOGIN_SCAN_PAUSE_SECONDS)
 
     def status_text(self):
         return self.guard.status_text()
@@ -257,9 +314,11 @@ class BridgeService:
                 self.last_error = ""
                 self.last_qr = None
                 self.last_prompt = None
+                if self._login_flow_started_at:
+                    self._pause_scans_after_login()
+                    self._login_flow_started_at = 0.0
             elif connection == "close":
-                self.connection = "fechado"
-                self.guard.on_logged_out(process="ponte-eventos")
+                self._confirm_logged_out("ponte-eventos")
             elif connection:
                 self.connection = str(connection)
             return
@@ -438,19 +497,40 @@ class BridgeService:
     def poll_comments(self):
         if not self.guard.allow_query():
             return
+        now = time.monotonic()
+        if now < self._scan_pause_until or now < self._scan_backoff_until:
+            if not self._scan_pause_logged:
+                self._scan_pause_logged = True
+                self.guard.log_outbound(
+                    "varredura_adiada",
+                    espera_s=int(max(self._scan_pause_until,
+                                     self._scan_backoff_until) - now))
+            return
         seen_posts = set()
         if not self._wait_scan_turn("notificacoes"):
             return
         try:
             notices = self.tiktok.notifications(kind="comment", count=30)
         except Exception as exc:  # noqa: BLE001
-            if self._guard_logged_out(exc, "ponte-poll"):
+            if str(getattr(exc, "code", "") or "") == "rate_limited" or getattr(exc, "status", 0) == 429:
+                self._scan_backoff_until = time.monotonic() + self._rate_limit_backoff
+                self._scan_pause_logged = False
+                self.guard.log_outbound(
+                    "rate_limit_backoff", process="ponte-poll",
+                    espera_s=self._rate_limit_backoff)
+                self._rate_limit_backoff = min(
+                    self._rate_limit_backoff * 2,
+                    RATE_LIMIT_BACKOFF_MAX_SECONDS)
+                self.note("TikTok pediu ritmo menor nos comentarios: varredura pausada")
+                return
+            if self._guard_logged_out(exc, "ponte-poll", suspect=True):
                 self.note("Sessão caiu (logged_out) no poll: consultas paradas")
                 return
             self.note(f"Não consegui ler as notificações de comentário: {exc}")
             notices = []
         else:
             if isinstance(notices, list):
+                self._rate_limit_backoff = RATE_LIMIT_BACKOFF_START_SECONDS
                 self.guard.mark_authenticated_read(process="ponte-poll")
         if isinstance(notices, list):
             for notice in notices:
@@ -473,7 +553,7 @@ class BridgeService:
                                 post_id, post.get("url"), seen_posts
                             )
         except Exception as exc:  # noqa: BLE001
-            if self._guard_logged_out(exc, "ponte-poll"):
+            if self._guard_logged_out(exc, "ponte-poll", suspect=True):
                 return
             self.note(f"Não consegui varrer os vídeos recentes: {exc}")
         if not self._comments_bootstrapped:
@@ -510,7 +590,7 @@ class BridgeService:
         try:
             comments = self.tiktok.post_comments(post_id, limit=50)
         except Exception as exc:  # noqa: BLE001
-            if self._guard_logged_out(exc, "ponte-poll"):
+            if self._guard_logged_out(exc, "ponte-poll", suspect=True):
                 return
             self.note(f"Não consegui ler os comentários do vídeo {post_id}: {exc}")
             return
@@ -923,7 +1003,7 @@ class BridgeService:
         if self._is_logged_out(view.get("status")) or self._is_logged_out(
             view.get("error")
         ):
-            self.guard.on_logged_out(process="ponte-login-state")
+            self._confirm_logged_out("ponte-login-state")
             view["guard_status"] = self.guard.status_text()
             view["guard_connected"] = False
             view["guard_stopped"] = True
@@ -971,6 +1051,16 @@ class BridgeService:
         novo não chega."""
         self._login_action_lock("pedir outro QR")
         try:
+            now = time.monotonic()
+            if (self._login_flow_started_at
+                    and now - self._login_flow_started_at < LOGIN_FLOW_SINGLE_SECONDS
+                    and self.guard.allow_query()):
+                self.guard.log_outbound(
+                    "qr_concorrente_ignorado", process="ponte-login")
+                self.note("QR ja em andamento: pedido repetido ignorado para nao derrubar o login")
+                return {"state": "qr", "status": "login_em_andamento",
+                        "qr": self.last_qr or {}}
+            self._login_flow_started_at = now
             self.guard.manual_resume()  # retomada manual; não marca conectado
             self._disconnect_alert_sent = False
             self._qr_cache = None

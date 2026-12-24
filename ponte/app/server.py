@@ -611,7 +611,7 @@ def render_status_page(service, view, token_suffix, notice=None):
             '<form class="once-form" method="post" action="/login/qr' + token_suffix + '">'
             '<button type="submit">Gerar outro QR</button></form>'
         )
-    elif guard_stopped or state not in ("open", "aberto", "verify", "verificacao"):
+    elif not guard_connected and state not in ("verify", "verificacao"):
         # Sem QR ainda (ex.: estado "none", login nunca iniciado): o botão
         # precisa aparecer aqui também, senão não há como pedir o QR.
         qr_html = (

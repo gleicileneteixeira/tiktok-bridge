@@ -1,8 +1,10 @@
-"""Caixinha local: página simples para ler DMs/comentários e responder
+"""Caixinha: página simples para ler DMs/comentários e responder
 direto pelo TikSocket, sem Chatwoot.
 
-Uso local apenas (roda em conjunto com o TikSocket no docker-compose.local.yml).
-Não substitui a ponte; serve para testar leitura e resposta na mão.
+Roda sozinha no docker-compose.local.yml e também em produção como um
+serviço separado no Portainer. Em produção fica protegida pelo token
+(CAIXINHA_TOKEN ou BRIDGE_STATUS_TOKEN): abra uma vez com /?token=...
+para trocar o token por cookie HttpOnly.
 
 Rotas:
 - GET  /                    página (DMs + comentários + caixinhas de resposta)
@@ -10,6 +12,8 @@ Rotas:
 - POST /responder-comentario responde um comentário (até 150 caracteres)
 """
 
+import hashlib
+import hmac
 import html
 import json
 import os
@@ -106,13 +110,25 @@ def _client():
     )
 
 
+def _auth_token():
+    return os.environ.get("CAIXINHA_TOKEN") or os.environ.get("BRIDGE_STATUS_TOKEN", "")
+
+
+def _cookie_value(token):
+    return hmac.new(token.encode("utf-8"), b"caixinha-status-v1", hashlib.sha256).hexdigest()
+
+
+def _status_url():
+    return os.environ.get("BRIDGE_STATUS_URL", "https://tiktok-ponte.bigcreditos.com.br/")
+
+
 def _friendly_error(exc):
     code = str(getattr(exc, "code", "") or "")
     messages = {
         "request_pending": "a pessoa ainda não aceitou sua mensagem (só dá para mandar 1 mensagem até ela aceitar)",
         "rate_limited": "o TikTok pediu para esperar um pouco (limite de ritmo)",
-        "logged_out": "a sessão caiu — escaneie o QR de novo na página de status (porta 8080)",
-        "captcha": "o TikTok pediu verificação — veja a página de status (porta 8080)",
+        "logged_out": "a sessão caiu — escaneie o QR de novo na página de status",
+        "captcha": "o TikTok pediu verificação — veja a página de status",
         "not_delivered": "o TikTok recusou a mensagem",
         "not_found": "não achei essa conversa/comentário no TikTok (pode ter sido apagado)",
         "changed": "o TikTok mudou a página e o robô quebrou — é preciso atualizar o TikSocket",
@@ -381,9 +397,9 @@ def _render_page(params):
     parts = []
     parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
     parts.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
-    parts.append("<title>Caixinha local — TikTok</title>")
+    parts.append("<title>Caixinha — TikTok</title>")
     parts.append(f"<style>{_STYLE}</style></head><body>")
-    parts.append("<header><h1>Caixinha local — TikTok</h1>")
+    parts.append("<header><h1>Caixinha — TikTok</h1>")
     connected = state == "open" and bool(profile)
     badge_class = "ok" if connected else "err"
     badge_text = "Conectado" if connected else (state or "desconhecido")
@@ -391,8 +407,11 @@ def _render_page(params):
         badge_text += f" (@{profile})"
     parts.append(f"<span class='badge {badge_class}'>{_esc(badge_text)}</span>")
     parts.append("<a class='badge' href='/'>Atualizar</a>")
-    parts.append("<a class='badge' href='#' id='btn-notif'>Ativar aviso do Windows</a>")
-    parts.append("<a class='badge' href='http://localhost:8080/' target='_blank' rel='noopener'>Login / QR (porta 8080)</a>")
+    parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
+    parts.append(
+        f"<a class='badge' href='{_esc(_status_url())}' target='_blank' rel='noopener'>"
+        "Login / QR</a>"
+    )
     parts.append("</header><main>")
     if aviso:
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
@@ -490,12 +509,12 @@ def _render_comments_page(params):
     parts = []
     parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
     parts.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
-    parts.append("<title>Comentários — Caixinha local</title>")
+    parts.append("<title>Comentários — Caixinha</title>")
     parts.append(f"<style>{_STYLE}</style></head><body>")
     parts.append("<header><h1>Comentários recentes</h1>")
     parts.append("<a class='badge' href='/'>← Voltar para DMs</a>")
     parts.append("<a class='badge' href='/comentarios?force=1&posts=" + str(limit_posts) + "'>Atualizar agora</a>")
-    parts.append("<a class='badge' href='#' id='btn-notif'>Ativar aviso do Windows</a>")
+    parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
     parts.append("</header><main>")
     if aviso:
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
@@ -601,12 +620,68 @@ class Handler(BaseHTTPRequestHandler):
             {"Cache-Control": "no-store"},
         )
 
+    def _cookie_ok(self):
+        token = _auth_token()
+        if not token:
+            return True
+        auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if auth and hmac.compare_digest(auth, token):
+            return True
+        expected = _cookie_value(token)
+        cookie = self.headers.get("Cookie", "")
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "caixinha_auth" and hmac.compare_digest(value, expected):
+                return True
+        return False
+
+    def _handle_token_query(self, parsed, params):
+        token = _auth_token()
+        given = (params.get("token") or [""])[0]
+        if not token or not given:
+            return False
+        if not hmac.compare_digest(given, token):
+            self._send(401, "<h1>Não autorizado</h1>")
+            return True
+        clean_params = {k: v for k, v in params.items() if k != "token"}
+        query = urllib.parse.urlencode(clean_params, doseq=True)
+        location = parsed.path + (f"?{query}" if query else "")
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header(
+            "Set-Cookie",
+            f"caixinha_auth={_cookie_value(token)}; Path=/; "
+            "HttpOnly; Secure; SameSite=Strict; Max-Age=28800",
+        )
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
     def do_GET(self):  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/health":
             self._send(200, json.dumps({"status": "ok"}), "application/json")
             return
+        if parsed.path in ("/", "/comentarios"):
+            params = urllib.parse.parse_qs(parsed.query)
+            if self._handle_token_query(parsed, params):
+                return
+            if not self._cookie_ok():
+                self._send(
+                    401,
+                    "<h1>Não autorizado</h1><p>Abra a página pelo link privado uma vez.</p>",
+                )
+                return
+            try:
+                page = _render_page(params) if parsed.path == "/" else _render_comments_page(params)
+                self._send(200, page)
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
+            return
         if parsed.path == "/api/eventos":
+            if not self._cookie_ok():
+                self._send_json(401, {"error": "unauthorized"})
+                return
             params = urllib.parse.parse_qs(parsed.query)
             since_raw = (params.get("since") or [""])[0]
             try:
@@ -616,24 +691,16 @@ class Handler(BaseHTTPRequestHandler):
             seq, eventos = EVENT_INBOX.since(since)
             self._send_json(200, {"seq": seq, "eventos": eventos})
             return
-        if parsed.path == "/":
-            params = urllib.parse.parse_qs(parsed.query)
-            try:
-                self._send(200, _render_page(params))
-            except Exception as exc:  # noqa: BLE001
-                self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
-            return
-        if parsed.path == "/comentarios":
-            params = urllib.parse.parse_qs(parsed.query)
-            try:
-                self._send(200, _render_comments_page(params))
-            except Exception as exc:  # noqa: BLE001
-                self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
-            return
         self._send(404, "not found", "text/plain; charset=utf-8")
 
     def do_POST(self):  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
+        if not self._cookie_ok():
+            if parsed.path.startswith("/api/"):
+                self._send_json(401, {"ok": False, "erro": "não autorizado"})
+            else:
+                self._send(401, "<h1>Não autorizado</h1>")
+            return
         if parsed.path == "/api/enviar-dm":
             length = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(length) if length else b""
@@ -701,7 +768,7 @@ def main():
     threading.Thread(target=_event_listener, name="eventos-tiktok", daemon=True).start()
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
-    print(f"Caixinha local ouvindo em {host}:{port}", flush=True)
+    print(f"Caixinha ouvindo em {host}:{port}", flush=True)
     server.serve_forever()
 
 

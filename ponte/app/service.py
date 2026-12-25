@@ -19,8 +19,10 @@ Regras de segurança do fluxo:
 """
 
 import base64
+import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -137,6 +139,16 @@ class BridgeService:
         self._caixinha_items = []
         self._caixinha_seen = set()
         self._caixinha_send_seen = set()
+        # Automática de espera: um temporizador por conversa, cancelado
+        # se houver resposta humana antes do prazo. Não é uma vez por
+        # conversa: novo episódio sem resposta pode disparar de novo,
+        # respeitando o intervalo anti-rajada.
+        self._auto_lock = threading.Lock()
+        self._auto_timers = {}
+        self._auto_generation = {}
+        self._auto_last_text = {}
+        self._auto_next_slot = 0.0
+        self._restore_auto_timers()
 
     # -- cadastro da caixa (endpoint /register-inbox) --------------------
 
@@ -172,6 +184,19 @@ class BridgeService:
         enter = self.store.get_state("caixinha_enter_to_send")
         auto_enabled = self.store.get_state("auto_message_enabled")
         auto_text = self.store.get_state("auto_message_text")
+        delay = self.store.get_state("auto_message_delay_minutes")
+        cooldown = self.store.get_state("auto_message_cooldown_minutes")
+        def _num(value, fallback):
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return float(fallback)
+        text = (
+            str(getattr(self.config, "auto_message_text", "") or "")
+            if auto_text is None else auto_text
+        )
+        from .config import parse_auto_message_texts
+        texts = parse_auto_message_texts(text)
         return {
             "enter_to_send": (
                 bool(getattr(self.config, "caixinha_enter_to_send", True))
@@ -181,31 +206,55 @@ class BridgeService:
                 bool(getattr(self.config, "auto_message_enabled", False))
                 if auto_enabled is None else auto_enabled == "1"
             ),
-            "auto_message_text": (
-                str(getattr(self.config, "auto_message_text", "") or "")
-                if auto_text is None else auto_text
-            ),
+            "auto_message_text": "\n".join(texts),
+            "auto_message_texts": texts,
+            "auto_message_delay_minutes": _num(
+                delay, getattr(self.config, "auto_message_delay_minutes", 5)),
+            "auto_message_cooldown_minutes": _num(
+                cooldown, getattr(self.config, "auto_message_cooldown_minutes", 60)),
             "comments_enabled": self.comments_enabled,
         }
 
-    def update_caixinha_settings(self, enter_to_send, auto_enabled, auto_text):
-        auto_text = str(auto_text or "").strip()
-        if len(auto_text) > COMMENT_MAX_CHARS:
-            raise ValueError(
-                f"a mensagem automática tem {len(auto_text)} caracteres; "
-                f"o máximo é {COMMENT_MAX_CHARS} (uma só, só texto)"
-            )
-        if auto_enabled and not auto_text:
-            raise ValueError(
-                "escreva a mensagem automática antes de ligar"
-            )
+    def update_caixinha_settings(self, enter_to_send, auto_enabled, auto_text,
+                                 auto_delay_minutes=None,
+                                 auto_cooldown_minutes=None):
+        from .config import parse_auto_message_texts
+        texts = parse_auto_message_texts(auto_text)
+        for text in texts:
+            if len(text) > COMMENT_MAX_CHARS:
+                raise ValueError(
+                    f"uma versão da mensagem automática tem {len(text)} "
+                    f"caracteres; o máximo é {COMMENT_MAX_CHARS} por versão "
+                    "(só texto, uma versão por linha)"
+                )
+        if auto_enabled and not texts:
+            raise ValueError("escreva ao menos uma versão antes de ligar")
+        current = self.caixinha_settings()
+        try:
+            delay = float(current["auto_message_delay_minutes"]
+                          if auto_delay_minutes is None else auto_delay_minutes)
+            cooldown = float(current["auto_message_cooldown_minutes"]
+                             if auto_cooldown_minutes is None else auto_cooldown_minutes)
+        except (TypeError, ValueError):
+            raise ValueError("tempo da automática deve ser número de minutos")
+        if not (0 < delay <= 1440):
+            raise ValueError("espera da automática deve ficar entre 0 e 1440 minutos")
+        if not (0 <= cooldown <= 10080):
+            raise ValueError("intervalo anti-rajada deve ficar entre 0 e 10080 minutos")
         self.store.set_state("caixinha_enter_to_send", "1" if enter_to_send else "0")
         self.store.set_state("auto_message_enabled", "1" if auto_enabled else "0")
-        self.store.set_state("auto_message_text", auto_text)
+        self.store.set_state("auto_message_text", "\n".join(texts))
+        self.store.set_state("auto_message_delay_minutes", str(delay))
+        self.store.set_state("auto_message_cooldown_minutes", str(cooldown))
+        if not auto_enabled:
+            self._cancel_all_auto_messages()
+        else:
+            threading.Thread(target=self.scan_auto_message_backlog, daemon=True).start()
         self.note(
             "Configurações da Caixinha salvas "
             f"(enter={'sim' if enter_to_send else 'não'}, "
-            f"automática={'ligada' if auto_enabled else 'desligada'})"
+            f"automática={'ligada' if auto_enabled else 'desligada'}, "
+            f"espera={delay:g} min, versões={len(texts)})"
         )
         return self.caixinha_settings()
 
@@ -244,7 +293,7 @@ class BridgeService:
                 item for item in self._caixinha_items if item["seq"] > since
             ]
 
-    def send_dm_from_caixinha(self, chat_id, text, client_id):
+    def send_dm_from_caixinha(self, chat_id, text, client_id, _auto=False):
         """Envio do painel pela MESMA fila/trava do Chatwoot.
 
         Um robô só, sem duplicar: client_id repetido não reenvia;
@@ -259,6 +308,9 @@ class BridgeService:
             return {"ok": False, "erro": "escreva o texto antes de enviar"}
         if not self.guard.allow_query():
             return {"ok": False, "erro": "o robô está desconectado (sessão caiu); retome na página de status"}
+        if not _auto:
+            # Resposta humana pelo painel cancela a automática pendente.
+            self._cancel_auto_message(chat_id)
         with self._caixinha_lock:
             if client_id in self._caixinha_send_seen:
                 return {"ok": True, "duplicado_ignorado": True}
@@ -281,31 +333,163 @@ class BridgeService:
             self._caixinha_send_seen.discard(client_id)
         return {"ok": False, "erro": erro or "falhou ao enviar"}
 
-    def _maybe_auto_message(self, chat_id):
-        """Mensagem automática única: uma vez por conversa, só DM nova
-        ao vivo (nunca em resync de conversas antigas)."""
+    def _auto_delay_seconds(self, settings):
+        override = float(getattr(self.config, "auto_message_delay_seconds", 0) or 0)
+        return override if override > 0 else float(settings["auto_message_delay_minutes"]) * 60
+
+    def _persist_auto_timers(self):
+        # Chamado com _auto_lock. Guarda vencimento (epoch) para retomar
+        # após reinício sem disparar rajada nem mandar para quem já foi
+        # respondido enquanto a ponte estava fora (vencido é descartado
+        # e redescoberto na varredura de aguardando).
+        data = {chat: due for chat, (_timer, _gen, due) in self._auto_timers.items()}
+        try:
+            self.store.set_state("auto_message_pending", json.dumps(data))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _restore_auto_timers(self):
+        try:
+            raw = self.store.get_state("auto_message_pending")
+            data = json.loads(raw) if raw else {}
+        except Exception:  # noqa: BLE001
+            data = {}
+        now = time.time()
+        for chat_id, due in (data or {}).items():
+            try:
+                remaining = float(due) - now
+            except (TypeError, ValueError):
+                continue
+            if remaining > 0:
+                self._schedule_auto_message(str(chat_id), delay=remaining, restore=True)
+
+    def _schedule_auto_message(self, chat_id, delay=None, restore=False):
+        """Agenda (sem resetar quem já aguarda) respeitando espera,
+        cooldown por conversa e ritmo global anti-rajada."""
+        chat_id = str(chat_id or "")
+        if not chat_id:
+            return False
         settings = self.caixinha_settings()
-        if not settings["auto_message_enabled"] or not settings["auto_message_text"]:
+        if not settings["auto_message_enabled"] or not settings["auto_message_texts"]:
+            return False
+        now_mono = time.monotonic()
+        wait = self._auto_delay_seconds(settings) if delay is None else float(delay)
+        if not restore:
+            last = self.store.get_state(f"auto_message_last_at:{chat_id}")
+            try:
+                elapsed = time.time() - float(last) if last else None
+            except (TypeError, ValueError):
+                elapsed = None
+            cooldown = float(settings["auto_message_cooldown_minutes"]) * 60
+            if elapsed is not None and elapsed < cooldown:
+                wait = max(wait, cooldown - elapsed)
+        interval = float(getattr(self.config, "auto_message_min_interval_seconds", 20) or 0)
+        with self._auto_lock:
+            if chat_id in self._auto_timers:
+                return False
+            due_mono = max(now_mono + wait, self._auto_next_slot)
+            self._auto_next_slot = due_mono + interval
+            generation = self._auto_generation.get(chat_id, 0) + 1
+            self._auto_generation[chat_id] = generation
+            timer = threading.Timer(
+                max(0.0, due_mono - now_mono),
+                self._fire_auto_message, args=(chat_id, generation))
+            timer.daemon = True
+            self._auto_timers[chat_id] = (
+                timer, generation, time.time() + max(0.0, due_mono - now_mono))
+            self._persist_auto_timers()
+        timer.start()
+        return True
+
+    def _cancel_auto_message(self, chat_id):
+        chat_id = str(chat_id or "")
+        with self._auto_lock:
+            item = self._auto_timers.pop(chat_id, None)
+            self._auto_generation[chat_id] = self._auto_generation.get(chat_id, 0) + 1
+            if item:
+                item[0].cancel()
+                self._persist_auto_timers()
+        return bool(item)
+
+    def _cancel_all_auto_messages(self):
+        with self._auto_lock:
+            items = list(self._auto_timers.values())
+            self._auto_timers.clear()
+            for chat_id in list(self._auto_generation):
+                self._auto_generation[chat_id] += 1
+            self._persist_auto_timers()
+        for timer, _gen, _due in items:
+            timer.cancel()
+
+    def _fire_auto_message(self, chat_id, generation):
+        with self._auto_lock:
+            item = self._auto_timers.get(chat_id)
+            if not item or item[1] != generation:
+                return
+            self._auto_timers.pop(chat_id, None)
+            self._persist_auto_timers()
+        settings = self.caixinha_settings()
+        if not settings["auto_message_enabled"] or not settings["auto_message_texts"]:
             return
-        if not chat_id or not self.guard.allow_query():
+        if not self.guard.allow_query():
+            self.note(f"Mensagem automática adiada: robô desconectado (chat ...{str(chat_id)[-4:]})")
             return
-        key = f"auto_message_sent:{chat_id}"
-        if self.store.get_state(key) == "1":
-            return
-        # Marca antes de enviar: se o resultado ficar incerto, nunca
-        # duplica a automática para a mesma pessoa.
-        self.store.set_state(key, "1")
+        texts = settings["auto_message_texts"]
+        choices = [t for t in texts if t != self._auto_last_text.get(chat_id)] or texts
+        text = random.choice(choices)
+        self._auto_last_text[chat_id] = text
+        # Marca a tentativa antes: incerto/falha não vira rajada; novo
+        # episódio só após cooldown e nova mensagem da pessoa.
+        self.store.set_state(f"auto_message_last_at:{chat_id}", str(time.time()))
         result = self.send_dm_from_caixinha(
-            chat_id, settings["auto_message_text"],
-            f"auto-{uuid.uuid4().hex[:16]}",
-        )
+            chat_id, text, f"auto-{uuid.uuid4().hex[:16]}", _auto=True)
         if result.get("ok"):
-            self.note(f"Mensagem automática enviada (chat ...{str(chat_id)[-4:]})")
+            self.note(f"Mensagem automática de espera enviada (chat ...{str(chat_id)[-4:]})")
         else:
-            self.note(
-                "Mensagem automática NÃO enviada "
-                f"(chat ...{str(chat_id)[-4:]}): {result.get('erro')}"
-            )
+            self.note("Mensagem automática NÃO enviada "
+                      f"(chat ...{str(chat_id)[-4:]}): {result.get('erro')}")
+
+    def _maybe_auto_message(self, chat_id):
+        """Compat: DM nova ao vivo agenda; não envia na hora."""
+        return self._schedule_auto_message(chat_id)
+
+    def scan_auto_message_backlog(self, chats=None):
+        """Inclui todo mundo aguardando: última mensagem da conversa é
+        da pessoa (sem resposta nossa depois). Respeita a espera de
+        5 min a partir da descoberta e o ritmo anti-rajada; quem já
+        está agendado não tem o prazo resetado."""
+        settings = self.caixinha_settings()
+        if not settings["auto_message_enabled"] or not self.guard.allow_query():
+            return 0
+        if chats is None:
+            try:
+                chats = self.tiktok.chats()
+            except Exception as exc:  # noqa: BLE001
+                self._guard_logged_out(exc, "ponte-auto-backlog", suspect=True)
+                self.note(f"Não consegui varrer aguardando resposta: {exc}")
+                return 0
+        scheduled = 0
+        for chat in chats or []:
+            if not isinstance(chat, dict) or not chat.get("id"):
+                continue
+            chat_id = str(chat["id"])
+            try:
+                messages = self.tiktok.messages(chat_id)
+            except Exception as exc:  # noqa: BLE001
+                if self._guard_logged_out(exc, "ponte-auto-backlog", suspect=True):
+                    break
+                continue
+            messages = [m for m in (messages or []) if isinstance(m, dict)]
+            if not messages:
+                continue
+            last = messages[-1]
+            if last.get("from_me"):
+                self._cancel_auto_message(chat_id)
+            elif self._schedule_auto_message(chat_id):
+                scheduled += 1
+        if scheduled:
+            self.note(f"Automática de espera: {scheduled} conversa(s) aguardando incluída(s)")
+        return scheduled
 
     # -- utilidades -----------------------------------------------------
 
@@ -316,6 +500,7 @@ class BridgeService:
 
     def stop(self):
         self._stop.set()
+        self._cancel_all_auto_messages()
 
     @staticmethod
     def _now():
@@ -513,13 +698,12 @@ class BridgeService:
             for message in (payload or {}).get("messages") or []:
                 self.caixinha_publish(chat, message)
                 self.handle_dm_message(chat, message)
-                if isinstance(message, dict) and not message.get("from_me"):
+                if isinstance(message, dict):
                     chat_id = str(chat.get("id") or message.get("chat_id") or "")
-                    if chat_id:
-                        threading.Thread(
-                            target=self._maybe_auto_message,
-                            args=(chat_id,), daemon=True,
-                        ).start()
+                    if chat_id and message.get("from_me"):
+                        self._cancel_auto_message(chat_id)
+                    elif chat_id:
+                        self._schedule_auto_message(chat_id)
             return
         if event == "chats.update":
             # O listener do TikSocket relê as conversas a cada ~25s; cada
@@ -550,6 +734,8 @@ class BridgeService:
             self._disconnect_alert_sent = False
         if not isinstance(chats, list):
             return
+        # Todo mundo aguardando resposta entra na automática de espera.
+        self.scan_auto_message_backlog(chats)
         for chat in chats:
             if not isinstance(chat, dict) or not chat.get("unread"):
                 continue
@@ -920,6 +1106,8 @@ class BridgeService:
             )
             return
         if tipo == "dm":
+            if content and attrs.get("tiktok_chat_id"):
+                self._cancel_auto_message(str(attrs["tiktok_chat_id"]))
             self._send_dm(display_id, attrs.get("tiktok_chat_id"), content, payload, message_id)
         else:
             self._reply_comment(

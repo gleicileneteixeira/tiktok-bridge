@@ -643,6 +643,8 @@ class BridgeHTTPServer:
                         enter_to_send=(form.get("enter_to_send") or [""])[0] == "1",
                         auto_enabled=(form.get("auto_message_enabled") or [""])[0] == "1",
                         auto_text=(form.get("auto_message_text") or [""])[0],
+                        auto_delay_minutes=(form.get("auto_message_delay_minutes") or [None])[0],
+                        auto_cooldown_minutes=(form.get("auto_message_cooldown_minutes") or [None])[0],
                     )
                 except ValueError as exc:
                     self._redirect(

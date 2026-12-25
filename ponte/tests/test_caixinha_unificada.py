@@ -5,6 +5,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 from unittest import mock
@@ -95,7 +96,7 @@ class TestCaixinhaUnificada(unittest.TestCase):
             page = body.decode()
             self.assertEqual(status, 200)
             self.assertIn("Enviar com Enter", page)
-            self.assertIn("Mensagem automática única", page)
+            self.assertIn("se ninguém responder dentro do prazo", page)
             status, _, body = http.request(
                 "GET", "/caixinha?aba=comentarios",
                 headers={"Cookie": cookie})
@@ -152,25 +153,68 @@ class TestCaixinhaUnificada(unittest.TestCase):
         service, _, _, _ = _service()
         settings = service.update_caixinha_settings(
             enter_to_send=False, auto_enabled=True,
-            auto_text="Oi! Já te respondo.")
+            auto_text="Oi! Chama no WhatsApp.\nOi! Te atendo melhor lá.",
+            auto_delay_minutes=5, auto_cooldown_minutes=60)
         self.assertFalse(settings["enter_to_send"])
         self.assertTrue(settings["auto_message_enabled"])
+        self.assertEqual(len(settings["auto_message_texts"]), 2)
+        self.assertEqual(settings["auto_message_delay_minutes"], 5)
         with self.assertRaises(ValueError):
             service.update_caixinha_settings(True, True, "x" * 151)
         with self.assertRaises(ValueError):
             service.update_caixinha_settings(True, True, "  ")
         with self.assertRaises(ConfigError):
-            _service(AUTO_MESSAGE_TEXT="x" * 151)
+            _service(AUTO_MESSAGE_TEXTS="x" * 151)
+        service.stop()
 
-    def test_automatica_uma_vez_por_conversa(self):
-        service, tiktok, _, _ = _service()
-        service.update_caixinha_settings(True, True, "Oi! Já te respondo.")
-        service._maybe_auto_message("0:1:2:3")
-        service._maybe_auto_message("0:1:2:3")
+    def test_automatica_espera_e_cancela_se_responder(self):
+        service, tiktok, _, _ = _service(
+            AUTO_MESSAGE_DELAY_SECONDS="0.05",
+            AUTO_MESSAGE_MIN_INTERVAL_SECONDS="0")
+        service.update_caixinha_settings(
+            True, True, "Versão um WhatsApp\nVersão dois WhatsApp")
+        service._schedule_auto_message("0:1:2:3")
+        service._schedule_auto_message("0:1:2:3")  # não duplica/reset
+        time.sleep(0.15)
         tiktok.send_message.assert_called_once()
-        self.assertEqual(
-            tiktok.send_message.call_args[0][:2],
-            ("0:1:2:3", "Oi! Já te respondo."))
+        self.assertIn(tiktok.send_message.call_args[0][1],
+                      ("Versão um WhatsApp", "Versão dois WhatsApp"))
+        # Novo episódio dentro do cooldown não vira rajada.
+        service._schedule_auto_message("0:1:2:3")
+        time.sleep(0.12)
+        tiktok.send_message.assert_called_once()
+        service.stop()
+        # Resposta humana antes do prazo cancela.
+        service, tiktok, _, _ = _service(
+            AUTO_MESSAGE_DELAY_SECONDS="0.05",
+            AUTO_MESSAGE_MIN_INTERVAL_SECONDS="0")
+        service.update_caixinha_settings(True, True, "Chama no WhatsApp")
+        service._schedule_auto_message("0:1:2:3")
+        service.handle_event("messages.upsert", {
+            "chat": {"id": "0:1:2:3", "name": "Maria"},
+            "messages": [{"id": "me1", "chat_id": "0:1:2:3",
+                          "kind": "text", "text": "Oi!", "from_me": True}]})
+        time.sleep(0.12)
+        tiktok.send_message.assert_not_called()
+        service.stop()
+
+    def test_backlog_todo_mundo_aguardando(self):
+        service, tiktok, _, _ = _service(
+            AUTO_MESSAGE_DELAY_SECONDS="0.05",
+            AUTO_MESSAGE_MIN_INTERVAL_SECONDS="0.03")
+        service.update_caixinha_settings(True, True, "Chama no WhatsApp")
+        time.sleep(0.15)  # varredura ao ligar inclui a conversa padrão
+        tiktok.send_message.reset_mock()
+        chats = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
+        tiktok.messages.side_effect = lambda cid: [
+            {"id": cid + "1", "from_me": cid == "c", "text": "oi"}]
+        self.assertEqual(service.scan_auto_message_backlog(chats), 2)
+        # Rescan não reseta nem duplica quem já aguarda.
+        self.assertEqual(service.scan_auto_message_backlog(chats), 0)
+        time.sleep(0.25)
+        sent = [c[0][0] for c in tiktok.send_message.call_args_list]
+        self.assertEqual(sorted(sent), ["a", "b"])
+        service.stop()
 
     def test_eventos_mesma_escuta_sem_segundo_listener(self):
         service, _, chatwoot, _ = _service()

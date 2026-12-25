@@ -12,6 +12,31 @@ class ConfigError(Exception):
     pass
 
 
+# Versões padrão da automática de espera: direta, sem citar produto,
+# chamando para o WhatsApp. A tela pode editar (uma por linha).
+DEFAULT_AUTO_MESSAGE_TEXTS = (
+    "Oi, tudo bem? Se quiser conversar melhor, me chama no WhatsApp 31 99177-7947 que consigo te dar mais atenção por lá.",
+    "Oi, tudo bem? Para a gente conversar com calma, me chama no WhatsApp 31 99177-7947.",
+    "Oi! Se quiser, me chama no WhatsApp 31 99177-7947 que consigo te atender melhor por lá.",
+    "Oi, tudo bem? Aqui a caixa fica congestionada. Me chama no WhatsApp 31 99177-7947 que te dou mais atenção.",
+    "Oi! Por aqui as mensagens se acumulam. Se quiser conversar, chama no WhatsApp 31 99177-7947.",
+    "Oi, tudo bem? Me chama no WhatsApp 31 99177-7947, por favor. Lá consigo te responder melhor.",
+    "Oi! Para não te deixar esperando, se quiser me chama no WhatsApp 31 99177-7947.",
+    "Oi, tudo bem? Vamos conversar pelo WhatsApp 31 99177-7947? Consigo te atender melhor por lá.",
+)
+
+
+def parse_auto_message_texts(raw):
+    """Uma versão por linha (ou separadas por | no .env)."""
+    text = str(raw or "").replace("\\n", "\n")
+    parts = []
+    for chunk in text.replace("|", "\n").splitlines():
+        chunk = chunk.strip()
+        if chunk and chunk not in parts:
+            parts.append(chunk)
+    return parts
+
+
 class Config:
     def __init__(self, values):
         self.tiksocket_url = values.get("TIKSOCKET_URL", "http://tiksocket:8787").rstrip("/")
@@ -42,13 +67,29 @@ class Config:
         self.caixinha_enter_to_send = str(
             values.get("CAIXINHA_ENTER_TO_SEND", "true")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")
-        # Mensagem automática única (só texto, até 150 caracteres),
-        # desligada por padrão. A tela pode ligar/editar; o valor daqui
-        # é só o padrão inicial.
+        # Automática de espera: só entra se ninguém responder dentro
+        # do prazo (5 min por padrão), sorteando uma das versões
+        # (só texto, cada uma até 150). Desligada por padrão; a tela
+        # pode ligar/editar tempo, textos e intervalo anti-rajada.
         self.auto_message_enabled = str(
             values.get("AUTO_MESSAGE_ENABLED", "false")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")
-        self.auto_message_text = str(values.get("AUTO_MESSAGE_TEXT", "")).strip()
+        raw_texts = values.get("AUTO_MESSAGE_TEXTS", "")
+        if not str(raw_texts or "").strip():
+            raw_texts = values.get("AUTO_MESSAGE_TEXT", "")
+        self.auto_message_texts = parse_auto_message_texts(raw_texts) or list(
+            DEFAULT_AUTO_MESSAGE_TEXTS)
+        self.auto_message_text = "\n".join(self.auto_message_texts)
+        self.auto_message_delay_minutes = float(
+            values.get("AUTO_MESSAGE_DELAY_MINUTES", "5"))
+        # Só para testes locais sem rede; produção usa minutos.
+        self.auto_message_delay_seconds = float(
+            values.get("AUTO_MESSAGE_DELAY_SECONDS", "0"))
+        self.auto_message_cooldown_minutes = float(
+            values.get("AUTO_MESSAGE_COOLDOWN_MINUTES", "60"))
+        # Ritmo anti-rajada entre automáticas de conversas diferentes.
+        self.auto_message_min_interval_seconds = float(
+            values.get("AUTO_MESSAGE_MIN_INTERVAL_SECONDS", "20"))
         self.log_level = values.get("LOG_LEVEL", "INFO").upper()
         self._check()
 
@@ -71,16 +112,18 @@ class Config:
             raise ConfigError(
                 "Variáveis de ambiente obrigatórias não definidas: " + ", ".join(missing)
             )
-        if len(self.auto_message_text) > 150:
-            raise ConfigError(
-                "AUTO_MESSAGE_TEXT tem mais de 150 caracteres; "
-                "a mensagem automática é uma só, só texto, até 150."
-            )
-        if self.auto_message_enabled and not self.auto_message_text:
-            raise ConfigError(
-                "AUTO_MESSAGE_ENABLED=true sem AUTO_MESSAGE_TEXT: "
-                "escreva a mensagem automática ou desligue."
-            )
+        for text in self.auto_message_texts:
+            if len(text) > 150:
+                raise ConfigError(
+                    "uma versão da mensagem automática tem mais de 150 "
+                    "caracteres; cada versão é só texto, até 150."
+                )
+        if not (0 < self.auto_message_delay_minutes <= 1440):
+            raise ConfigError("AUTO_MESSAGE_DELAY_MINUTES deve ficar entre 0 e 1440.")
+        if not (0 <= self.auto_message_cooldown_minutes <= 10080):
+            raise ConfigError("AUTO_MESSAGE_COOLDOWN_MINUTES deve ficar entre 0 e 10080.")
+        if not (0 <= self.auto_message_min_interval_seconds <= 3600):
+            raise ConfigError("AUTO_MESSAGE_MIN_INTERVAL_SECONDS deve ficar entre 0 e 3600.")
 
 
 def load_config():

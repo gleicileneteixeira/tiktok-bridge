@@ -635,7 +635,8 @@ def render_caixinha_page(params, service=None, ui=None):
     base_path = "/caixinha"
     settings = service.caixinha_settings() if service else {
         "enter_to_send": True, "auto_message_enabled": False,
-        "auto_message_text": "", "comments_enabled": False,
+        "auto_message_text": "", "auto_message_delay_minutes": 5,
+        "auto_message_cooldown_minutes": 60, "comments_enabled": False,
     }
     enter_to_send = bool(settings.get("enter_to_send", True))
     comments_enabled = bool(settings.get("comments_enabled"))
@@ -695,17 +696,26 @@ def render_caixinha_page(params, service=None, ui=None):
         parts.append(
             "<label><input type='checkbox' name='auto_message_enabled' value='1'"
             + (" checked" if settings.get("auto_message_enabled") else "")
-            + "> Mensagem automática única ao chegar DM nova "
-            "(uma vez por conversa)</label>"
+            + "> Mensagem automática se ninguém responder dentro do prazo "
+            "(inclui quem já está aguardando; cancela se responder antes)</label>"
+        )
+        delay = settings.get("auto_message_delay_minutes", 5)
+        cooldown = settings.get("auto_message_cooldown_minutes", 60)
+        parts.append(
+            "<label>Esperar (minutos) <input type='number' min='1' max='1440' "
+            f"name='auto_message_delay_minutes' value='{_esc(delay)}'></label> "
+            "<label>Não repetir na mesma conversa por (minutos) "
+            "<input type='number' min='0' max='10080' "
+            f"name='auto_message_cooldown_minutes' value='{_esc(cooldown)}'></label>"
         )
         parts.append(
-            f"<textarea name='auto_message_text' maxlength='{COMMENT_MAX_CHARS}' "
-            f"placeholder='Mensagem automática (só texto, até "
-            f"{COMMENT_MAX_CHARS} caracteres)...'>{auto_text}</textarea>"
+            "<textarea name='auto_message_text' rows='8' "
+            "placeholder='Uma versão por linha (só texto, até "
+            f"{COMMENT_MAX_CHARS} caracteres cada)...'>{auto_text}</textarea>"
         )
         parts.append(
-            f"<div class='counter'>máximo {COMMENT_MAX_CHARS} caracteres "
-            "· só texto</div>"
+            f"<div class='counter'>uma versão por linha · sorteia uma a cada envio · "
+            f"máximo {COMMENT_MAX_CHARS} caracteres por versão · só texto</div>"
         )
         parts.append("<button type='submit'>Salvar configurações</button>")
         parts.append("</form></div>")

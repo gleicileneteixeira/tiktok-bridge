@@ -27,6 +27,7 @@ import time
 import uuid
 from collections import deque
 
+from .caixinha import EventInbox
 from .status_guard import StatusGuard
 
 COMMENT_MAX_CHARS = 150
@@ -97,6 +98,11 @@ class BridgeService:
         self._disconnect_alert_sent = False
         self._outbound_seen = set()
         self._outbound_lock = threading.Lock()
+        # Pop-ups da caixinha: alimentados pelo listener único da ponte.
+        self.dm_inbox = EventInbox()
+        # Cache curto dos comentários da caixinha (quando religados).
+        self._caixinha_comments_lock = threading.Lock()
+        self._caixinha_comments_cache = {}
         # Prioridade máxima do envio (2026-12-24): resposta da agente
         # nunca espera atrás de varredura de comentário/vídeo/notificação.
         # Varredura não inicia enquanto há envio ativo; envio não espera
@@ -415,6 +421,7 @@ class BridgeService:
             return
         if message.get("from_me"):
             return
+        self.dm_inbox.publish(chat, message)
         msg_id = str(message.get("id") or message.get("server_id") or "")
         if not msg_id:
             return
@@ -515,6 +522,145 @@ class BridgeService:
                 espera_s=round(waited, 1),
             )
         return not self._stop.is_set()
+
+    # -- caixinha: mesma sessão/cliente da ponte (só a tela é separada) ----
+
+    def _caixinha_guard(self):
+        if not self.guard.allow_query():
+            raise RuntimeError(
+                "sessão do TikTok desconectada — escaneie o QR de novo na página de status"
+            )
+
+    def caixinha_chats(self):
+        self._caixinha_guard()
+        try:
+            chats = self.tiktok.chats()
+        except Exception as exc:  # noqa: BLE001
+            self._guard_logged_out(exc, "ponte-caixinha")
+            raise
+        if not isinstance(chats, list):
+            raise RuntimeError("resposta inesperada ao listar as conversas")
+        self.guard.mark_authenticated_read(process="ponte-caixinha")
+        return chats
+
+    def caixinha_messages(self, chat_id):
+        self._caixinha_guard()
+        try:
+            messages = self.tiktok.messages(chat_id)
+        except Exception as exc:  # noqa: BLE001
+            self._guard_logged_out(exc, "ponte-caixinha")
+            raise
+        if not isinstance(messages, list):
+            raise RuntimeError("resposta inesperada ao ler as mensagens")
+        self.guard.mark_authenticated_read(process="ponte-caixinha")
+        return messages
+
+    def caixinha_send_dm(self, chat_id, text):
+        self._caixinha_guard()
+        client_id = f"caixinha-{uuid.uuid4().hex[:16]}"
+        self._send_begin()
+        try:
+            for attempt in (1, 2):
+                try:
+                    result = self.tiktok.send_message(chat_id, text, client_id=client_id)
+                    pending = isinstance(result, dict) and bool(result.get("pending"))
+                    self.counters["enviada"] += 1
+                    self.last_send_at = self._now()
+                    self.note(
+                        f"Resposta enviada pelo painel (chat ...{str(chat_id)[-4:]})"
+                        + (" — bolha apareceu; confirmação do servidor pendente" if pending else "")
+                    )
+                    return result
+                except Exception as exc:  # noqa: BLE001
+                    status = getattr(exc, "status", None)
+                    if attempt == 1 and status in (502, 503):
+                        continue
+                    self.counters["erro"] += 1
+                    self.last_error = str(exc)
+                    self.note(f"Resposta NÃO enviada pelo painel: {self._friendly_error(exc)}")
+                    self._guard_logged_out(exc, "ponte-painel")
+                    raise
+        finally:
+            self._send_end()
+
+    def caixinha_comments(self, limit_posts=1, force=False):
+        if not self.comments_enabled:
+            return {
+                "username": "",
+                "me": {},
+                "posts": [],
+                "error": "Comentários desligados (DM-only).",
+            }
+        limit_posts = max(1, min(int(limit_posts), 5))
+        with self._caixinha_comments_lock:
+            cache = self._caixinha_comments_cache.get(limit_posts)
+            if not force and cache and time.time() - cache["at"] < 60:
+                return cache["data"]
+        self._caixinha_guard()
+        try:
+            me = self.tiktok.me()
+        except Exception as exc:  # noqa: BLE001
+            self._guard_logged_out(exc, "ponte-caixinha")
+            raise
+        profile = me.get("profile") if isinstance(me, dict) else None
+        username = (profile or {}).get("username") or ""
+        result = {"username": username, "me": me, "posts": [], "error": ""}
+        if not username:
+            result["error"] = "não descobri seu usuário do TikTok (sessão pode não estar conectada)"
+            return result
+        try:
+            posts = self.tiktok.user_posts(username, limit=limit_posts)
+        except Exception as exc:  # noqa: BLE001
+            self._guard_logged_out(exc, "ponte-caixinha")
+            result["error"] = self._friendly_error(exc)
+            return result
+        for post in posts or []:
+            if not isinstance(post, dict) or not post.get("id"):
+                continue
+            post_id = post.get("id")
+            try:
+                comments = self.tiktok.post_comments(post_id, limit=50)
+            except Exception as exc:  # noqa: BLE001
+                self._guard_logged_out(exc, "ponte-caixinha")
+                result["posts"].append({
+                    "id": post_id, "url": post.get("url"), "comments": [],
+                    "error": self._friendly_error(exc),
+                })
+                continue
+            result["posts"].append({
+                "id": post_id,
+                "url": post.get("url"),
+                "caption": post.get("description") or post.get("caption") or "",
+                "comments": comments if isinstance(comments, list) else [],
+                "error": "",
+            })
+        with self._caixinha_comments_lock:
+            self._caixinha_comments_cache[limit_posts] = {"at": time.time(), "data": result}
+        return result
+
+    def caixinha_reply_comment(self, post_id, comment_id, text):
+        if not self.comments_enabled:
+            raise RuntimeError("Comentários desligados (DM-only).")
+        if len(text) > COMMENT_MAX_CHARS:
+            raise ValueError(
+                f"resposta tinha {len(text)} caracteres; o TikTok só aceita até "
+                f"{COMMENT_MAX_CHARS} em comentário"
+            )
+        self._caixinha_guard()
+        self._send_begin()
+        try:
+            self.tiktok.reply_comment(post_id, comment_id, text)
+            self.counters["enviada"] += 1
+            self.last_send_at = self._now()
+            self.note(f"Resposta de comentário enviada pelo painel no TikTok ({comment_id})")
+        except Exception as exc:  # noqa: BLE001
+            self.counters["erro"] += 1
+            self.last_error = str(exc)
+            self.note(f"Resposta de comentário NÃO enviada pelo painel: {self._friendly_error(exc)}")
+            self._guard_logged_out(exc, "ponte-painel")
+            raise
+        finally:
+            self._send_end()
 
     # -- comentários (poll de 5 min, desligado por padrão) ----------------
 

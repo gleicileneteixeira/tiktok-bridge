@@ -24,23 +24,6 @@ services:
       start_period: 30s
       retries: 3
 
-  caixinha:
-    image: python:3.12-slim
-    restart: unless-stopped
-    working_dir: /app
-    command: ["python", "-m", "app.caixinha"]
-    environment:
-      TIKSOCKET_URL: http://tiksocket:8787
-      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
-      TIKTOK_ACCOUNT: ${TIKTOK_ACCOUNT:-default}
-    volumes:
-      - ./ponte:/app:ro
-    ports:
-      - "127.0.0.1:8081:8081"
-    depends_on:
-      tiksocket:
-        condition: service_healthy
-
   ponte:
     image: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-fix-status-conexao-real}
     restart: unless-stopped

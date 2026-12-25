@@ -27,6 +27,7 @@ import re
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from collections import deque
 
 from .status_guard import StatusGuard
@@ -160,13 +161,23 @@ class BridgeService:
         registered = self.store.registered_inbox()
         return (registered or {}).get("identifier") or ""
 
+    def effective_webhook_secrets(self):
+        """Secrets aceitos: env e cadastro da caixa, sem duplicar.
+
+        Caixa API assina com channel.secret ("Segredo do Webhook"), não
+        com hmac_token (identidade). Aceitar os dois registros evita 401
+        quando .env ficou velho mas o cadastro automático está certo.
+        """
+        secrets=[]
+        registered=self.store.registered_inbox() or {}
+        for value in (self.config.chatwoot_webhook_secret, registered.get("secret")):
+            value=str(value or "").strip()
+            if value and value not in secrets: secrets.append(value)
+        return secrets
+
     def effective_webhook_secret(self):
-        """Secret do webhook a usar agora: env primeiro, senão o cadastro
-        feito pelo endpoint. String vazia quando não há caixa nenhuma."""
-        if self.config.chatwoot_webhook_secret:
-            return self.config.chatwoot_webhook_secret
-        registered = self.store.registered_inbox()
-        return (registered or {}).get("secret") or ""
+        secrets=self.effective_webhook_secrets()
+        return secrets[0] if secrets else ""
 
     def has_inbox(self):
         return bool(self.effective_inbox_identifier())
@@ -1066,6 +1077,26 @@ class BridgeService:
 
     # -- resposta saindo (webhook do Chatwoot) -----------------------------
 
+
+    @staticmethod
+    def _is_imported_history(payload):
+        attrs={}
+        for key in ("additional_attributes","content_attributes"):
+            if isinstance(payload.get(key),dict): attrs.update(payload[key])
+        markers=("tiktok_history","history_import","imported_history","external_echo","historico_importado")
+        if any(attrs.get(k) not in (None,False,"",0,"0","false") for k in markers): return True
+        source=str(payload.get("source_id") or "").lower()
+        if source.startswith(("tiktok-history","tiktok-import","history-","import-")): return True
+        created=payload.get("created_at")
+        try:
+            if isinstance(created,(int,float)): ts=float(created)
+            elif isinstance(created,str) and created.strip().isdigit(): ts=float(created)
+            elif isinstance(created,str): ts=datetime.fromisoformat(created.replace("Z","+00:00")).timestamp()
+            else: return False
+            return time.time()-ts>900
+        except Exception:
+            return False
+
     def handle_outbound(self, payload):
         """Recebe o payload do webhook message_created do Chatwoot.
 
@@ -1078,6 +1109,10 @@ class BridgeService:
         if payload.get("message_type") != "outgoing":
             return
         if payload.get("private"):
+            return
+        if self._is_imported_history(payload):
+            self.guard.log_outbound("historico_importado_ignorado", message_id=payload.get("id"))
+            self.note("Histórico importado ignorado: não tento enviar de novo no TikTok")
             return
         conversation = payload.get("conversation") or {}
         attrs = conversation.get("custom_attributes") or {}

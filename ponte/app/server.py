@@ -45,22 +45,24 @@ from .caixinha import LocalUI, render_caixinha_page, render_comments_page
 _SIGNATURE_TOLERANCE_SECONDS = 300
 
 
-def verify_signature(secret, timestamp_header, signature_header, body):
-    """Confere a assinatura HMAC que o Chatwoot manda no webhook."""
-    if not timestamp_header or not signature_header:
-        return False
-    try:
-        timestamp = int(timestamp_header)
-    except (TypeError, ValueError):
-        return False
-    if abs(int(time.time()) - timestamp) > _SIGNATURE_TOLERANCE_SECONDS:
-        return False
-    expected = "sha256=" + hmac.new(
-        secret.encode("utf-8"),
-        f"{timestamp}.".encode("utf-8") + body,
-        hashlib.sha256,
-    ).hexdigest()
-    return hmac.compare_digest(expected, signature_header)
+def verify_signature_reason(secret, timestamp_header, signature_header, body):
+    """Motivo seguro (sem segredo/assinatura) da conferência HMAC.
+
+    Caixa API: secret=channel.secret, headers X-Chatwoot-Timestamp e
+    X-Chatwoot-Signature=sha256=HMAC_SHA256(secret, "<ts>.<corpo cru>").
+    hmac_token é só identidade do contato, não assina webhook.
+    """
+    if not secret: return "sem_segredo_configurado"
+    if not timestamp_header or not signature_header: return "sem_headers_assinatura"
+    try: timestamp=int(timestamp_header)
+    except (TypeError,ValueError): return "timestamp_invalido"
+    if abs(int(time.time())-timestamp)>_SIGNATURE_TOLERANCE_SECONDS:
+        return "timestamp_fora_da_tolerancia"
+    expected="sha256="+hmac.new(secret.encode(),f"{timestamp}.".encode()+body,hashlib.sha256).hexdigest()
+    return "ok" if hmac.compare_digest(expected,signature_header.strip()) else "assinatura_nao_confere"
+
+def verify_signature(secret,timestamp_header,signature_header,body):
+    return verify_signature_reason(secret,timestamp_header,signature_header,body)=="ok"
 
 
 def _esc(value):
@@ -738,14 +740,17 @@ class BridgeHTTPServer:
                 # O secret é o efetivo (env primeiro, senão o cadastro via
                 # /register-inbox). Sem secret nenhum, recusa tudo: sem
                 # caixa não há assinatura válida para conferir.
-                secret = service.effective_webhook_secret()
-                if not secret or not verify_signature(
-                    secret,
-                    self.headers.get("X-Chatwoot-Timestamp"),
-                    self.headers.get("X-Chatwoot-Signature"),
-                    body,
-                ):
-                    self._send_json(401, {"error": "invalid_signature"})
+                secrets=service.effective_webhook_secrets() if hasattr(service,"effective_webhook_secrets") else [service.effective_webhook_secret()]
+                reasons=[verify_signature_reason(secret,self.headers.get("X-Chatwoot-Timestamp"),self.headers.get("X-Chatwoot-Signature"),body) for secret in secrets] or ["sem_segredo_configurado"]
+                if "ok" not in reasons:
+                    # Diagnóstico sem segredo/corpo: evento/caixa são só
+                    # leitura para log; nada é executado sem assinatura.
+                    event=inbox_id=message_type="?"
+                    try:
+                        raw=json.loads(body); event=raw.get("event") or "?"; message_type=raw.get("message_type") or "?"; inbox_id=(raw.get("inbox") or {}).get("id") or raw.get("inbox_id") or "?"
+                    except Exception: pass
+                    service.note(f"Webhook recusado 401: motivo={reasons[0]} evento={event} caixa={inbox_id} tipo={message_type} segredos_testados={len(secrets)}")
+                    self._send_json(401, {"error": "invalid_signature", "reason": reasons[0]})
                     return
                 try:
                     payload = json.loads(body)

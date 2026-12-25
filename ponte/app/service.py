@@ -215,7 +215,11 @@ class BridgeService:
             return False
         finally:
             self._confirming_logged_out = False
-        self.guard.mark_authenticated_read(process="ponte-confirmacao")
+        if not self.guard.mark_authenticated_read(process="ponte-confirmacao"):
+            # Trava ja parada por logged_out: leitura nao religa sozinha
+            # nem pode registrar "sessao viva" falsa.
+            self.connection = "fechado"
+            return False
         self.connection = "aberto"
         self.guard.log_outbound(
             "logged_out_suspeito_ignorado", process=process,
@@ -308,6 +312,7 @@ class BridgeService:
             return
         if event == "connection.update":
             connection = (payload or {}).get("connection", "")
+            reason = str((payload or {}).get("reason") or "").lower()
             if connection == "open":
                 # "open" sozinho NÃO é prova de login: conectado só após
                 # leitura autenticada (resync/chats, me, poll ok).
@@ -318,8 +323,24 @@ class BridgeService:
                 if self._login_flow_started_at:
                     self._pause_scans_after_login()
                     self._login_flow_started_at = 0.0
+                # Prova a sessão de verdade depois do open (inclusive no
+                # login novo por QR); resync só marca conectado se chats ok.
+                self.resync()
             elif connection == "close":
-                self._confirm_logged_out("ponte-eventos")
+                if reason == "logged_out":
+                    # O listener do TikSocket só emite close/logged_out
+                    # quando a sessão do inbox caiu de verdade. Consultar
+                    # /me aqui reabria a sessão do app.py (open) e
+                    # reiniciava o listener em loop; para tudo na hora.
+                    self.connection = "fechado"
+                    self.last_qr = None
+                    self.last_prompt = None
+                    self.guard.on_logged_out(process="ponte-eventos")
+                    self.guard.log_outbound(
+                        "logged_out_confirmado", process="ponte-eventos",
+                        motivo="listener_logged_out")
+                else:
+                    self._confirm_logged_out("ponte-eventos")
             elif connection:
                 self.connection = str(connection)
             return

@@ -40,4 +40,29 @@ class TestQueda(unittest.TestCase):
         s,t=_service(); s._login_flow_started_at=time.monotonic()
         s.handle_event("connection.update",{"connection":"open"})
         s.poll_comments(); t.notifications.assert_not_called()
+    def test_listener_close_logged_out_para_sem_chamar_me(self):
+        s,t=_service(); t.me.return_value={"username":"gleicy.cnh"}
+        s.handle_event("connection.update",{"connection":"close","reason":"logged_out"})
+        t.me.assert_not_called()
+        self.assertFalse(s.guard.allow_query())
+        self.assertEqual(s.connection,"fechado")
+        self.assertIn("logged_out_confirmado",[e["event"] for e in s.guard.events])
+        self.assertNotIn("logged_out_suspeito_ignorado",[e["event"] for e in s.guard.events])
+    def test_open_depois_do_qr_prova_com_resync(self):
+        s,t=_service(); t.chats.return_value=[]
+        s.handle_event("connection.update",{"connection":"close","reason":"logged_out"})
+        t.request_qr.return_value={"state":"qr"}
+        s.request_new_qr()
+        self.assertTrue(s.guard.allow_query())
+        self.assertEqual(s.status_text(),"Desconhecido")
+        s.handle_event("connection.update",{"connection":"open"})
+        t.chats.assert_called_once()
+        self.assertEqual(s.status_text(),"Conectado")
+        self.assertTrue(s.guard.is_connected())
+    def test_prova_com_trava_parada_nao_loga_sessao_viva(self):
+        s,t=_service(); t.me.return_value={"username":"gleicy.cnh"}
+        s.guard.on_logged_out(process="teste")
+        self.assertFalse(s._confirm_logged_out("teste"))
+        self.assertFalse(s.guard.is_connected())
+        self.assertNotIn("logged_out_suspeito_ignorado",[e["event"] for e in s.guard.events])
 if __name__=="__main__": unittest.main()

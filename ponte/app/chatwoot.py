@@ -136,6 +136,23 @@ class ChatwootClient:
             return created.get("id")
         return None
 
+    def update_message_status(self, source_id, display_id, message_id, status,
+                              external_source_id=None, external_error=None):
+        """Confirma entrega/falha da bolha de saída no ATTO.
+
+        PATCH na API pública da caixa: sem isso o ATTO espera 60 s e
+        marca "A ponte não confirmou a entrega" mesmo com a DM enviada.
+        """
+        quoted = urllib.parse.quote(str(source_id), safe="")
+        path = (f"/contacts/{quoted}/conversations/{display_id}"
+                f"/messages/{message_id}")
+        payload = {"status": status}
+        if external_source_id:
+            payload["source_id"] = str(external_source_id)
+        if external_error:
+            payload["external_error"] = str(external_error)
+        return self._request("PATCH", path, payload)
+
     def create_message(self, source_id, display_id, content, echo_id, attachments=None):
         """attachments: lista de (nome_do_arquivo, content_type, bytes)."""
         quoted = urllib.parse.quote(str(source_id), safe="")

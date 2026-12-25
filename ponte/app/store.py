@@ -288,6 +288,74 @@ class Store:
                  account_id or self.default_account_id,
                  connection_id or self.default_connection_id),
             )
+            if chatwoot_message_id is not None:
+                self._conn.execute(
+                    "UPDATE delivered SET chatwoot_message_id = ?"
+                    " WHERE kind = ? AND tiktok_id = ?"
+                    " AND chatwoot_message_id IS NULL",
+                    (chatwoot_message_id, kind, str(tiktok_id)))
+            self._conn.commit()
+
+    def claim_delivered(self, kind, check_ids, alias_ids=()):
+        """Reserva atômica anti-replay.
+
+        Se qualquer check_id já existe, é duplicata: grava os aliases
+        que faltam (para o próximo replay também cair) e devolve
+        False. Se nenhum existe, reserva todos de uma vez e devolve
+        True — dois fluxos concorrentes (SSE + resync) não entregam
+        a mesma DM duas vezes. Falha na entrega chama
+        release_delivered para poder tentar de novo.
+        """
+        check = [str(x) for x in check_ids if str(x or "")]
+        aliases = [str(x) for x in alias_ids if str(x or "")]
+        if not check:
+            return False
+        with self._lock:
+            marks = ",".join("?" for _ in check)
+            row = self._conn.execute(
+                f"SELECT 1 FROM delivered WHERE kind = ?"
+                f" AND tiktok_id IN ({marks}) LIMIT 1",
+                (kind, *check)).fetchone()
+            for tiktok_id in dict.fromkeys(check + aliases):
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO delivered (kind, tiktok_id,"
+                    " chatwoot_message_id, created_at, account_id,"
+                    " connection_id) VALUES (?, ?, NULL, ?, ?, ?)",
+                    (kind, tiktok_id, _now(), self.default_account_id,
+                     self.default_connection_id))
+            self._conn.commit()
+            return row is None
+
+    def release_delivered(self, kind, tiktok_ids):
+        """Desfaz a reserva (só placeholders sem confirmação)."""
+        ids = [str(x) for x in tiktok_ids if str(x or "")]
+        if not ids:
+            return
+        with self._lock:
+            marks = ",".join("?" for _ in ids)
+            self._conn.execute(
+                f"DELETE FROM delivered WHERE kind = ?"
+                f" AND chatwoot_message_id IS NULL"
+                f" AND tiktok_id IN ({marks})",
+                (kind, *ids))
+            self._conn.commit()
+
+    def confirm_delivered(self, kind, tiktok_ids, chatwoot_message_id):
+        ids = [str(x) for x in tiktok_ids if str(x or "")]
+        with self._lock:
+            for tiktok_id in ids:
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO delivered (kind, tiktok_id,"
+                    " chatwoot_message_id, created_at, account_id,"
+                    " connection_id) VALUES (?, ?, ?, ?, ?, ?)",
+                    (kind, tiktok_id, chatwoot_message_id, _now(),
+                     self.default_account_id, self.default_connection_id))
+                if chatwoot_message_id is not None:
+                    self._conn.execute(
+                        "UPDATE delivered SET chatwoot_message_id = ?"
+                        " WHERE kind = ? AND tiktok_id = ?"
+                        " AND chatwoot_message_id IS NULL",
+                        (chatwoot_message_id, kind, tiktok_id))
             self._conn.commit()
 
     def get_conversation(self, tiktok_chat_id):
@@ -339,6 +407,15 @@ class Store:
                  connection_id or self.default_connection_id),
             )
             self._conn.commit()
+
+    def get_chat_by_display(self, display_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT tiktok_chat_id FROM conversations"
+                " WHERE display_id = ? ORDER BY updated_at DESC LIMIT 1",
+                (display_id,),
+            ).fetchone()
+            return row[0] if row else None
 
     def get_source_by_display(self, display_id):
         with self._lock:

@@ -71,9 +71,14 @@ class Config:
         # do prazo (5 min por padrão), sorteando uma das versões
         # (só texto, cada uma até 150). Desligada por padrão; a tela
         # pode ligar/editar tempo, textos e intervalo anti-rajada.
-        self.auto_message_enabled = str(
-            values.get("AUTO_MESSAGE_ENABLED", "false")
-        ).strip().lower() in ("1", "true", "yes", "sim", "on")
+        _auto_raw = str(values.get("AUTO_MESSAGE_ENABLED", "") or "").strip()
+        # AUTO_MESSAGE_ENABLED=false explícito é trava geral: vence o
+        # estado salvo da tela (SQLite) e nada agenda/dispara. Vazio =
+        # a tela manda; true = permite, a tela pode desligar.
+        self.auto_message_env_locked_off = _auto_raw.lower() in (
+            "0", "false", "no", "nao", "não", "off")
+        self.auto_message_enabled = _auto_raw.lower() in (
+            "1", "true", "yes", "sim", "on")
         raw_texts = values.get("AUTO_MESSAGE_TEXTS", "")
         if not str(raw_texts or "").strip():
             raw_texts = values.get("AUTO_MESSAGE_TEXT", "")

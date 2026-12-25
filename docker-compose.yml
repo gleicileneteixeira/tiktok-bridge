@@ -76,6 +76,16 @@ services:
       COMMENT_POLL_SECONDS: ${COMMENT_POLL_SECONDS:-300}
       COMMENT_BLOCK_WORDS: ${COMMENT_BLOCK_WORDS:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # A imagem é compartilhada, então o HEALTHCHECK dela testa a porta
+    # 8787 (TikSocket). Aqui a ponte escuta na 8080 e precisa do próprio
+    # healthcheck, senão o Swarm marca a tarefa como doente e fica
+    # recriando o container a cada ~1min30.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     volumes:
       - tiktok-bridge-ponte-data:/data
     networks:

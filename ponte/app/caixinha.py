@@ -1,29 +1,33 @@
-"""Caixinha: tela visual para ler DMs e responder, servida pela própria ponte.
+"""Caixinha: página simples para ler DMs/comentários e responder
+direto pelo TikSocket, sem Chatwoot.
 
-Não é mais um robô nem um cliente do TikSocket: não tem servidor HTTP,
-listener SSE nem cliente próprios. A ponte (app/server.py) serve as rotas
-/caixinha usando o mesmo TikSocketClient, o mesmo estado/SSE e a mesma
-trava de status do robô. Em produção o host caixinha.bigcreditos.com.br
-redireciona para /caixinha.
+Roda sozinha no docker-compose.local.yml e também em produção como um
+serviço separado no Portainer. Em produção fica protegida pelo token
+(CAIXINHA_TOKEN ou BRIDGE_STATUS_TOKEN): abra uma vez com /?token=...
+para trocar o token por cookie HttpOnly.
 
-Rotas (montadas em server.py):
-- GET  /caixinha                     página (DMs + caixinhas de resposta)
-- GET  /caixinha/comentarios         comentários (só com COMMENTS_ENABLED)
-- GET  /caixinha/api/eventos         DMs recentes para o pop-up
-- POST /caixinha/api/enviar-dm       envia DM (JSON)
-- POST /caixinha/enviar-dm           envia DM (formulário)
-- POST /caixinha/responder-comentario
+Rotas:
+- GET  /                    página (DMs + comentários + caixinhas de resposta)
+- POST /enviar-dm           envia texto para uma conversa (DM)
+- POST /responder-comentario responde um comentário (até 150 caracteres)
 """
 
+import hashlib
+import hmac
 import html
 import json
 import os
 import threading
 import time
 import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from .tiksocket_client import TikSocketClient, TikSocketError
 
 COMMENT_MAX_CHARS = 150
 COMMENTS_CACHE_SECONDS = 60
+COMMENTS_REFRESH_OPTION = True
 
 _STYLE = """
 * { box-sizing: border-box; }
@@ -98,19 +102,124 @@ def _esc(value):
     return html.escape(str(value if value is not None else ""))
 
 
+def _client():
+    return TikSocketClient(
+        os.environ.get("TIKSOCKET_URL", "http://tiksocket:8787"),
+        os.environ.get("TIKSOCKET_TOKEN", ""),
+        os.environ.get("TIKTOK_ACCOUNT", "default"),
+    )
+
+
+def _auth_token():
+    return os.environ.get("CAIXINHA_TOKEN") or os.environ.get("BRIDGE_STATUS_TOKEN", "")
+
+
+def _cookie_value(token):
+    return hmac.new(token.encode("utf-8"), b"caixinha-status-v1", hashlib.sha256).hexdigest()
+
+
 def _status_url():
     return os.environ.get("BRIDGE_STATUS_URL", "https://tiktok-ponte.bigcreditos.com.br/")
 
 
-def _friendly_error(service, exc):
-    friendly = getattr(service, "_friendly_error", None)
-    if callable(friendly):
-        return friendly(exc)
-    return str(exc)[:300] or "erro desconhecido"
+def _friendly_error(exc):
+    code = str(getattr(exc, "code", "") or "")
+    messages = {
+        "request_pending": "a pessoa ainda não aceitou sua mensagem (só dá para mandar 1 mensagem até ela aceitar)",
+        "rate_limited": "o TikTok pediu para esperar um pouco (limite de ritmo)",
+        "logged_out": "a sessão caiu — escaneie o QR de novo na página de status",
+        "captcha": "o TikTok pediu verificação — veja a página de status",
+        "not_delivered": "o TikTok recusou a mensagem",
+        "not_found": "não achei essa conversa/comentário no TikTok (pode ter sido apagado)",
+        "changed": "o TikTok mudou a página e o robô quebrou — é preciso atualizar o TikSocket",
+    }
+    if code in messages:
+        return messages[code]
+    text = str(exc)
+    return text[:300] or "erro desconhecido"
+
+
+class LocalUI:
+    def __init__(self, client=None):
+        self._client = client
+        self._lock = threading.Lock()
+        self._comments_caches = {}
+        self._chats_cache = {"at": 0.0, "data": None}
+        self._messages_cache = {}
+
+    # -- leitura com cache curto -------------------------------------------
+
+    def chats(self, force=False):
+        with self._lock:
+            cache = self._chats_cache
+            if not force and cache["data"] is not None and time.time() - cache["at"] < 5:
+                return cache["data"]
+        data = (self._client or _client()).chats()
+        with self._lock:
+            self._chats_cache = {"at": time.time(), "data": data}
+        return data
+
+    def messages(self, chat_id, force=True):
+        key = str(chat_id)
+        with self._lock:
+            cache = self._messages_cache.get(key)
+            if not force and cache and time.time() - cache["at"] < 5:
+                return cache["data"]
+        data = (self._client or _client()).messages(chat_id)
+        with self._lock:
+            self._messages_cache[key] = {"at": time.time(), "data": data}
+        return data
+
+    def comments(self, limit_posts=1, force=False):
+        limit_posts = max(1, min(int(limit_posts), 5))
+        with self._lock:
+            cache = self._comments_caches.get(limit_posts)
+            if not force and cache is not None and time.time() - cache["at"] < COMMENTS_CACHE_SECONDS:
+                return cache["data"]
+        client = self._client or _client()
+        me = client.me()
+        profile = me.get("profile") if isinstance(me, dict) else None
+        username = (profile or {}).get("username") or ""
+        result = {"username": username, "me": me, "posts": [], "error": ""}
+        if not username:
+            result["error"] = "não descobri seu usuário do TikTok (sessão pode não estar conectada)"
+            with self._lock:
+                self._comments_caches[limit_posts] = {"at": time.time(), "data": result}
+            return result
+        try:
+            posts = client.user_posts(username, limit=limit_posts)
+        except Exception as exc:  # noqa: BLE001
+            result["error"] = _friendly_error(exc)
+            return result
+        for post in posts or []:
+            if not isinstance(post, dict) or not post.get("id"):
+                continue
+            post_id = post.get("id")
+            try:
+                comments = client.post_comments(post_id, limit=50)
+            except Exception as exc:  # noqa: BLE001
+                result["posts"].append({
+                    "id": post_id, "url": post.get("url"), "comments": [],
+                    "error": _friendly_error(exc),
+                })
+                continue
+            result["posts"].append({
+                "id": post_id,
+                "url": post.get("url"),
+                "caption": post.get("description") or post.get("caption") or "",
+                "comments": comments if isinstance(comments, list) else [],
+                "error": "",
+            })
+        with self._lock:
+            self._comments_caches[limit_posts] = {"at": time.time(), "data": result}
+        return result
+
+
+UI = LocalUI()
 
 
 class EventInbox:
-    """Guarda as DMs que chegam pelo listener único da ponte para o pop-up."""
+    """Guarda as DMs que chegam pelo SSE do TikSocket para o pop-up da página."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -158,19 +267,41 @@ class EventInbox:
             return self._seq, [item for item in self._items if item["seq"] > since]
 
 
-def _popup_parts(service, base):
-    since = service.dm_inbox.current_seq()
-    base_js = json.dumps(base)
+EVENT_INBOX = EventInbox()
+
+
+def _event_listener():
+    """Escuta o SSE do TikSocket e alimenta os pop-ups da caixinha."""
+    backoff = 3
+    while True:
+        try:
+            for event, payload in _client().events():
+                backoff = 3
+                if event != "messages.upsert":
+                    continue
+                chat = (payload or {}).get("chat") or {}
+                for message in (payload or {}).get("messages") or []:
+                    EVENT_INBOX.publish(chat, message)
+        except Exception as exc:  # noqa: BLE001
+            print(f"Caixinha: eventos do TikSocket caíram ({exc}); tentando de novo em {backoff}s",
+                  flush=True)
+        time.sleep(backoff)
+        backoff = min(backoff * 2, 30)
+
+
+def _popup_parts(base_path="", enter_to_send=True, since=None):
+    if since is None:
+        since = EVENT_INBOX.current_seq()
     markup = [
         "<div id='popup-inbox' class='popup-inbox'></div>",
         "<script>",
         "(function(){",
         f"var since={since};",
-        f"var base={base_js};",
         "function beep(){try{var C=window.AudioContext||window.webkitAudioContext;",
         "var c=new C(),o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);",
         "o.frequency.value=880;g.gain.value=0.05;o.start();",
         "setTimeout(function(){o.stop();c.close();},180);}catch(e){}}",
+        "var ENTER_TO_SEND=" + ("true" if enter_to_send else "false") + ";",
         "function showPopup(ev){",
         "var inbox=document.getElementById('popup-inbox');if(!inbox)return;",
         "var card=document.createElement('div');card.className='popup';",
@@ -181,20 +312,22 @@ def _popup_parts(service, base):
         "close.textContent='\\u00d7';close.onclick=function(){card.remove();};",
         "head.appendChild(title);head.appendChild(close);",
         "var msg=document.createElement('div');msg.className='popup-msg';msg.textContent=ev.text||'';",
-        "var ta=document.createElement('textarea');ta.placeholder='Responder (s\\u00f3 texto)...';",
+        "var ta=document.createElement('textarea');ta.placeholder='Responder (só texto)...';",
         "var send=document.createElement('button');send.type='button';send.textContent='Responder';",
         "var status=document.createElement('div');status.className='popup-status';",
-        "send.onclick=function(){var text=ta.value.trim();if(!text){ta.focus();return;}",
+        "var clientId='caixinha-'+Date.now()+'-'+Math.random().toString(16).slice(2);",
+        "ta.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey&&ENTER_TO_SEND){e.preventDefault();send.click();}});",
+        "send.onclick=function(){var text=ta.value.trim();if(!text||send.disabled){ta.focus();return;}",
         "send.disabled=true;status.className='popup-status';status.textContent='Enviando...';",
-        "fetch(base+'/api/enviar-dm',{method:'POST',headers:{'Content-Type':'application/json'},",
-        "body:JSON.stringify({chat_id:ev.chat_id,text:text})})",
+        "fetch('" + base_path + "/api/enviar-dm',{method:'POST',headers:{'Content-Type':'application/json'},",
+        "body:JSON.stringify({chat_id:ev.chat_id,text:text,client_id:clientId})})",
         ".then(function(r){return r.json();}).then(function(data){",
         "if(data&&data.ok){status.className='popup-status ok';status.textContent='Resposta enviada \\u2713';",
         "ta.disabled=true;send.disabled=true;setTimeout(function(){card.remove();},2000);}",
         "else{status.className='popup-status err';",
         "status.textContent=(data&&data.erro)||'falhou ao enviar';send.disabled=false;}})",
         ".catch(function(){status.className='popup-status err';",
-        "status.textContent='sem conex\\u00e3o com a caixinha';send.disabled=false;});};",
+        "status.textContent='sem conexão com a caixinha';send.disabled=false;});};",
         "card.appendChild(head);card.appendChild(msg);card.appendChild(ta);",
         "card.appendChild(send);card.appendChild(status);inbox.appendChild(card);",
         "if(window.Notification&&Notification.permission==='granted'){try{",
@@ -202,7 +335,7 @@ def _popup_parts(service, base):
         "n.onclick=function(){window.focus();n.close();};}catch(e){}}",
         "beep();",
         "}",
-        "function poll(){fetch(base+'/api/eventos?since='+encodeURIComponent(since),{cache:'no-store'})",
+        "function poll(){fetch('/api/eventos?since='+encodeURIComponent(since),{cache:'no-store'})",
         ".then(function(r){return r.json();}).then(function(data){",
         "if(data&&typeof data.seq==='number'){var eventos=data.eventos||[];since=data.seq;",
         "eventos.forEach(showPopup);}}).catch(function(){})",
@@ -222,60 +355,49 @@ def _popup_parts(service, base):
     return markup
 
 
-def render_page(service, params, base="/caixinha"):
+def _render_page(params):
     selected_chat = (params.get("chat") or [""])[0]
     aviso = (params.get("aviso") or [""])[0]
     erro = (params.get("erro") or [""])[0]
+    client = _client()
 
-    # Estado da sessão: mesma fonte da página de status (trava real).
+    # Estado da sessão
     login = {}
     login_error = ""
     try:
-        login = service.login_display()
+        login = client.login_state()
     except Exception as exc:  # noqa: BLE001
-        login_error = _friendly_error(service, exc)
+        login_error = _friendly_error(exc)
     state = ""
     profile = ""
     if isinstance(login, dict):
-        if login.get("error") and not login_error:
-            login_error = str(login["error"])
         state = login.get("state") or login.get("status") or ""
         p = login.get("profile")
         if isinstance(p, dict):
             profile = p.get("username") or ""
 
-    # DMs: mesmo cliente TikSocket e mesma trava da ponte.
+    # DMs
     chats = []
     chats_error = ""
     try:
-        chats = service.caixinha_chats()
+        chats = UI.chats(force=True)
     except Exception as exc:  # noqa: BLE001
-        chats_error = _friendly_error(service, exc)
+        chats_error = _friendly_error(exc)
     if not selected_chat and chats:
         for c in chats:
             if isinstance(c, dict) and c.get("unread"):
                 selected_chat = str(c.get("id"))
                 break
         if not selected_chat:
-            selected_chat = str(chats[0].get("id", "")) if isinstance(chats[0], dict) else ""
+            selected_chat = str(chats[0].get("id", ""))
 
     messages = []
     messages_error = ""
     if selected_chat:
         try:
-            messages = service.caixinha_messages(selected_chat)
+            messages = UI.messages(selected_chat)
         except Exception as exc:  # noqa: BLE001
-            messages_error = _friendly_error(service, exc)
-
-    guard_connected = service.guard.is_connected()
-    guard_text = service.status_text()
-    if guard_connected:
-        badge_text = guard_text + (f" (@{profile})" if profile else "")
-    elif state in ("open", "aberto", ""):
-        badge_text = guard_text
-    else:
-        badge_text = state
-    badge_class = "ok" if guard_connected else "err"
+            messages_error = _friendly_error(exc)
 
     parts = []
     parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
@@ -283,8 +405,13 @@ def render_page(service, params, base="/caixinha"):
     parts.append("<title>Caixinha — TikTok</title>")
     parts.append(f"<style>{_STYLE}</style></head><body>")
     parts.append("<header><h1>Caixinha — TikTok</h1>")
+    connected = state == "open" and bool(profile)
+    badge_class = "ok" if connected else "err"
+    badge_text = "Conectado" if connected else (state or "desconhecido")
+    if profile:
+        badge_text += f" (@{profile})"
     parts.append(f"<span class='badge {badge_class}'>{_esc(badge_text)}</span>")
-    parts.append(f"<a class='badge' href='{_esc(base)}'>Atualizar</a>")
+    parts.append("<a class='badge' href='/'>Atualizar</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
     parts.append(
         f"<a class='badge' href='{_esc(_status_url())}' target='_blank' rel='noopener'>"
@@ -311,10 +438,10 @@ def render_page(service, params, base="/caixinha"):
         active = " active" if chat_id == selected_chat else ""
         unread = f"<span class='unread'>{_esc(chat.get('unread'))}</span>" if chat.get("unread") else ""
         q = urllib.parse.urlencode({"chat": chat_id})
-        parts.append(f"<a class='chat{active}' href='{_esc(base)}?{q}'>{_esc(name)}{unread}</a>")
+        parts.append(f"<a class='chat{active}' href='/?{q}'>{_esc(name)}{unread}</a>")
     parts.append("</div><div>")
     if selected_chat:
-        parts.append("<div class='msgs'>")
+        parts.append(f"<div class='msgs'>")
         if messages_error:
             parts.append(f"<div class='banner err'>{_esc(messages_error)}</div>")
         elif not messages:
@@ -332,7 +459,7 @@ def render_page(service, params, base="/caixinha"):
             parts.append(f"<div class='msg {css}'><span class='who'>{who}</span>{_esc(text)}</div>")
         parts.append("</div>")
         parts.append(
-            f"<form method='post' action='{_esc(base)}/enviar-dm'>"
+            f"<form method='post' action='/enviar-dm'>"
             f"<input type='hidden' name='chat_id' value='{_esc(selected_chat)}'>"
             f"<textarea name='text' placeholder='Escreva a resposta para esta DM (só texto)...' required></textarea>"
             f"<button type='submit'>Enviar DM</button></form>"
@@ -344,25 +471,32 @@ def render_page(service, params, base="/caixinha"):
 
     # Seção comentários (página separada: a busca dos comentários é lenta)
     parts.append("<div class='card'><h2>Comentários recentes</h2>")
-    if service.comments_enabled:
-        parts.append(
-            "<p class='muted'>A leitura dos comentários vídeo por vídeo é lenta "
-            "(pode levar até ~1 min). Abra a página de comentários quando for responder.</p>"
-        )
-        parts.append(
-            f"<p><a class='chat' style='display:inline-block;background:#2f6fd0;color:#fff;' "
-            f"href='{_esc(base)}/comentarios'>Abrir comentários para responder</a></p>"
-        )
-    else:
-        parts.append("<p class='muted'>Comentários desligados (DM-only).</p>")
+    parts.append(
+        "<p class='muted'>A leitura dos comentários vídeo por vídeo é lenta "
+        "(pode levar até ~1 min). Abra a página de comentários quando for responder.</p>"
+    )
+    parts.append("<p><a class='chat' style='display:inline-block;background:#2f6fd0;color:#fff;' "
+                 "href='/comentarios'>Abrir comentários para responder</a></p>")
     parts.append("</div>")
     parts.append("</main>")
-    parts.extend(_popup_parts(service, base))
+    parts.extend(_popup_parts())
+    parts.append(
+        "<script>"
+        "function checkReload(){"
+        "var a=document.activeElement;"
+        "var editing=a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT');"
+        "var hasText=false;"
+        "document.querySelectorAll('textarea,input[type=text]').forEach(function(el){if(el.value.trim())hasText=true;});"
+        "if(!editing&&!hasText&&!document.querySelector('.popup')){location.reload();}else{setTimeout(checkReload,15000);}"
+        "}"
+        "setTimeout(checkReload,15000);"
+        "</script>"
+    )
     parts.append("</body></html>")
     return "".join(parts)
 
 
-def render_comments_page(service, params, base="/caixinha"):
+def _render_comments_page(params):
     try:
         limit_posts = int((params.get("posts") or ["1"])[0])
     except ValueError:
@@ -373,9 +507,9 @@ def render_comments_page(service, params, base="/caixinha"):
     comments_data = None
     comments_error = ""
     try:
-        comments_data = service.caixinha_comments(limit_posts=limit_posts, force=force)
+        comments_data = UI.comments(limit_posts=limit_posts, force=force)
     except Exception as exc:  # noqa: BLE001
-        comments_error = _friendly_error(service, exc)
+        comments_error = _friendly_error(exc)
 
     parts = []
     parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
@@ -383,10 +517,8 @@ def render_comments_page(service, params, base="/caixinha"):
     parts.append("<title>Comentários — Caixinha</title>")
     parts.append(f"<style>{_STYLE}</style></head><body>")
     parts.append("<header><h1>Comentários recentes</h1>")
-    parts.append(f"<a class='badge' href='{_esc(base)}'>← Voltar para DMs</a>")
-    parts.append(
-        f"<a class='badge' href='{_esc(base)}/comentarios?force=1&posts={limit_posts}'>Atualizar agora</a>"
-    )
+    parts.append("<a class='badge' href='/'>← Voltar para DMs</a>")
+    parts.append("<a class='badge' href='/comentarios?force=1&posts=" + str(limit_posts) + "'>Atualizar agora</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
     parts.append("</header><main>")
     if aviso:
@@ -402,9 +534,9 @@ def render_comments_page(service, params, base="/caixinha"):
         "<p class='muted'>Mostrando os "
         + str(limit_posts)
         + " vídeo(s) mais recente(s). "
-        + (f"<a href='{_esc(base)}/comentarios?posts=3'>Carregar 3 vídeos</a> · "
+        + ("<a href='/comentarios?posts=3'>Carregar 3 vídeos</a> · "
            if limit_posts < 3 else "")
-        + (f"<a href='{_esc(base)}/comentarios?posts=5&force=1'>Carregar 5 vídeos</a>"
+        + ("<a href='/comentarios?posts=5&force=1'>Carregar 5 vídeos</a>"
            if limit_posts < 5 else "")
         + "</p>"
     )
@@ -439,7 +571,7 @@ def render_comments_page(service, params, base="/caixinha"):
                 parts.append(f"<div class='author'>{_esc(author)}</div>")
                 parts.append(f"<div class='text'>{_esc(text)}</div>")
                 parts.append(
-                    f"<form method='post' action='{_esc(base)}/responder-comentario' "
+                    f"<form method='post' action='/responder-comentario' "
                     f"onsubmit=\"return (this.text.value.trim().length > 0 && this.text.value.length <= {COMMENT_MAX_CHARS});\">"
                     f"<input type='hidden' name='post_id' value='{_esc(pid)}'>"
                     f"<input type='hidden' name='comment_id' value='{_esc(cid)}'>"
@@ -452,6 +584,451 @@ def render_comments_page(service, params, base="/caixinha"):
                 parts.append("</div>")
             parts.append("</div>")
     parts.append("</div></main>")
-    parts.extend(_popup_parts(service, base))
+    parts.extend(_popup_parts())
     parts.append("</body></html>")
     return "".join(parts)
+
+
+def _tabs_html(active):
+    tabs = [
+        ("principal", "1 · Principal", "/"),
+        ("dms", "2 · DMs", "/caixinha?aba=dms"),
+        ("configuracoes", "3 · Configurações", "/caixinha?aba=configuracoes"),
+        ("comentarios", "4 · Comentários", "/caixinha?aba=comentarios"),
+    ]
+    parts = ["<nav style='display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px'>"]
+    for key, label, href in tabs:
+        style = (
+            "background:#2f6fd0;color:#fff;border-color:#2f6fd0"
+            if key == active else ""
+        )
+        parts.append(
+            f"<a class='badge' style='{style}' href='{href}'>{label}</a>"
+        )
+    parts.append("</nav>")
+    return "".join(parts)
+
+
+def _enter_script(enter_to_send):
+    return (
+        "<script>var ENTER_TO_SEND="
+        + ("true" if enter_to_send else "false")
+        + ";document.querySelectorAll('.send-form').forEach(function(form){"
+        "var ta=form.querySelector('.send-text'),"
+        "btn=form.querySelector('button[type=submit]');"
+        "if(ta){ta.addEventListener('keydown',function(e){"
+        "if(e.key==='Enter'&&!e.shiftKey&&ENTER_TO_SEND){"
+        "e.preventDefault();form.requestSubmit();}});}"
+        "form.addEventListener('submit',function(){"
+        "if(btn){btn.disabled=true;btn.textContent='Enviando...';}});"
+        "});</script>"
+    )
+
+
+def render_caixinha_page(params, service=None, ui=None):
+    """Abas novas com visual Caixinha, servidas pela própria ponte.
+
+    Só adiciona: a primeira aba é a Principal do jeito antigo (status
+    em /), e as abas 2/3/4 são DMs, Configurações e Comentários com a
+    cara da Caixinha. Nada do painel antigo foi removido.
+    """
+    base_path = "/caixinha"
+    settings = service.caixinha_settings() if service else {
+        "enter_to_send": True, "auto_message_enabled": False,
+        "auto_message_text": "", "comments_enabled": False,
+    }
+    enter_to_send = bool(settings.get("enter_to_send", True))
+    comments_enabled = bool(settings.get("comments_enabled"))
+    aba = (params.get("aba") or ["dms"])[0]
+    if aba not in ("dms", "configuracoes", "comentarios"):
+        aba = "dms"
+    aviso = (params.get("aviso") or [""])[0]
+    erro = (params.get("erro") or [""])[0]
+    client = service.tiktok if service else _client()
+    ui = ui or (LocalUI(client) if service else UI)
+
+    login, login_error = {}, ""
+    try:
+        login = client.login_state()
+    except Exception as exc:  # noqa: BLE001
+        login_error = _friendly_error(exc)
+    state = profile = ""
+    if isinstance(login, dict):
+        state = login.get("state") or login.get("status") or ""
+        p = login.get("profile")
+        if isinstance(p, dict):
+            profile = p.get("username") or ""
+
+    parts = [
+        "<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>",
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>",
+        "<title>Caixinha — TikTok</title>",
+        f"<style>{_STYLE}</style></head><body>",
+        "<header><h1>Caixinha — TikTok</h1>",
+    ]
+    connected = state == "open" and bool(profile)
+    badge_text = "Conectado" if connected else (state or "desconhecido")
+    if profile:
+        badge_text += f" (@{profile})"
+    parts.append(
+        f"<span class='badge {'ok' if connected else 'err'}'>"
+        f"{_esc(badge_text)}</span>"
+    )
+    parts.append("<a class='badge' href='/caixinha'>Atualizar</a>")
+    parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
+    parts.append("</header><main>")
+    parts.append(_tabs_html(aba))
+    if aviso:
+        parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
+    if erro or login_error:
+        parts.append(f"<div class='banner err'>{_esc(erro or login_error)}</div>")
+
+    if aba == "configuracoes":
+        auto_text = _esc(settings.get("auto_message_text") or "")
+        parts.append("<div class='card'><h2>Configurações</h2>")
+        parts.append(f"<form method='post' action='{base_path}/configuracoes'>")
+        parts.append(
+            "<label><input type='checkbox' name='enter_to_send' value='1'"
+            + (" checked" if enter_to_send else "")
+            + "> Enviar com Enter (Shift+Enter quebra linha)</label><br><br>"
+        )
+        parts.append(
+            "<label><input type='checkbox' name='auto_message_enabled' value='1'"
+            + (" checked" if settings.get("auto_message_enabled") else "")
+            + "> Mensagem automática única ao chegar DM nova "
+            "(uma vez por conversa)</label>"
+        )
+        parts.append(
+            f"<textarea name='auto_message_text' maxlength='{COMMENT_MAX_CHARS}' "
+            f"placeholder='Mensagem automática (só texto, até "
+            f"{COMMENT_MAX_CHARS} caracteres)...'>{auto_text}</textarea>"
+        )
+        parts.append(
+            f"<div class='counter'>máximo {COMMENT_MAX_CHARS} caracteres "
+            "· só texto</div>"
+        )
+        parts.append("<button type='submit'>Salvar configurações</button>")
+        parts.append("</form></div>")
+    elif aba == "comentarios":
+        parts.append("<div class='card'><h2>Comentários</h2>")
+        if comments_enabled:
+            parts.append(
+                "<p class='muted'>A leitura dos comentários vídeo por vídeo "
+                "é lenta (pode levar até ~1 min).</p>"
+            )
+            parts.append(
+                "<p><a class='chat' style='display:inline-block;"
+                "background:#2f6fd0;color:#fff;' "
+                f"href='{base_path}/comentarios'>"
+                "Abrir comentários para responder</a></p>"
+            )
+        else:
+            parts.append(
+                "<p class='muted'>Comentários desligados — a ponte está "
+                "só em DM.</p>"
+            )
+        parts.append("</div>")
+    else:
+        selected_chat = (params.get("chat") or [""])[0]
+        chats, chats_error = [], ""
+        try:
+            chats = ui.chats(force=True)
+        except Exception as exc:  # noqa: BLE001
+            chats_error = _friendly_error(exc)
+        if not selected_chat and chats:
+            for c in chats:
+                if isinstance(c, dict) and c.get("unread"):
+                    selected_chat = str(c.get("id"))
+                    break
+            if not selected_chat:
+                selected_chat = str(chats[0].get("id", ""))
+        messages, messages_error = [], ""
+        if selected_chat:
+            try:
+                messages = ui.messages(selected_chat)
+            except Exception as exc:  # noqa: BLE001
+                messages_error = _friendly_error(exc)
+        parts.append("<div class='card'><h2>Mensagens diretas (DMs)</h2>")
+        if chats_error:
+            parts.append(
+                "<div class='banner err'>Não consegui listar as "
+                f"conversas: {_esc(chats_error)}</div>"
+            )
+        parts.append("<div class='grid'><div>")
+        if not chats:
+            parts.append("<p class='muted'>Nenhuma conversa de DM encontrada.</p>")
+        for chat in chats:
+            if not isinstance(chat, dict):
+                continue
+            chat_id = str(chat.get("id") or "")
+            name = chat.get("name") or chat_id
+            active = " active" if chat_id == selected_chat else ""
+            unread = (
+                f"<span class='unread'>{_esc(chat.get('unread'))}</span>"
+                if chat.get("unread") else ""
+            )
+            q = urllib.parse.urlencode({"aba": "dms", "chat": chat_id})
+            parts.append(
+                f"<a class='chat{active}' href='{base_path}?{q}'>"
+                f"{_esc(name)}{unread}</a>"
+            )
+        parts.append("</div><div>")
+        if selected_chat:
+            parts.append("<div class='msgs'>")
+            if messages_error:
+                parts.append(f"<div class='banner err'>{_esc(messages_error)}</div>")
+            elif not messages:
+                parts.append("<p class='muted'>Nenhuma mensagem nessa conversa.</p>")
+            for msg in messages:
+                if not isinstance(msg, dict):
+                    continue
+                from_me = bool(msg.get("from_me"))
+                kind = msg.get("kind") or "text"
+                text = msg.get("text") or ""
+                if not text:
+                    text = "[imagem]" if kind == "image" else f"[{kind}]"
+                who = "Você" if from_me else "Contato"
+                css = "me" if from_me else "them"
+                parts.append(
+                    f"<div class='msg {css}'><span class='who'>{who}</span>"
+                    f"{_esc(text)}</div>"
+                )
+            parts.append("</div>")
+            parts.append(
+                f"<form class='send-form' method='post' "
+                f"action='{base_path}/enviar-dm'>"
+                f"<input type='hidden' name='chat_id' "
+                f"value='{_esc(selected_chat)}'>"
+                f"<input type='hidden' name='client_id' "
+                f"value='caixinha-{uuid.uuid4().hex[:16]}'>"
+                "<textarea class='send-text' name='text' "
+                "placeholder='Escreva a resposta para esta DM "
+                "(só texto)...' required></textarea>"
+                "<button type='submit'>Enviar</button>"
+                "<span class='muted'> "
+                + ("Enter envia · Shift+Enter quebra linha"
+                   if enter_to_send else
+                   "Enter quebra linha · envie pelo botão")
+                + "</span></form>"
+            )
+            parts.append(
+                "<p class='muted'>DM só aceita texto. Quem nunca falou "
+                "com a conta só recebe 1 mensagem até aceitar.</p>"
+            )
+        else:
+            parts.append("<p class='muted'>Selecione uma conversa ao lado.</p>")
+        parts.append("</div></div></div>")
+
+    parts.append("</main>")
+    seq = service.caixinha_events(None)[0] if service else None
+    parts.extend(_popup_parts(base_path, enter_to_send, seq))
+    parts.append(_enter_script(enter_to_send))
+    parts.append("</body></html>")
+    return "".join(parts)
+
+
+def render_comments_page(params, service=None, ui=None):
+    """Aba de comentários com visual Caixinha (só quando religados)."""
+    # Reaproveita a página antiga, trocando só os caminhos para /caixinha.
+    page = _render_comments_page(params)
+    page = page.replace("href='/'", "href='/caixinha?aba=dms'")
+    page = page.replace("href='/comentarios", "href='/caixinha/comentarios")
+    page = page.replace("action='/responder-comentario'",
+                        "action='/caixinha/responder-comentario'")
+    page = page.replace("fetch('/api/enviar-dm'",
+                        "fetch('/caixinha/api/enviar-dm'")
+    page = page.replace("fetch('/api/eventos",
+                        "fetch('/caixinha/api/eventos")
+    return page
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):  # noqa: D102
+        pass
+
+    def _send(self, status, body, content_type="text/html; charset=utf-8", headers=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _redirect(self, location):
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _read_form(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
+        return urllib.parse.parse_qs(raw.decode("utf-8", "replace"))
+
+    def _send_json(self, status, payload):
+        self._send(
+            status,
+            json.dumps(payload, ensure_ascii=False),
+            "application/json; charset=utf-8",
+            {"Cache-Control": "no-store"},
+        )
+
+    def _cookie_ok(self):
+        token = _auth_token()
+        if not token:
+            return True
+        auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if auth and hmac.compare_digest(auth, token):
+            return True
+        expected = _cookie_value(token)
+        cookie = self.headers.get("Cookie", "")
+        for part in cookie.split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == "caixinha_auth" and hmac.compare_digest(value, expected):
+                return True
+        return False
+
+    def _handle_token_query(self, parsed, params):
+        token = _auth_token()
+        given = (params.get("token") or [""])[0]
+        if not token or not given:
+            return False
+        if not hmac.compare_digest(given, token):
+            self._send(401, "<h1>Não autorizado</h1>")
+            return True
+        clean_params = {k: v for k, v in params.items() if k != "token"}
+        query = urllib.parse.urlencode(clean_params, doseq=True)
+        location = parsed.path + (f"?{query}" if query else "")
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header(
+            "Set-Cookie",
+            f"caixinha_auth={_cookie_value(token)}; Path=/; "
+            "HttpOnly; Secure; SameSite=Strict; Max-Age=28800",
+        )
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return True
+
+    def do_GET(self):  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/health":
+            self._send(200, json.dumps({"status": "ok"}), "application/json")
+            return
+        if parsed.path in ("/", "/comentarios"):
+            params = urllib.parse.parse_qs(parsed.query)
+            if self._handle_token_query(parsed, params):
+                return
+            if not self._cookie_ok():
+                self._send(
+                    401,
+                    "<h1>Não autorizado</h1><p>Abra a página pelo link privado uma vez.</p>",
+                )
+                return
+            try:
+                page = _render_page(params) if parsed.path == "/" else _render_comments_page(params)
+                self._send(200, page)
+            except Exception as exc:  # noqa: BLE001
+                self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
+            return
+        if parsed.path == "/api/eventos":
+            if not self._cookie_ok():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            params = urllib.parse.parse_qs(parsed.query)
+            since_raw = (params.get("since") or [""])[0]
+            try:
+                since = int(since_raw) if since_raw != "" else None
+            except ValueError:
+                since = None
+            seq, eventos = EVENT_INBOX.since(since)
+            self._send_json(200, {"seq": seq, "eventos": eventos})
+            return
+        self._send(404, "not found", "text/plain; charset=utf-8")
+
+    def do_POST(self):  # noqa: N802
+        parsed = urllib.parse.urlparse(self.path)
+        if not self._cookie_ok():
+            if parsed.path.startswith("/api/"):
+                self._send_json(401, {"ok": False, "erro": "não autorizado"})
+            else:
+                self._send(401, "<h1>Não autorizado</h1>")
+            return
+        if parsed.path == "/api/enviar-dm":
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b""
+            try:
+                body = json.loads(raw.decode("utf-8", "replace") or "{}")
+            except ValueError:
+                body = {}
+            chat_id = str((body or {}).get("chat_id") or "").strip()
+            text = str((body or {}).get("text") or "").strip()
+            if not chat_id or not text:
+                self._send_json(400, {"ok": False, "erro": "faltou a conversa ou o texto"})
+                return
+            try:
+                _client().send_message(chat_id, text, client_id=f"local-{uuid.uuid4().hex[:16]}")
+                self._send_json(200, {"ok": True})
+            except Exception as exc:  # noqa: BLE001
+                self._send_json(200, {"ok": False, "erro": _friendly_error(exc)})
+            return
+        form = self._read_form()
+        if parsed.path == "/enviar-dm":
+            chat_id = (form.get("chat_id") or [""])[0].strip()
+            text = (form.get("text") or [""])[0].strip()
+            query = {"chat": chat_id} if chat_id else {}
+            if not chat_id or not text:
+                query["erro"] = "selecione uma conversa e escreva o texto"
+                self._redirect("/?" + urllib.parse.urlencode(query))
+                return
+            try:
+                _client().send_message(chat_id, text, client_id=f"local-{uuid.uuid4().hex[:16]}")
+                query["aviso"] = "DM enviada"
+            except Exception as exc:  # noqa: BLE001
+                query["erro"] = f"Não consegui enviar a DM: {_friendly_error(exc)}"
+            self._redirect("/?" + urllib.parse.urlencode(query))
+            return
+        if parsed.path == "/responder-comentario":
+            post_id = (form.get("post_id") or [""])[0].strip()
+            comment_id = (form.get("comment_id") or [""])[0].strip()
+            text = (form.get("text") or [""])[0].strip()
+            posts_limit = (form.get("posts") or ["1"])[0].strip()
+            query = {"posts": posts_limit}
+            if not post_id or not comment_id or not text:
+                query["erro"] = "dados do comentário ou texto faltando"
+                self._redirect("/comentarios?" + urllib.parse.urlencode(query))
+                return
+            if len(text) > COMMENT_MAX_CHARS:
+                query["erro"] = (
+                    f"resposta tinha {len(text)} caracteres; o TikTok só aceita até "
+                    f"{COMMENT_MAX_CHARS} em comentário"
+                )
+                self._redirect("/comentarios?" + urllib.parse.urlencode(query))
+                return
+            try:
+                _client().reply_comment(post_id, comment_id, text)
+                query["aviso"] = "Resposta de comentário enviada"
+            except Exception as exc:  # noqa: BLE001
+                query["erro"] = f"Não consegui responder o comentário: {_friendly_error(exc)}"
+            self._redirect("/comentarios?" + urllib.parse.urlencode(query))
+            return
+        self._send(404, "not found", "text/plain; charset=utf-8")
+
+
+def main():
+    host = os.environ.get("CAIXINHA_HOST", "0.0.0.0")
+    port = int(os.environ.get("CAIXINHA_PORT", "8081"))
+    threading.Thread(target=_event_listener, name="eventos-tiktok", daemon=True).start()
+    server = ThreadingHTTPServer((host, port), Handler)
+    server.daemon_threads = True
+    print(f"Caixinha ouvindo em {host}:{port}", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

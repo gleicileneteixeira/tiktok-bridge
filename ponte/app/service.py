@@ -27,7 +27,6 @@ import time
 import uuid
 from collections import deque
 
-from .caixinha import EventInbox
 from .status_guard import StatusGuard
 
 COMMENT_MAX_CHARS = 150
@@ -98,11 +97,6 @@ class BridgeService:
         self._disconnect_alert_sent = False
         self._outbound_seen = set()
         self._outbound_lock = threading.Lock()
-        # Pop-ups da caixinha: alimentados pelo listener único da ponte.
-        self.dm_inbox = EventInbox()
-        # Cache curto dos comentários da caixinha (quando religados).
-        self._caixinha_comments_lock = threading.Lock()
-        self._caixinha_comments_cache = {}
         # Prioridade máxima do envio (2026-12-24): resposta da agente
         # nunca espera atrás de varredura de comentário/vídeo/notificação.
         # Varredura não inicia enquanto há envio ativo; envio não espera
@@ -135,6 +129,14 @@ class BridgeService:
             for word in (config.comment_block_words or "").split(",")
             if word.strip()
         ]
+        # Caixinha unificada: pop-ups alimentados pela MESMA escuta SSE
+        # da ponte (sem segundo listener/robô) e trava anti-duplicação
+        # dos envios feitos pelo painel.
+        self._caixinha_lock = threading.Lock()
+        self._caixinha_seq = 0
+        self._caixinha_items = []
+        self._caixinha_seen = set()
+        self._caixinha_send_seen = set()
 
     # -- cadastro da caixa (endpoint /register-inbox) --------------------
 
@@ -162,6 +164,148 @@ class BridgeService:
         self.store.save_registered_inbox(identifier, secret, webhook_url, inbox_name)
         label = inbox_name or identifier
         self.note(f"Caixa cadastrada pelo Chatwoot: {label} (identifier {identifier})")
+
+    # -- Caixinha unificada (painel visual da própria ponte) -------------
+
+    def caixinha_settings(self):
+        """Configurações do painel: tela manda, env é só o padrão."""
+        enter = self.store.get_state("caixinha_enter_to_send")
+        auto_enabled = self.store.get_state("auto_message_enabled")
+        auto_text = self.store.get_state("auto_message_text")
+        return {
+            "enter_to_send": (
+                bool(getattr(self.config, "caixinha_enter_to_send", True))
+                if enter is None else enter == "1"
+            ),
+            "auto_message_enabled": (
+                bool(getattr(self.config, "auto_message_enabled", False))
+                if auto_enabled is None else auto_enabled == "1"
+            ),
+            "auto_message_text": (
+                str(getattr(self.config, "auto_message_text", "") or "")
+                if auto_text is None else auto_text
+            ),
+            "comments_enabled": self.comments_enabled,
+        }
+
+    def update_caixinha_settings(self, enter_to_send, auto_enabled, auto_text):
+        auto_text = str(auto_text or "").strip()
+        if len(auto_text) > COMMENT_MAX_CHARS:
+            raise ValueError(
+                f"a mensagem automática tem {len(auto_text)} caracteres; "
+                f"o máximo é {COMMENT_MAX_CHARS} (uma só, só texto)"
+            )
+        if auto_enabled and not auto_text:
+            raise ValueError(
+                "escreva a mensagem automática antes de ligar"
+            )
+        self.store.set_state("caixinha_enter_to_send", "1" if enter_to_send else "0")
+        self.store.set_state("auto_message_enabled", "1" if auto_enabled else "0")
+        self.store.set_state("auto_message_text", auto_text)
+        self.note(
+            "Configurações da Caixinha salvas "
+            f"(enter={'sim' if enter_to_send else 'não'}, "
+            f"automática={'ligada' if auto_enabled else 'desligada'})"
+        )
+        return self.caixinha_settings()
+
+    def caixinha_publish(self, chat, message):
+        if not isinstance(message, dict) or message.get("from_me"):
+            return
+        msg_id = str(message.get("id") or message.get("server_id") or "")
+        chat_id = str((chat or {}).get("id") or message.get("chat_id") or "")
+        if not msg_id or not chat_id:
+            return
+        kind = message.get("kind") or "text"
+        text = message.get("text") or ""
+        if not text:
+            text = "[imagem]" if kind == "image" else f"[{kind}]"
+        with self._caixinha_lock:
+            if msg_id in self._caixinha_seen:
+                return
+            self._caixinha_seen.add(msg_id)
+            if len(self._caixinha_seen) > 500:
+                self._caixinha_seen = set(list(self._caixinha_seen)[-300:])
+            self._caixinha_seq += 1
+            self._caixinha_items.append({
+                "seq": self._caixinha_seq,
+                "id": msg_id,
+                "chat_id": chat_id,
+                "chat_name": (chat or {}).get("name") or chat_id,
+                "text": text,
+            })
+            self._caixinha_items = self._caixinha_items[-100:]
+
+    def caixinha_events(self, since):
+        with self._caixinha_lock:
+            if since is None:
+                return self._caixinha_seq, []
+            return self._caixinha_seq, [
+                item for item in self._caixinha_items if item["seq"] > since
+            ]
+
+    def send_dm_from_caixinha(self, chat_id, text, client_id):
+        """Envio do painel pela MESMA fila/trava do Chatwoot.
+
+        Um robô só, sem duplicar: client_id repetido não reenvia;
+        falha volta visível para a tela, nunca sucesso falso.
+        """
+        chat_id = str(chat_id or "").strip()
+        text = str(text or "").strip()
+        client_id = str(client_id or "").strip() or f"caixinha-{uuid.uuid4().hex[:16]}"
+        if not chat_id:
+            return {"ok": False, "erro": "faltou a conversa (sem identificador, não envio no escuro)"}
+        if not text:
+            return {"ok": False, "erro": "escreva o texto antes de enviar"}
+        if not self.guard.allow_query():
+            return {"ok": False, "erro": "o robô está desconectado (sessão caiu); retome na página de status"}
+        with self._caixinha_lock:
+            if client_id in self._caixinha_send_seen:
+                return {"ok": True, "duplicado_ignorado": True}
+            self._caixinha_send_seen.add(client_id)
+            if len(self._caixinha_send_seen) > 500:
+                self._caixinha_send_seen = set(list(self._caixinha_send_seen)[-300:])
+        self._send_begin()
+        try:
+            ok, erro = self._send_dm_attempts(
+                None, chat_id, text, f"caixinha:{client_id}", client_id,
+                notify=False,
+            )
+        finally:
+            self._send_end()
+        if ok:
+            return {"ok": True}
+        # Falha explícita pode ser tentada de novo pela pessoa com um
+        # clique novo; o mesmo client_id só protege clique duplo.
+        with self._caixinha_lock:
+            self._caixinha_send_seen.discard(client_id)
+        return {"ok": False, "erro": erro or "falhou ao enviar"}
+
+    def _maybe_auto_message(self, chat_id):
+        """Mensagem automática única: uma vez por conversa, só DM nova
+        ao vivo (nunca em resync de conversas antigas)."""
+        settings = self.caixinha_settings()
+        if not settings["auto_message_enabled"] or not settings["auto_message_text"]:
+            return
+        if not chat_id or not self.guard.allow_query():
+            return
+        key = f"auto_message_sent:{chat_id}"
+        if self.store.get_state(key) == "1":
+            return
+        # Marca antes de enviar: se o resultado ficar incerto, nunca
+        # duplica a automática para a mesma pessoa.
+        self.store.set_state(key, "1")
+        result = self.send_dm_from_caixinha(
+            chat_id, settings["auto_message_text"],
+            f"auto-{uuid.uuid4().hex[:16]}",
+        )
+        if result.get("ok"):
+            self.note(f"Mensagem automática enviada (chat ...{str(chat_id)[-4:]})")
+        else:
+            self.note(
+                "Mensagem automática NÃO enviada "
+                f"(chat ...{str(chat_id)[-4:]}): {result.get('erro')}"
+            )
 
     # -- utilidades -----------------------------------------------------
 
@@ -367,7 +511,15 @@ class BridgeService:
                 self.guard.mark_authenticated_read(process="ponte-listener")
             chat = (payload or {}).get("chat") or {}
             for message in (payload or {}).get("messages") or []:
+                self.caixinha_publish(chat, message)
                 self.handle_dm_message(chat, message)
+                if isinstance(message, dict) and not message.get("from_me"):
+                    chat_id = str(chat.get("id") or message.get("chat_id") or "")
+                    if chat_id:
+                        threading.Thread(
+                            target=self._maybe_auto_message,
+                            args=(chat_id,), daemon=True,
+                        ).start()
             return
         if event == "chats.update":
             # O listener do TikSocket relê as conversas a cada ~25s; cada
@@ -421,7 +573,6 @@ class BridgeService:
             return
         if message.get("from_me"):
             return
-        self.dm_inbox.publish(chat, message)
         msg_id = str(message.get("id") or message.get("server_id") or "")
         if not msg_id:
             return
@@ -522,145 +673,6 @@ class BridgeService:
                 espera_s=round(waited, 1),
             )
         return not self._stop.is_set()
-
-    # -- caixinha: mesma sessão/cliente da ponte (só a tela é separada) ----
-
-    def _caixinha_guard(self):
-        if not self.guard.allow_query():
-            raise RuntimeError(
-                "sessão do TikTok desconectada — escaneie o QR de novo na página de status"
-            )
-
-    def caixinha_chats(self):
-        self._caixinha_guard()
-        try:
-            chats = self.tiktok.chats()
-        except Exception as exc:  # noqa: BLE001
-            self._guard_logged_out(exc, "ponte-caixinha")
-            raise
-        if not isinstance(chats, list):
-            raise RuntimeError("resposta inesperada ao listar as conversas")
-        self.guard.mark_authenticated_read(process="ponte-caixinha")
-        return chats
-
-    def caixinha_messages(self, chat_id):
-        self._caixinha_guard()
-        try:
-            messages = self.tiktok.messages(chat_id)
-        except Exception as exc:  # noqa: BLE001
-            self._guard_logged_out(exc, "ponte-caixinha")
-            raise
-        if not isinstance(messages, list):
-            raise RuntimeError("resposta inesperada ao ler as mensagens")
-        self.guard.mark_authenticated_read(process="ponte-caixinha")
-        return messages
-
-    def caixinha_send_dm(self, chat_id, text):
-        self._caixinha_guard()
-        client_id = f"caixinha-{uuid.uuid4().hex[:16]}"
-        self._send_begin()
-        try:
-            for attempt in (1, 2):
-                try:
-                    result = self.tiktok.send_message(chat_id, text, client_id=client_id)
-                    pending = isinstance(result, dict) and bool(result.get("pending"))
-                    self.counters["enviada"] += 1
-                    self.last_send_at = self._now()
-                    self.note(
-                        f"Resposta enviada pelo painel (chat ...{str(chat_id)[-4:]})"
-                        + (" — bolha apareceu; confirmação do servidor pendente" if pending else "")
-                    )
-                    return result
-                except Exception as exc:  # noqa: BLE001
-                    status = getattr(exc, "status", None)
-                    if attempt == 1 and status in (502, 503):
-                        continue
-                    self.counters["erro"] += 1
-                    self.last_error = str(exc)
-                    self.note(f"Resposta NÃO enviada pelo painel: {self._friendly_error(exc)}")
-                    self._guard_logged_out(exc, "ponte-painel")
-                    raise
-        finally:
-            self._send_end()
-
-    def caixinha_comments(self, limit_posts=1, force=False):
-        if not self.comments_enabled:
-            return {
-                "username": "",
-                "me": {},
-                "posts": [],
-                "error": "Comentários desligados (DM-only).",
-            }
-        limit_posts = max(1, min(int(limit_posts), 5))
-        with self._caixinha_comments_lock:
-            cache = self._caixinha_comments_cache.get(limit_posts)
-            if not force and cache and time.time() - cache["at"] < 60:
-                return cache["data"]
-        self._caixinha_guard()
-        try:
-            me = self.tiktok.me()
-        except Exception as exc:  # noqa: BLE001
-            self._guard_logged_out(exc, "ponte-caixinha")
-            raise
-        profile = me.get("profile") if isinstance(me, dict) else None
-        username = (profile or {}).get("username") or ""
-        result = {"username": username, "me": me, "posts": [], "error": ""}
-        if not username:
-            result["error"] = "não descobri seu usuário do TikTok (sessão pode não estar conectada)"
-            return result
-        try:
-            posts = self.tiktok.user_posts(username, limit=limit_posts)
-        except Exception as exc:  # noqa: BLE001
-            self._guard_logged_out(exc, "ponte-caixinha")
-            result["error"] = self._friendly_error(exc)
-            return result
-        for post in posts or []:
-            if not isinstance(post, dict) or not post.get("id"):
-                continue
-            post_id = post.get("id")
-            try:
-                comments = self.tiktok.post_comments(post_id, limit=50)
-            except Exception as exc:  # noqa: BLE001
-                self._guard_logged_out(exc, "ponte-caixinha")
-                result["posts"].append({
-                    "id": post_id, "url": post.get("url"), "comments": [],
-                    "error": self._friendly_error(exc),
-                })
-                continue
-            result["posts"].append({
-                "id": post_id,
-                "url": post.get("url"),
-                "caption": post.get("description") or post.get("caption") or "",
-                "comments": comments if isinstance(comments, list) else [],
-                "error": "",
-            })
-        with self._caixinha_comments_lock:
-            self._caixinha_comments_cache[limit_posts] = {"at": time.time(), "data": result}
-        return result
-
-    def caixinha_reply_comment(self, post_id, comment_id, text):
-        if not self.comments_enabled:
-            raise RuntimeError("Comentários desligados (DM-only).")
-        if len(text) > COMMENT_MAX_CHARS:
-            raise ValueError(
-                f"resposta tinha {len(text)} caracteres; o TikTok só aceita até "
-                f"{COMMENT_MAX_CHARS} em comentário"
-            )
-        self._caixinha_guard()
-        self._send_begin()
-        try:
-            self.tiktok.reply_comment(post_id, comment_id, text)
-            self.counters["enviada"] += 1
-            self.last_send_at = self._now()
-            self.note(f"Resposta de comentário enviada pelo painel no TikTok ({comment_id})")
-        except Exception as exc:  # noqa: BLE001
-            self.counters["erro"] += 1
-            self.last_error = str(exc)
-            self.note(f"Resposta de comentário NÃO enviada pelo painel: {self._friendly_error(exc)}")
-            self._guard_logged_out(exc, "ponte-painel")
-            raise
-        finally:
-            self._send_end()
 
     # -- comentários (poll de 5 min, desligado por padrão) ----------------
 
@@ -947,7 +959,7 @@ class BridgeService:
         finally:
             self._send_end()
 
-    def _send_dm_attempts(self, display_id, chat_id, content, message_id, client_id):
+    def _send_dm_attempts(self, display_id, chat_id, content, message_id, client_id, notify=True):
         for attempt in (1, 2):
             try:
                 self.guard.log_outbound(
@@ -972,7 +984,7 @@ class BridgeService:
                     + (" — bolha apareceu; confirmação do servidor pendente"
                        if pending else "")
                 )
-                return
+                return True, ""
             except Exception as exc:  # noqa: BLE001
                 status = getattr(exc, "status", None)
                 # Retry seguro: só erro explícito 502/503 do TikSocket,
@@ -994,11 +1006,13 @@ class BridgeService:
                 )
                 self.note(f"Resposta NÃO enviada no TikTok: {self._friendly_error(exc)}")
                 self._guard_logged_out(exc, "ponte-envio")
-                self._notify_agent(
-                    display_id,
-                    f"Não consegui enviar no TikTok: {self._friendly_error(exc)}",
-                )
-                return
+                erro = self._friendly_error(exc)
+                if notify:
+                    self._notify_agent(
+                        display_id,
+                        f"Não consegui enviar no TikTok: {erro}",
+                    )
+                return False, erro
 
     def _reply_comment(self, display_id, post_id, comment_id, content, message_id):
         if not self.comments_enabled:

@@ -36,6 +36,19 @@ class Config:
         ).strip().lower() in ("1", "true", "yes", "sim", "on")
         self.comment_poll_seconds = int(values.get("COMMENT_POLL_SECONDS", "300"))
         self.comment_block_words = values.get("COMMENT_BLOCK_WORDS", "")
+        # Caixinha unificada: a própria ponte serve o painel visual em
+        # /caixinha (sem segundo serviço/robô). Enter para enviar é
+        # opcional e pode ser trocado na tela de configurações.
+        self.caixinha_enter_to_send = str(
+            values.get("CAIXINHA_ENTER_TO_SEND", "true")
+        ).strip().lower() in ("1", "true", "yes", "sim", "on")
+        # Mensagem automática única (só texto, até 150 caracteres),
+        # desligada por padrão. A tela pode ligar/editar; o valor daqui
+        # é só o padrão inicial.
+        self.auto_message_enabled = str(
+            values.get("AUTO_MESSAGE_ENABLED", "false")
+        ).strip().lower() in ("1", "true", "yes", "sim", "on")
+        self.auto_message_text = str(values.get("AUTO_MESSAGE_TEXT", "")).strip()
         self.log_level = values.get("LOG_LEVEL", "INFO").upper()
         self._check()
 
@@ -57,6 +70,16 @@ class Config:
         if missing:
             raise ConfigError(
                 "Variáveis de ambiente obrigatórias não definidas: " + ", ".join(missing)
+            )
+        if len(self.auto_message_text) > 150:
+            raise ConfigError(
+                "AUTO_MESSAGE_TEXT tem mais de 150 caracteres; "
+                "a mensagem automática é uma só, só texto, até 150."
+            )
+        if self.auto_message_enabled and not self.auto_message_text:
+            raise ConfigError(
+                "AUTO_MESSAGE_ENABLED=true sem AUTO_MESSAGE_TEXT: "
+                "escreva a mensagem automática ou desligue."
             )
 
 

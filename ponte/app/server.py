@@ -13,6 +13,9 @@ Rotas:
   (Email, Next... — sem coordenadas, não erra quando o modal muda de lugar)
 - POST /login/qr          -> pede um QR novo
 - POST /session/reload    -> recarrega sessao salva (cookie/Bearer, retomada manual)
+- GET  /caixinha          -> Caixinha visual (DMs, responder, configurações)
+- POST /caixinha/enviar-dm -> responde DM pela mesma fila da ponte
+- GET  /caixinha/api/eventos -> pop-ups de DM nova (mesma escuta SSE)
 - POST /webhook/chatwoot  -> recebe message_created do Chatwoot
 - POST /register-inbox    -> cadastro automático da caixa TikTok Lite
   (o Chatwoot entrega identifier e secret ao criar a caixa)
@@ -37,10 +40,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
-from .caixinha import (
-    render_comments_page as render_caixinha_comments,
-    render_page as render_caixinha_page,
-)
+from .caixinha import LocalUI, render_caixinha_page, render_comments_page
 
 _SIGNATURE_TOLERANCE_SECONDS = 300
 
@@ -97,10 +97,12 @@ class BridgeHTTPServer:
     def __init__(self, config, service):
         self.config = config
         self.service = service
+        self.caixinha_ui = LocalUI(service.tiktok)
 
     def build_server(self):
         config = self.config
         service = self.service
+        caixinha_ui = self.caixinha_ui
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -167,19 +169,6 @@ class BridgeHTTPServer:
                 if parsed.path == "/health":
                     self._send_json(200, {"status": "ok"})
                     return
-                if parsed.path == "/" and (self.headers.get("Host") or "").split(":")[0].lower().startswith("caixinha."):
-                    query = urlparse(self.path).query
-                    self._redirect("/caixinha" + (f"?{query}" if query else ""))
-                    return
-                if parsed.path in ("/caixinha", "/caixinha/"):
-                    self._handle_caixinha_page(False, parsed)
-                    return
-                if parsed.path == "/caixinha/comentarios":
-                    self._handle_caixinha_page(True, parsed)
-                    return
-                if parsed.path == "/caixinha/api/eventos":
-                    self._handle_caixinha_events(parsed)
-                    return
                 if parsed.path == "/login":
                     self._handle_login_state()
                     return
@@ -192,19 +181,19 @@ class BridgeHTTPServer:
                 if parsed.path == "/":
                     self._handle_status_page()
                     return
+                if parsed.path in ("/caixinha", "/caixinha/"):
+                    self._handle_caixinha_page()
+                    return
+                if parsed.path == "/caixinha/comentarios":
+                    self._handle_caixinha_comments()
+                    return
+                if parsed.path == "/caixinha/api/eventos":
+                    self._handle_caixinha_events()
+                    return
                 self._send_json(404, {"error": "not_found"})
 
             def do_POST(self):
                 parsed = urlparse(self.path)
-                if parsed.path == "/caixinha/api/enviar-dm":
-                    self._handle_caixinha_send_api()
-                    return
-                if parsed.path == "/caixinha/enviar-dm":
-                    self._handle_caixinha_send_form()
-                    return
-                if parsed.path == "/caixinha/responder-comentario":
-                    self._handle_caixinha_comment_form()
-                    return
                 if parsed.path == "/webhook/chatwoot":
                     self._handle_webhook()
                     return
@@ -217,141 +206,21 @@ class BridgeHTTPServer:
                 if parsed.path in ("/login/code", "/login/tap", "/login/press", "/login/qr", "/login/email"):
                     self._handle_login_action(parsed.path)
                     return
+                if parsed.path == "/caixinha/enviar-dm":
+                    self._handle_caixinha_send(form=True)
+                    return
+                if parsed.path == "/caixinha/api/enviar-dm":
+                    self._handle_caixinha_send(form=False)
+                    return
+                if parsed.path == "/caixinha/configuracoes":
+                    self._handle_caixinha_settings()
+                    return
+                if parsed.path == "/caixinha/responder-comentario":
+                    self._handle_caixinha_reply_comment()
+                    return
                 self._send_json(404, {"error": "not_found"})
 
             # -- página de status ----------------------------------------
-
-            # -- caixinha (tela visual servida pela mesma ponte) -----------
-
-            def _caixinha_page_auth(self, parsed):
-                """Aceita cookie/Bearer ou ?token= uma vez (troca por cookie)."""
-                query = parse_qs(parsed.query)
-                token = self.config_status_token
-                given = (query.get("token") or [""])[0]
-                if token and given:
-                    if not hmac.compare_digest(given, token):
-                        self._send(401, "<h1>Não autorizado</h1>")
-                        return None
-                    clean = {k: v for k, v in query.items() if k != "token"}
-                    qs = urlencode(clean, doseq=True)
-                    self.send_response(303)
-                    self.send_header("Location", parsed.path + (f"?{qs}" if qs else ""))
-                    self.send_header(
-                        "Set-Cookie",
-                        f"ponte_status={self._cookie_value()}; Path=/; "
-                        "HttpOnly; SameSite=Strict; Max-Age=28800",
-                    )
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return None
-                if not self._status_token_ok():
-                    self._send(
-                        401,
-                        "<h1>Não autorizado</h1><p>Abra a página pelo link privado uma vez.</p>",
-                    )
-                    return None
-                return query
-
-            def _handle_caixinha_page(self, comments, parsed):
-                query = self._caixinha_page_auth(parsed)
-                if query is None:
-                    return
-                try:
-                    page = (
-                        render_caixinha_comments(service, query)
-                        if comments
-                        else render_caixinha_page(service, query)
-                    )
-                    self._send(200, page)
-                except Exception as exc:  # noqa: BLE001
-                    self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
-
-            def _handle_caixinha_events(self, parsed):
-                if not self._status_token_ok():
-                    self._send(
-                        401,
-                        json.dumps({"error": "unauthorized"}),
-                        "application/json; charset=utf-8",
-                    )
-                    return
-                params = parse_qs(parsed.query)
-                since_raw = (params.get("since") or [""])[0]
-                try:
-                    since = int(since_raw) if since_raw != "" else None
-                except ValueError:
-                    since = None
-                seq, eventos = service.dm_inbox.since(since)
-                self._send(
-                    200,
-                    json.dumps({"seq": seq, "eventos": eventos}, ensure_ascii=False),
-                    "application/json; charset=utf-8",
-                    {"Cache-Control": "no-store"},
-                )
-
-            def _handle_caixinha_send_api(self):
-                if not self._status_token_ok():
-                    self._send_json(401, {"ok": False, "erro": "não autorizado"})
-                    return
-                try:
-                    body = json.loads(self._read_body().decode("utf-8", "replace") or "{}")
-                except ValueError:
-                    body = {}
-                chat_id = str((body or {}).get("chat_id") or "").strip()
-                text = str((body or {}).get("text") or "").strip()
-                if not chat_id or not text:
-                    self._send_json(400, {"ok": False, "erro": "faltou a conversa ou o texto"})
-                    return
-                try:
-                    service.caixinha_send_dm(chat_id, text)
-                    self._send_json(200, {"ok": True})
-                except Exception as exc:  # noqa: BLE001
-                    self._send_json(
-                        200, {"ok": False, "erro": service._friendly_error(exc)}
-                    )
-
-            def _handle_caixinha_send_form(self):
-                if not self._status_token_ok():
-                    self._send(401, "<h1>Não autorizado</h1>")
-                    return
-                form = parse_qs(self._read_body().decode("utf-8", "replace"))
-                chat_id = (form.get("chat_id") or [""])[0].strip()
-                text = (form.get("text") or [""])[0].strip()
-                query = {"chat": chat_id} if chat_id else {}
-                if not chat_id or not text:
-                    query["erro"] = "selecione uma conversa e escreva o texto"
-                    self._redirect("/caixinha?" + urlencode(query))
-                    return
-                try:
-                    service.caixinha_send_dm(chat_id, text)
-                    query["aviso"] = "DM enviada"
-                except Exception as exc:  # noqa: BLE001
-                    query["erro"] = (
-                        f"Não consegui enviar a DM: {service._friendly_error(exc)}"
-                    )
-                self._redirect("/caixinha?" + urlencode(query))
-
-            def _handle_caixinha_comment_form(self):
-                if not self._status_token_ok():
-                    self._send(401, "<h1>Não autorizado</h1>")
-                    return
-                form = parse_qs(self._read_body().decode("utf-8", "replace"))
-                post_id = (form.get("post_id") or [""])[0].strip()
-                comment_id = (form.get("comment_id") or [""])[0].strip()
-                text = (form.get("text") or [""])[0].strip()
-                posts_limit = (form.get("posts") or ["1"])[0].strip()
-                query = {"posts": posts_limit}
-                if not post_id or not comment_id or not text:
-                    query["erro"] = "dados do comentário ou texto faltando"
-                else:
-                    try:
-                        service.caixinha_reply_comment(post_id, comment_id, text)
-                        query["aviso"] = "Resposta de comentário enviada"
-                    except Exception as exc:  # noqa: BLE001
-                        query["erro"] = (
-                            f"Não consegui responder o comentário: "
-                            f"{service._friendly_error(exc)}"
-                        )
-                self._redirect("/caixinha/comentarios?" + urlencode(query))
 
             def _handle_session_reload(self):
                 """POST /session/reload: recarrega sessao do login manual.
@@ -642,6 +511,190 @@ class BridgeHTTPServer:
                     self._redirect(f"/{suffix}{separator}{flag}")
                     return
                 self._redirect("/" + self._token_suffix())
+
+            # -- Caixinha visual unificada --------------------------------
+
+            def _caixinha_auth_or_401(self, api=False):
+                """Mesma autenticação da página de status (cookie/Bearer).
+
+                Token na URL é trocado uma vez por cookie HttpOnly e some
+                da URL, igual ao status.
+                """
+                parsed = urlparse(self.path)
+                query = parse_qs(parsed.query)
+                token = self.config_status_token
+                given = (query.get("token") or [""])[0]
+                if token and given:
+                    if hmac.compare_digest(given, token):
+                        clean = {k: v for k, v in query.items() if k != "token"}
+                        location = parsed.path + (
+                            "?" + urlencode(clean, doseq=True) if clean else ""
+                        )
+                        self.send_response(303)
+                        self.send_header("Location", location)
+                        self.send_header(
+                            "Set-Cookie",
+                            f"ponte_status={self._cookie_value()}; Path=/; "
+                            "HttpOnly; SameSite=Strict; Max-Age=28800",
+                        )
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                    else:
+                        self._send(401, "<h1>Não autorizado</h1>")
+                    return False
+                if not self._status_token_ok():
+                    if api:
+                        self._send_json(401, {"ok": False, "erro": "não autorizado"})
+                    else:
+                        self._send(
+                            401,
+                            "<h1>Não autorizado</h1>"
+                            "<p>Abra a página pelo link privado uma vez.</p>",
+                        )
+                    return False
+                return True
+
+            def _handle_caixinha_page(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                params = parse_qs(urlparse(self.path).query)
+                try:
+                    page = render_caixinha_page(params, service, caixinha_ui)
+                except Exception as exc:  # noqa: BLE001 - falha visível
+                    self._send(500, f"<h1>Erro na Caixinha</h1><pre>{_esc(exc)}</pre>")
+                    return
+                self._send(200, page)
+
+            def _handle_caixinha_comments(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                if not service.comments_enabled:
+                    # Só-DM: nenhuma varredura de comentários/vídeos.
+                    self._send(
+                        403,
+                        "<h1>Comentários desligados</h1>"
+                        "<p>A ponte está só em DM. "
+                        "<a href='/caixinha'>Voltar para a Caixinha</a></p>",
+                    )
+                    return
+                params = parse_qs(urlparse(self.path).query)
+                try:
+                    page = render_comments_page(params, service, caixinha_ui)
+                except Exception as exc:  # noqa: BLE001
+                    self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
+                    return
+                self._send(200, page)
+
+            def _handle_caixinha_events(self):
+                if not self._caixinha_auth_or_401(api=True):
+                    return
+                params = parse_qs(urlparse(self.path).query)
+                raw = (params.get("since") or [""])[0]
+                try:
+                    since = int(raw) if raw != "" else None
+                except ValueError:
+                    since = None
+                seq, eventos = service.caixinha_events(since)
+                self._send(
+                    200,
+                    json.dumps({"seq": seq, "eventos": eventos}, ensure_ascii=False),
+                    "application/json; charset=utf-8",
+                    headers={"Cache-Control": "no-store"},
+                )
+
+            def _handle_caixinha_send(self, form):
+                if not self._caixinha_auth_or_401(api=not form):
+                    return
+                body = self._read_body()
+                if form:
+                    data = parse_qs(body.decode("utf-8", "replace"))
+                    chat_id = (data.get("chat_id") or [""])[0]
+                    text = (data.get("text") or [""])[0]
+                    client_id = (data.get("client_id") or [""])[0]
+                else:
+                    try:
+                        payload = json.loads(body or b"{}")
+                    except ValueError:
+                        payload = {}
+                    if not isinstance(payload, dict):
+                        payload = {}
+                    chat_id = payload.get("chat_id") or ""
+                    text = payload.get("text") or ""
+                    client_id = payload.get("client_id") or ""
+                result = service.send_dm_from_caixinha(chat_id, text, client_id)
+                if not form:
+                    self._send_json(200 if result.get("ok") else 502, result)
+                    return
+                query = {}
+                if chat_id:
+                    query["chat"] = str(chat_id)
+                if result.get("ok"):
+                    query["aviso"] = "DM enviada"
+                else:
+                    query["erro"] = f"Não consegui enviar a DM: {result.get('erro')}"
+                self._redirect("/caixinha/?" + urlencode(query))
+
+            def _handle_caixinha_settings(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                try:
+                    service.update_caixinha_settings(
+                        enter_to_send=(form.get("enter_to_send") or [""])[0] == "1",
+                        auto_enabled=(form.get("auto_message_enabled") or [""])[0] == "1",
+                        auto_text=(form.get("auto_message_text") or [""])[0],
+                    )
+                except ValueError as exc:
+                    self._redirect(
+                        "/caixinha/?" + urlencode({"erro": str(exc)})
+                    )
+                    return
+                self._redirect(
+                    "/caixinha/?" + urlencode({"aviso": "Configurações salvas"})
+                )
+
+            def _handle_caixinha_reply_comment(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                posts_limit = (form.get("posts") or ["1"])[0]
+                if not service.comments_enabled:
+                    self._redirect(
+                        "/caixinha/?" + urlencode({
+                            "erro": "Comentários desligados — a ponte está só em DM."
+                        })
+                    )
+                    return
+                post_id = (form.get("post_id") or [""])[0].strip()
+                comment_id = (form.get("comment_id") or [""])[0].strip()
+                text = (form.get("text") or [""])[0].strip()
+                query = {"posts": posts_limit}
+                if not post_id or not comment_id or not text:
+                    query["erro"] = "dados do comentário ou texto faltando"
+                elif len(text) > 150:
+                    query["erro"] = (
+                        f"resposta tinha {len(text)} caracteres; o TikTok só "
+                        "aceita até 150 em comentário"
+                    )
+                else:
+                    try:
+                        service._send_begin()
+                        try:
+                            service.tiktok.reply_comment(post_id, comment_id, text)
+                        finally:
+                            service._send_end()
+                        service.counters["enviada"] += 1
+                        service.last_send_at = service._now()
+                        query["aviso"] = "Resposta de comentário enviada"
+                    except Exception as exc:  # noqa: BLE001 - falha visível
+                        service.counters["erro"] += 1
+                        service.last_error = str(exc)
+                        service._guard_logged_out(exc, "caixinha-comentario")
+                        query["erro"] = (
+                            "Não consegui responder o comentário: "
+                            f"{service._friendly_error(exc)}"
+                        )
+                self._redirect("/caixinha/comentarios?" + urlencode(query))
 
             # -- cadastro da caixa (endpoint do Chatwoot) ----------------
 
@@ -1346,6 +1399,7 @@ button:disabled, input:disabled {{ opacity: 0.6; cursor: wait; }}
 <body>
 <main>
 <h1>TikTok — ponte para o Chatwoot</h1>
+<nav style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px"><a class="refresh" href="/">1 · Principal</a><a class="refresh" href="/caixinha?aba=dms">2 · DMs</a><a class="refresh" href="/caixinha?aba=configuracoes">3 · Configurações</a><a class="refresh" href="/caixinha?aba=comentarios">4 · Comentários</a></nav>
 <section class="card">
 <p><strong>{state_text}</strong>{f" ({status})" if status else ""}</p>
 {f"<p>Conta: @{username}</p>" if username else ""}

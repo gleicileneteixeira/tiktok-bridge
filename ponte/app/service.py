@@ -357,9 +357,19 @@ class BridgeService:
             self.note("TikTok pediu verificação — veja a página de status")
             return
         if event == "messages.upsert":
+            if self.guard.allow_query():
+                self.guard.mark_authenticated_read(process="ponte-listener")
             chat = (payload or {}).get("chat") or {}
             for message in (payload or {}).get("messages") or []:
                 self.handle_dm_message(chat, message)
+            return
+        if event == "chats.update":
+            # O listener do TikSocket relê as conversas a cada ~25s; cada
+            # rodada bem-sucedida é leitura autenticada de verdade. Sem
+            # isso o status expirava em 10 min parado e a página pedia QR
+            # mesmo com a sessão aberta.
+            if self.guard.allow_query():
+                self.guard.mark_authenticated_read(process="ponte-listener")
             return
         # comments.upsert só existe para comentários feitos por nós mesmos.
         # Comentários de outras pessoas chegam pelo poll de 5 min.

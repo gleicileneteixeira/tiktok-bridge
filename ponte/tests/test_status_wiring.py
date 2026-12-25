@@ -83,6 +83,15 @@ class TestWiring(unittest.TestCase):
         self.assertIn("retomada_manual", events)
         self.assertIn("volume", events)
 
+    def test_chats_update_do_listener_prova_sessao(self):
+        service, _tiktok, _ = _service()
+        self.assertEqual(service.status_text(), "Desconhecido")
+        service.handle_event("chats.update", [])
+        self.assertEqual(service.status_text(), "Conectado")
+        service.guard.on_logged_out(process="teste")
+        service.handle_event("chats.update", [])
+        self.assertEqual(service.status_text(), "Desconectado")
+
 
 if __name__ == "__main__":
     unittest.main()

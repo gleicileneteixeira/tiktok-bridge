@@ -280,7 +280,9 @@ class BridgeHTTPServer:
                 self._send(
                     200,
                     render_status_page(
-                        service, view, self._token_suffix(), notice=notice
+                        service, view, self._token_suffix(), notice=notice,
+                        lista=(query.get("lista") or [""])[0],
+                        filtro=(query.get("filtro") or ["todas"])[0],
                     ),
                 )
 
@@ -775,7 +777,7 @@ class BridgeHTTPServer:
         server.serve_forever()
 
 
-def render_status_page(service, view, token_suffix, notice=None):
+def render_status_page(service, view, token_suffix, notice=None, lista="", filtro="todas"):
     """Página simples, pensada para abrir no celular (é por ela que o QR é
     escaneado). Sem dependência externa; o JavaScript embutido só mostra
     o código sendo digitado e o estado do envio (verificando/sucesso/
@@ -943,6 +945,12 @@ def render_status_page(service, view, token_suffix, notice=None):
             "TikTok Lite no Chatwoot; o cadastro é automático.</p>"
         )
     counters = service.counters
+    lista_html=""
+    if lista in ("recebidas","enviadas"):
+        if filtro not in ("todas","respondidas","nao_respondidas"): filtro="todas"
+        items=service.message_list(lista,filtro) if hasattr(service,"message_list") else []
+        rows="".join(f"<li><strong>{_esc(x.get('name') or x.get('chat_id'))}</strong> · {_esc(x.get('at'))}<br>{_esc(x.get('text'))}<br><em>{'Respondida' if x.get('respondida') else 'Não respondida'}</em></li>" for x in items) or "<li>Nenhuma mensagem nessa lista ainda.</li>"
+        lista_html=f"""<section class="card"><h2>{'Recebidas' if lista=='recebidas' else 'Enviadas'}</h2><p><a class="refresh" href="/?lista={lista}&filtro=todas">Todas</a> <a class="refresh" href="/?lista={lista}&filtro=respondidas">Respondidas</a> <a class="refresh" href="/?lista={lista}&filtro=nao_respondidas">Não respondidas</a></p><ul class="log">{rows}</ul></section>"""
     lines = "".join(f"<li>{_esc(line)}</li>" for line in reversed(service.recent_lines))
     notice_html = (
         f'<p class="code-status ok">{_esc(notice)}</p>' if notice else ""
@@ -1419,15 +1427,16 @@ button:disabled, input:disabled {{ opacity: 0.6; cursor: wait; }}
 <section class="card">
 <h2>Números</h2>
 <ul>
-<li>DMs recebidas: {counters["dm_recebida"]}</li>
+<li><a href="/?lista=recebidas">DMs recebidas: {counters["dm_recebida"]} — ver</a></li>
 <li>Comentários recebidos: {counters["comentario_recebido"]}</li>
-<li>Respostas enviadas: {counters["enviada"]}</li>
+<li><a href="/?lista=enviadas">Respostas enviadas: {counters["enviada"]} — ver</a></li>
 <li>Erros: {counters["erro"]}</li>
 <li>Última DM: {_esc(service.last_dm_at or "-")}</li>
 <li>Último comentário: {_esc(service.last_comment_at or "-")}</li>
 <li>Último envio: {_esc(service.last_send_at or "-")}</li>
 </ul>
 </section>
+{lista_html}
 <section class="card">
 <h2>Últimos eventos</h2>
 <ul class="log">{lines or "<li>Nada ainda.</li>"}</ul>

@@ -77,6 +77,9 @@ class BridgeService:
             "erro": 0,
         }
         self.recent_lines = deque(maxlen=100)
+        self._message_ledger=[]
+        self._ledger_lock=threading.Lock()
+        self._ledger_seq=0
         self.last_qr = None
         self.last_prompt = None
         # Último estado/vista do login: serve para não reinjetar QR ou
@@ -303,6 +306,26 @@ class BridgeService:
             return self._caixinha_seq, [
                 item for item in self._caixinha_items if item["seq"] > since
             ]
+
+    def record_message(self,direction,chat_id,text,name=""):
+        with self._ledger_lock:
+            self._ledger_seq+=1
+            self._message_ledger.append({"seq":self._ledger_seq,"direction":direction,"chat_id":str(chat_id or ""),"name":str(name or ""),"text":str(text or ""),"at":self._now()})
+            self._message_ledger=self._message_ledger[-500:]
+    def message_list(self,direction="recebidas",filtro="todas"):
+        with self._ledger_lock: items=[dict(x) for x in self._message_ledger]
+        sent_seq={}
+        for x in items:
+            if x["direction"]=="enviada": sent_seq[x["chat_id"]]=max(sent_seq.get(x["chat_id"],0),x["seq"])
+        out=[]
+        want="recebida" if direction=="recebidas" else "enviada"
+        for x in reversed(items):
+            if x["direction"]!=want: continue
+            x["respondida"]=sent_seq.get(x["chat_id"],0)>x["seq"] if want=="recebida" else True
+            if filtro=="respondidas" and not x["respondida"]: continue
+            if filtro=="nao_respondidas" and x["respondida"]: continue
+            out.append(x)
+        return out
 
     def send_dm_from_caixinha(self, chat_id, text, client_id, _auto=False):
         """Envio do painel pela MESMA fila/trava do Chatwoot.
@@ -832,6 +855,7 @@ class BridgeService:
             chatwoot_id = created.get("id") if isinstance(created, dict) else None
             self.store.mark_delivered("dm", msg_id, chatwoot_id)
             self.counters["dm_recebida"] += 1
+            self.record_message("recebida",chat_id,text,peer)
             self.last_dm_at = self._now()
             self.note(f"DM entregue no Chatwoot (chat {chat_id}, msg {msg_id})")
         except Exception as exc:  # noqa: BLE001 - tenta de novo na próxima sincronização
@@ -1197,6 +1221,7 @@ class BridgeService:
                 # pode virar aviso de erro nem retry (duplicaria).
                 pending = isinstance(result, dict) and bool(result.get("pending"))
                 self.counters["enviada"] += 1
+                self.record_message("enviada",chat_id,content)
                 self.last_send_at = self._now()
                 self.guard.log_outbound(
                     "envio_entregue", tentativa=attempt, message_id=message_id,

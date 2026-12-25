@@ -91,6 +91,21 @@ class TestEnvioDm(unittest.TestCase):
         dockerfile = open(os.path.join(root, "tiksocket/Dockerfile")).read()
         self.assertIn("0003-envio-dm-sem-typing-lento.patch", dockerfile)
 
+    def test_patch_0007_reabre_conversa_no_envio(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        patch = open(os.path.join(
+            root, "tiksocket/patches/0007-reabre-conversa-no-envio.patch")).read()
+        self.assertIn("page = await self._page()", patch)
+        self.assertIn("dm open failed (try %s)", patch)
+        self.assertIn("await self._reset()", patch)
+        self.assertNotIn("+                await self._open_inbox(fresh=True)", patch)
+        dockerfile = open(os.path.join(root, "tiksocket/Dockerfile")).read()
+        self.assertIn("0007-reabre-conversa-no-envio.patch", dockerfile)
+        self.assertLess(
+            dockerfile.index("0006-sessao-nova-contexto-limpo.patch"),
+            dockerfile.index("0007-reabre-conversa-no-envio.patch"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

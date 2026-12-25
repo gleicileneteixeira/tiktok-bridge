@@ -1,0 +1,43 @@
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+index 5819c8e..277f611 100644
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -224,25 +224,33 @@ class Messenger:
+                      avatar=row["avatar"], peer_id=parse.peer_of(row["id"], me_id)) for row in parse.chats(raw)]
+ 
+     async def _open_chat(self, chat_id: str) -> None:
+-        page = self.page
+-        target = page.locator(f'[data-conv-id="{chat_id}"]').first
+         for attempt in range(TRIES):
++            page = await self._page()
++            target = page.locator(f'[data-conv-id="{chat_id}"]').first
+             await self._dismiss()
+             if not await target.count():
+                 await self._scroll_find(chat_id)
+             if not await target.count():
+                 if attempt == TRIES - 1:
++                    await snapshot(page, self.auth.debug_folder(), "dm-open-error.png")
+                     raise NotFound(f"chat {chat_id} not found")
+-                await self._open_inbox(fresh=True)
++                await self._reset()
+                 continue
+             try:
+                 await human.click(target, timeout=8000)
+                 await page.locator(LIST).first.wait_for(timeout=15000)
+                 await page.wait_for_timeout(1200)
+                 return
+-            except Exception:
++            except Exception as exc:
++                log.warning("dm open failed (try %s): %s", attempt + 1, type(exc).__name__)
++                if attempt == TRIES - 1:
++                    await snapshot(page, self.auth.debug_folder(), "dm-open-error.png")
++                    break
+                 await page.wait_for_timeout(1500 * (attempt + 1))
+-        await snapshot(page, self.auth.debug_folder(), "dm-open-error.png")
++                # Descarta pagina/contexto presos (overlay, lista velha,
++                # tela em outro estado) e reabre a caixa do zero: so
++                # esperar na mesma tela repetia a mesma falha.
++                await self._reset()
+         raise Unavailable("could not open chat")
+ 
+     async def _scroll_find(self, chat_id: str) -> None:

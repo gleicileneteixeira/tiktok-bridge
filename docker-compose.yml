@@ -127,13 +127,6 @@ services:
         - "traefik.http.routers.tiktok-ponte.middlewares=sslheader@docker"
         - "traefik.http.services.tiktok-ponte.loadbalancer.server.port=8080"
         - "traefik.http.services.tiktok-ponte.loadbalancer.passHostHeader=true"
-        # A caixinha agora e a mesma ponte (mesmo processo/robô): o host
-        # dela aponta para o mesmo serviço/porta 8080, sem container extra.
-        - "traefik.http.routers.tiktok-caixinha.rule=Host(`${CAIXINHA_HOSTNAME:-caixinha.bigcreditos.com.br}`)"
-        - "traefik.http.routers.tiktok-caixinha.entrypoints=websecure"
-        - "traefik.http.routers.tiktok-caixinha.tls.certresolver=letsencryptresolver"
-        - "traefik.http.routers.tiktok-caixinha.middlewares=sslheader@docker"
-        - "traefik.http.routers.tiktok-caixinha.service=tiktok-ponte"
 
 volumes:
   # Volumes externos: precisam ser criados antes, no Portainer

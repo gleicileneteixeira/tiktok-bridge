@@ -737,6 +737,18 @@ class BridgeService:
             self._stop.wait(backoff)
             backoff = min(backoff * 2, 60)
 
+    def watchdog_loop(self, interval_seconds=60):
+        """Mantém a escuta viva sem depender de aba/painel aberto.
+
+        A página aberta recarregava e chamava chats()/login_state(),
+        acordando o listener do TikSocket; sem aba, nada chamava e as
+        DMs paravam até reabrir. Esta vigia de fundo faz o mesmo resync
+        coalescido a cada minuto, respeitando logged_out e envio ativo.
+        """
+        while not self._stop.wait(interval_seconds):
+            if self.guard.allow_query() and self._sends_active == 0:
+                self.resync()
+
     def handle_event(self, event, payload):
         if event == "_connected":
             self.connection = "aberto"

@@ -56,6 +56,7 @@ def main():
         service.note(f"TikSocket não respondeu na largada ({exc}); tentando reconectar.")
 
     threading.Thread(target=service.sse_loop, name="sse", daemon=True).start()
+    threading.Thread(target=service.watchdog_loop, name="vigia-dm", daemon=True).start()
     if config.comments_enabled:
         threading.Thread(target=service.comment_loop, name="comentarios", daemon=True).start()
     else:

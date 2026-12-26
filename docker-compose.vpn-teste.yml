@@ -1,0 +1,136 @@
+# TESTE — VPN só no robô (TikSocket), sem tocar na produção.
+#
+# Desenho aprovado pela Gleice em 2026-12-26 (plano em
+# workspace/proactivity/robo-vpn-so-ele-2026-12-26/):
+# - Só o contêiner do robô (tiksocket) sai pela VPN: ele compartilha a
+#   rede do contêiner "vpn" (network_mode: service:vpn) e não tem rede
+#   própria. Ponte e o resto da VPS continuam saindo como hoje.
+# - Trava anti-vazamento: o firewall do gluetun (killswitch) bloqueia
+#   qualquer saída fora do túnel. Se a VPN cair, o robô fica SEM
+#   internet — nunca sai pelo IP da VPS (Bavária).
+# - VPN brasileira com IP fixo: endpoint WireGuard no Brasil e IP de
+#   saída dedicado/fixo. Conferir com vpn-teste/conferir-saida.sh
+#   ANTES de qualquer login (passo 3 do plano).
+# - Volumes e rede são de TESTE, separados da produção e do robô de
+#   casa. Nada aqui faz login sozinho: subir a stack não loga no
+#   TikTok; login é passo manual posterior, um robô por vez.
+#
+# Uso (na VPS, pasta separada de teste, nunca na stack de produção):
+#   cp .env.example .env   # preencher VPN_* e segredos de TESTE
+#   docker compose -f docker-compose.vpn-teste.yml up -d
+#   ./vpn-teste/conferir-saida.sh
+#
+# Derrubar o teste (preserva volumes):
+#   docker compose -f docker-compose.vpn-teste.yml down
+
+services:
+  # Portinha de saída só do robô. Nenhum outro serviço usa esta rede
+  # para sair: a ponte só fala com o robô por dentro (vpn:8787).
+  vpn:
+    image: qmcgaw/gluetun:latest
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      # WireGuard "custom": serve para VPN brasileira com IP fixo
+      # (servidor dedicado no Brasil) sem amarrar num provedor só.
+      VPN_SERVICE_PROVIDER: custom
+      VPN_TYPE: wireguard
+      WIREGUARD_ENDPOINT_IP: ${VPN_WG_ENDPOINT_IP:?defina o endpoint WireGuard no Brasil}
+      WIREGUARD_ENDPOINT_PORT: ${VPN_WG_ENDPOINT_PORT:-51820}
+      WIREGUARD_PUBLIC_KEY: ${VPN_WG_PUBLIC_KEY:?defina a chave publica WireGuard}
+      WIREGUARD_PRIVATE_KEY: ${VPN_WG_PRIVATE_KEY:?defina a chave privada WireGuard}
+      WIREGUARD_PRESHARED_KEY: ${VPN_WG_PRESHARED_KEY:-}
+      WIREGUARD_ADDRESSES: ${VPN_WG_ADDRESSES:?defina o endereco WireGuard do cliente}
+      # Trava anti-vazamento (killswitch): sem túnel, sem saída.
+      FIREWALL: "on"
+      # A ponte alcança a API do robô (8787) pela rede interna de teste;
+      # só essa porta e só essa sub-rede são liberadas no firewall.
+      FIREWALL_INPUT_PORTS: "8787"
+      FIREWALL_OUTBOUND_SUBNETS: 172.31.77.0/24
+      TZ: America/Sao_Paulo
+    networks:
+      - rede-teste
+    healthcheck:
+      test: ["CMD", "/gluetun-entrypoint", "healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
+
+  # O robô. Sem "networks" nem "ports" próprios: a única rede dele é a
+  # do contêiner vpn. Se a VPN cair, ele não tem outra porta de saída.
+  tiksocket:
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:${IMAGE_TAG:-fix-status-conexao-real}
+    restart: unless-stopped
+    network_mode: "service:vpn"
+    depends_on:
+      vpn:
+        condition: service_started
+    environment:
+      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN:?defina um token de teste}
+      TIKSOCKET_KEY: ${TIKSOCKET_KEY:?defina a chave Fernet de teste}
+      TIKSOCKET_TZ: America/Sao_Paulo
+      TZ: America/Sao_Paulo
+      LANG: pt_BR.UTF-8
+    volumes:
+      - vpn-teste-tiktok-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  # A ponte NÃO usa a VPN: sai pela rede normal, como hoje. Só fala
+  # com o robô por dentro da rede de teste (vpn:8787, onde o robô
+  # escuta por compartilhar a rede do contêiner vpn).
+  ponte:
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-fix-status-conexao-real}
+    restart: unless-stopped
+    environment:
+      TIKSOCKET_URL: http://vpn:8787
+      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN:?defina um token de teste}
+      TIKTOK_ACCOUNT: ${TIKTOK_ACCOUNT:-default}
+      CHATWOOT_URL: ${CHATWOOT_URL:-https://atender.bigcreditos.com.br}
+      CHATWOOT_INBOX_IDENTIFIER: ${CHATWOOT_INBOX_IDENTIFIER:-}
+      CHATWOOT_WEBHOOK_SECRET: ${CHATWOOT_WEBHOOK_SECRET:-}
+      BRIDGE_HOST: 0.0.0.0
+      BRIDGE_PORT: 8080
+      BRIDGE_STATUS_TOKEN: ${BRIDGE_STATUS_TOKEN:?defina um token de status de teste}
+      BRIDGE_MASTER_KEY: ${BRIDGE_MASTER_KEY:-}
+      BRIDGE_DATA_DIR: /data
+      COMMENTS_ENABLED: "false"
+      LOG_LEVEL: INFO
+      CAIXINHA_ENTER_TO_SEND: "true"
+      # Automática desligada no teste: nada dispara sem ordem dela.
+      AUTO_MESSAGE_ENABLED: "false"
+      TZ: America/Sao_Paulo
+    volumes:
+      - vpn-teste-ponte-data:/data
+    networks:
+      - rede-teste
+    # Só localhost: o painel de teste não fica exposto na internet.
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      tiksocket:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  vpn-teste-tiktok-data:
+  vpn-teste-ponte-data:
+
+networks:
+  rede-teste:
+    ipam:
+      config:
+        - subnet: 172.31.77.0/24

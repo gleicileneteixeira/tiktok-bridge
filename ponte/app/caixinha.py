@@ -51,9 +51,10 @@ header { position:sticky; top:0; z-index:50; padding:14px 22px;
   display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
 .brand { display:flex; gap:12px; align-items:center; margin-right:auto; }
 .brand-mark { width:44px; height:44px; flex:0 0 44px; border-radius:13px;
-  display:flex; align-items:center; justify-content:center; font-size:24px;
-  font-weight:800; color:#fff; background:var(--grad);
-  box-shadow:0 6px 22px rgba(139,92,246,.45), 3px 3px 0 rgba(37,244,238,.55); }
+  display:flex; align-items:center; justify-content:center;
+  color:#fff; background:#000; border:1px solid #2b2b33;
+  box-shadow:0 6px 22px rgba(0,0,0,.5); }
+.tiktok-logo { width:27px; height:27px; display:block; flex:0 0 auto; }
 h1 { font-size:19px; margin:0; letter-spacing:-.01em; }
 .brand-sub { margin:1px 0 0; font-size:12.5px; color:var(--muted); }
 h2 { font-size:17px; margin:0; letter-spacing:-.01em; }
@@ -66,7 +67,8 @@ main.narrow { max-width:820px; }
   border:1px solid var(--line); border-radius:18px; padding:20px; margin-bottom:18px;
   box-shadow:0 14px 38px rgba(0,0,0,.42); }
 .card::before { content:""; position:absolute; inset:0 0 auto; height:3px;
-  border-radius:18px 18px 0 0; background:var(--grad); opacity:.85; }
+  border-radius:18px 18px 0 0; background:var(--grad); opacity:.85;
+  pointer-events:none; }
 .card-head { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-start;
   justify-content:space-between; margin-bottom:14px; }
 .card-sub { margin:3px 0 0; font-size:13px; color:var(--muted); }
@@ -91,12 +93,25 @@ a.badge:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
 .banner { padding:12px 15px; border-radius:12px; margin-bottom:14px; font-size:14px; }
 .banner.ok { background:rgba(52,211,153,.12); color:#a4f0bd; border:1px solid rgba(52,211,153,.5); }
 .banner.err { background:rgba(251,113,133,.12); color:#ffb3b8; border:1px solid rgba(251,113,133,.5); }
-.grid { display:grid; grid-template-columns:300px 1fr; gap:18px; align-items:start; }
-@media (max-width:760px) { .grid { grid-template-columns:1fr; } }
-.chat { display:flex; align-items:center; gap:11px; padding:11px 12px;
+.grid { display:grid; grid-template-columns:minmax(0,300px) minmax(0,1fr);
+  gap:18px; align-items:start; }
+.grid > * { min-width:0; }
+@media (max-width:760px) { .grid { grid-template-columns:minmax(0,1fr); } }
+/* Lista de DMs: a linha inteira e clicavel e nada fica por cima dela.
+   Filhos do link nao recebem o clique (quem recebe e o proprio link),
+   a lista rola por dentro e fica acima da coluna de mensagens. */
+.chat-list { position:relative; z-index:2; max-height:580px;
+  overflow-y:auto; padding:2px 4px 2px 2px; }
+.msgs-col { position:relative; z-index:1; min-width:0; }
+.chat { position:relative; z-index:1; display:flex; align-items:center;
+  gap:11px; width:100%; min-height:58px; padding:11px 12px;
   border-radius:13px; color:var(--text); margin-bottom:8px; font-weight:600;
-  border:1px solid var(--line); background:rgba(19,27,48,.72); }
+  border:1px solid var(--line); background:rgba(19,27,48,.72);
+  cursor:pointer; touch-action:manipulation;
+  -webkit-tap-highlight-color:rgba(139,92,246,.35); }
+.chat > * { pointer-events:none; }
 .chat:hover { text-decoration:none; border-color:var(--blue); }
+.chat:focus-visible { outline:3px solid var(--cyan); outline-offset:2px; }
 .chat.active { border-color:var(--violet);
   background:linear-gradient(120deg,rgba(47,125,246,.24),rgba(254,44,85,.16)); }
 .avatar { width:38px; height:38px; flex:0 0 38px; border-radius:50%;
@@ -141,8 +156,9 @@ button.robot-toggle.on { background:#2a1626; color:#ffb3b8;
 .empty { text-align:center; padding:26px 16px; color:var(--muted);
   border:1px dashed #33436a; border-radius:14px; background:rgba(7,10,20,.45); }
 .empty .empty-icon { display:flex; width:48px; height:48px; margin:0 auto 10px;
-  border-radius:50%; align-items:center; justify-content:center; font-size:23px;
-  color:#fff; background:var(--grad); }
+  border-radius:50%; align-items:center; justify-content:center;
+  color:#fff; background:#000; border:1px solid #2b2b33; }
+.empty .empty-icon .tiktok-logo { width:29px; height:29px; }
 .empty p { margin:0; }
 .comment { border:1px solid var(--line); border-radius:15px; padding:15px;
   margin-bottom:12px; background:rgba(9,13,26,.72); }
@@ -168,6 +184,9 @@ a.stat:hover { text-decoration:none; border-color:var(--violet); color:#fff; }
   background:#182238; color:#c3d2ec; font-weight:650; font-size:13.5px; }
 .chip:hover { text-decoration:none; color:#fff; }
 .chip.active { background:var(--grad); color:#fff; border-color:transparent; }
+.log-wrap { max-height:540px; overflow-y:auto; padding:4px 14px;
+  background:rgba(7,10,20,.66); border:1px solid var(--line);
+  border-radius:14px; }
 .log { list-style:none; padding:0; margin:0; font-size:13.5px; }
 .log li { position:relative; padding:9px 0 9px 20px; color:#d6deee;
   border-top:1px solid rgba(38,50,77,.7); overflow-wrap:anywhere; }
@@ -212,10 +231,12 @@ button:disabled, input:disabled { opacity:.6; cursor:wait; }
 .puzzle-position { font-weight:700; font-size:1.05rem; color:#fff; }
 /* Pop-up de DM nova: mesmo desenho do painel. */
 .popup-inbox { position:fixed; right:12px; bottom:12px; z-index:9999;
+  pointer-events:none;
   display:flex; flex-direction:column; gap:10px;
   width:min(380px,calc(100vw - 24px));
   max-height:calc(100dvh - 24px); overflow-y:auto; }
-.popup { background:linear-gradient(165deg,#16203a,#0d1326);
+.popup { pointer-events:auto;
+  background:linear-gradient(165deg,#16203a,#0d1326);
   border:1px solid var(--violet); border-radius:16px; padding:15px;
   box-shadow:0 16px 44px rgba(0,0,0,.6), 0 0 0 1px rgba(37,244,238,.18); }
 .popup-head { display:flex; justify-content:space-between; gap:8px;
@@ -277,10 +298,60 @@ def _esc(value):
     return html.escape(str(value if value is not None else ""))
 
 
+# Simbolo real do TikTok: a nota oficial com as copias ciano
+# (#25F4EE) e vermelha (#FE2C55) deslocadas atras da branca, sobre
+# preto como no aplicativo. Nada de nota musical generica.
+_TIKTOK_PATH = (
+    "M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 "
+    "0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13"
+    "V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 "
+    "0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 "
+    "1-1-.1z"
+)
+
+
+def _tiktok_icon_html():
+    return (
+        "<svg class='tiktok-logo' viewBox='0 0 24 24' "
+        "aria-hidden='true' focusable='false'>"
+        f"<path transform='translate(-.8,.8)' fill='#25F4EE' "
+        f"d='{_TIKTOK_PATH}'/>"
+        f"<path transform='translate(.8,-.8)' fill='#FE2C55' "
+        f"d='{_TIKTOK_PATH}'/>"
+        f"<path fill='#fff' d='{_TIKTOK_PATH}'/></svg>"
+    )
+
+
+FAVICON_LINK = (
+    "<link rel='icon' href=\"data:image/svg+xml,"
+    "%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E"
+    "%3Crect width='24' height='24' rx='5' fill='%23000'/%3E"
+    "%3Cpath transform='translate(1.2,1.2) scale(.9)' fill='%2325F4EE' "
+    "d='M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 "
+    "0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13"
+    "V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 "
+    "0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 "
+    "1-1-.1z'/%3E"
+    "%3Cpath transform='translate(2.6,2.6) scale(.9)' fill='%23FE2C55' "
+    "d='M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 "
+    "0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13"
+    "V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 "
+    "0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 "
+    "1-1-.1z'/%3E"
+    "%3Cpath transform='translate(1.9,1.9) scale(.9)' fill='%23fff' "
+    "d='M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 "
+    "0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64 2.93 2.93 0 0 1 .88.13"
+    "V9.4a6.84 6.84 0 0 0-1-.05A6.33 6.33 0 0 0 5 20.1a6.34 6.34 0 "
+    "0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 "
+    "1-1-.1z'/%3E%3C/svg%3E\">"
+)
+
+
 def _brand_html(title, subtitle):
     return (
-        "<div class='brand'><span class='brand-mark' aria-hidden='true'>"
-        "♪</span><div>"
+        "<div class='brand'><span class='brand-mark' "
+        "role='img' aria-label='TikTok'>"
+        + _tiktok_icon_html() + "</span><div>"
         f"<h1>{_esc(title)}</h1>"
         f"<p class='brand-sub'>{_esc(subtitle)}</p>"
         "</div></div>"
@@ -313,7 +384,8 @@ def _robot_button_html(enabled, voltar):
 
 def _empty_html(text):
     return ("<div class='empty'><span class='empty-icon' "
-            f"aria-hidden='true'>♪</span><p>{_esc(text)}</p></div>")
+            "aria-hidden='true'>" + _tiktok_icon_html()
+            + f"</span><p>{_esc(text)}</p></div>")
 
 
 def _client():
@@ -594,7 +666,7 @@ def _render_page(params):
     chats = []
     chats_error = ""
     try:
-        chats = UI.chats(force=True)
+        chats = UI.chats(force=not selected_chat)
     except Exception as exc:  # noqa: BLE001
         chats_error = _friendly_error(exc)
     if not selected_chat and chats:
@@ -616,7 +688,7 @@ def _render_page(params):
     parts = []
     parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
     parts.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
-    parts.append("<title>Caixinha — TikTok</title>")
+    parts.append("<title>Caixinha — TikTok</title>" + FAVICON_LINK)
     parts.append(f"<style>{_STYLE}</style></head><body>")
     parts.append("<header>" + _brand_html(
         "Caixinha — TikTok", "Motor TikTok · mensagens diretas"))
@@ -644,7 +716,7 @@ def _render_page(params):
         "Escolha uma conversa e responda por aqui ou pelo ATTO."))
     if chats_error:
         parts.append(f"<div class='banner err'>Não consegui listar as conversas: {_esc(chats_error)}</div>")
-    parts.append("<div class='grid'><div>")
+    parts.append("<div class='grid'><div class='chat-list'>")
     if not chats:
         parts.append(_empty_html("Nenhuma conversa de DM encontrada."))
     for chat in chats:
@@ -655,10 +727,12 @@ def _render_page(params):
         active = " active" if chat_id == selected_chat else ""
         unread = f"<span class='unread'>{_esc(chat.get('unread'))}</span>" if chat.get("unread") else ""
         q = urllib.parse.urlencode({"chat": chat_id})
+        current = " aria-current='true'" if active else ""
         parts.append(
-            f"<a class='chat{active}' href='/?{q}'>{_avatar_html(name)}"
+            f"<a class='chat{active}'{current} href='/?{q}'>"
+            f"{_avatar_html(name)}"
             f"<span class='chat-name'>{_esc(name)}</span>{unread}</a>")
-    parts.append("</div><div>")
+    parts.append("</div><div class='msgs-col'>")
     if selected_chat:
         parts.append(f"<div class='msgs'>")
         if messages_error:
@@ -734,7 +808,7 @@ def _render_comments_page(params):
     parts = []
     parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
     parts.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
-    parts.append("<title>Comentários — Caixinha</title>")
+    parts.append("<title>Comentários — Caixinha</title>" + FAVICON_LINK)
     parts.append(f"<style>{_STYLE}</style></head><body>")
     parts.append("<header>" + _brand_html(
         "Comentários recentes", "Motor TikTok · comentários dos vídeos"))
@@ -829,6 +903,28 @@ def _tabs_html(active):
     return "".join(parts)
 
 
+def _chat_click_script():
+    # Clique na conversa: marca a escolhida na hora (sem impedir a
+    # navegacao) e rola a lista ate a conversa aberta, para a pessoa
+    # ver onde esta e conseguir clicar na de baixo sem sorte.
+    return (
+        "<script>(function(){"
+        "var list=document.querySelector('.chat-list');"
+        "if(!list)return;"
+        "list.addEventListener('click',function(e){"
+        "var a=e.target.closest?e.target.closest('a.chat'):null;"
+        "if(!a||!list.contains(a))return;"
+        "list.querySelectorAll('a.chat.active').forEach(function(x){"
+        "x.classList.remove('active');x.removeAttribute('aria-current');});"
+        "a.classList.add('active');a.setAttribute('aria-current','true');"
+        "});"
+        "var active=list.querySelector('a.chat.active');"
+        "if(active&&active.scrollIntoView){"
+        "active.scrollIntoView({block:'nearest'});}"
+        "})();</script>"
+    )
+
+
 def _enter_script(enter_to_send):
     return (
         "<script>var ENTER_TO_SEND="
@@ -897,7 +993,7 @@ def render_caixinha_page(params, service=None, ui=None):
     parts = [
         "<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>",
         "<meta name='viewport' content='width=device-width, initial-scale=1'>",
-        "<title>Caixinha — TikTok</title>",
+        "<title>Caixinha — TikTok</title>" + FAVICON_LINK,
         f"<style>{_STYLE}</style></head><body>",
         "<header>" + _brand_html(
             "Caixinha — TikTok", "Motor TikTok · painel do robô"),
@@ -1179,7 +1275,7 @@ def render_caixinha_page(params, service=None, ui=None):
         chats, chats_error = [], ""
         if robot_enabled:
             try:
-                chats = ui.chats(force=True)
+                chats = ui.chats(force=not selected_chat)
             except Exception as exc:  # noqa: BLE001
                 chats_error = _friendly_error(exc)
         if not selected_chat and chats:
@@ -1203,7 +1299,7 @@ def render_caixinha_page(params, service=None, ui=None):
                 "<div class='banner err'>Não consegui listar as "
                 f"conversas: {_esc(chats_error)}</div>"
             )
-        parts.append("<div class='grid'><div>")
+        parts.append("<div class='grid'><div class='chat-list'>")
         if not chats:
             parts.append(_empty_html(
                 "Robô desligado — ligue o robô para ver as conversas."
@@ -1220,12 +1316,14 @@ def render_caixinha_page(params, service=None, ui=None):
                 if chat.get("unread") else ""
             )
             q = urllib.parse.urlencode({"aba": "dms", "chat": chat_id})
+            current = " aria-current='true'" if active else ""
             parts.append(
-                f"<a class='chat{active}' href='{base_path}?{q}'>"
+                f"<a class='chat{active}'{current} "
+                f"href='{base_path}?{q}'>"
                 f"{_avatar_html(name)}"
                 f"<span class='chat-name'>{_esc(name)}</span>{unread}</a>"
             )
-        parts.append("</div><div>")
+        parts.append("</div><div class='msgs-col'>")
         if selected_chat:
             parts.append("<div class='msgs'>")
             if messages_error:
@@ -1276,6 +1374,7 @@ def render_caixinha_page(params, service=None, ui=None):
     parts.append("</main>")
     seq = service.caixinha_events(None)[0] if service else None
     parts.extend(_popup_parts(base_path, enter_to_send, seq))
+    parts.append(_chat_click_script())
     parts.append(_enter_script(enter_to_send))
     parts.append("</body></html>")
     return "".join(parts)

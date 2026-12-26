@@ -40,9 +40,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
-from .caixinha import (PANEL_STYLE, LocalUI, _brand_html, _card_head,
-                       _robot_button_html, _tabs_html,
-                       render_caixinha_page, render_comments_page)
+from .caixinha import (FAVICON_LINK, PANEL_STYLE, LocalUI, _brand_html,
+                       _card_head, _empty_html, _robot_button_html,
+                       _tabs_html, render_caixinha_page,
+                       render_comments_page)
 
 _SIGNATURE_TOLERANCE_SECONDS = 300
 
@@ -309,6 +310,7 @@ class BridgeHTTPServer:
                         service, view, self._token_suffix(), notice=notice,
                         lista=(query.get("lista") or [""])[0],
                         filtro=(query.get("filtro") or ["todas"])[0],
+                        eventos=(query.get("eventos") or ["100"])[0],
                     ),
                 )
 
@@ -613,16 +615,15 @@ class BridgeHTTPServer:
                         "<meta charset='utf-8'>"
                         "<meta name='viewport' content='width=device-width, "
                         "initial-scale=1'>"
-                        "<title>Comentários desligados</title>"
-                        f"<style>{PANEL_STYLE}</style></head><body>"
+                        "<title>Comentários desligados</title>" + FAVICON_LINK
+                        + f"<style>{PANEL_STYLE}</style></head><body>"
                         "<header>" + _brand_html(
                             "Comentários desligados",
                             "Motor TikTok · painel do robô") + "</header>"
                         "<main>" + _tabs_html("comentarios")
-                        + "<section class='card'><div class='empty'>"
-                        "<span class='empty-icon' aria-hidden='true'>♪</span>"
-                        "<p>A ponte está só em DM.</p></div>"
-                        "<p><a class='btn-link btn-primary' href='/caixinha'>"
+                        + "<section class='card'>"
+                        + _empty_html("A ponte está só em DM.")
+                        + "<p><a class='btn-link btn-primary' href='/caixinha'>"
                         "Voltar para a Caixinha</a></p></section>"
                         "</main></body></html>",
                     )
@@ -849,7 +850,7 @@ class BridgeHTTPServer:
         server.serve_forever()
 
 
-def render_status_page(service, view, token_suffix, notice=None, lista="", filtro="todas"):
+def render_status_page(service, view, token_suffix, notice=None, lista="", filtro="todas", eventos=100):
     """Página simples, pensada para abrir no celular (é por ela que o QR é
     escaneado). Sem dependência externa; o JavaScript embutido só mostra
     o código sendo digitado e o estado do envio (verificando/sucesso/
@@ -857,6 +858,12 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
     posição, enviando/sucesso/erro) — sem ele, os formulários continuam
     funcionando pelo redirect.
     O código nunca vai para log nem para a URL."""
+    try:
+        eventos = int(eventos)
+    except (TypeError, ValueError):
+        eventos = 100
+    if eventos not in (10, 100, 1000):
+        eventos = 100
     state = _esc(view.get("state") or service.connection)
     status = _esc(view.get("status") or "")
     profile = view.get("profile") or {}
@@ -1031,10 +1038,10 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
     if lista in ("recebidas","enviadas"):
         if filtro not in ("todas","respondidas","nao_respondidas"): filtro="todas"
         items=service.message_list(lista,filtro) if hasattr(service,"message_list") else []
-        rows="".join(f'<div class="msg-row"><strong>{_esc(x.get('name') or x.get('chat_id'))}</strong> · {_esc(x.get('at'))}<br>{_esc(x.get('text'))}<br><em>{'Respondida' if x.get('respondida') else 'Não respondida'}</em></div>' for x in items) or '<div class="empty"><span class="empty-icon" aria-hidden="true">♪</span><p>Nenhuma mensagem nessa lista ainda.</p></div>'
+        rows="".join(f'<div class="msg-row"><strong>{_esc(x.get('name') or x.get('chat_id'))}</strong> · {_esc(x.get('at'))}<br>{_esc(x.get('text'))}<br><em>{'Respondida' if x.get('respondida') else 'Não respondida'}</em></div>' for x in items) or _empty_html("Nenhuma mensagem nessa lista ainda.")
         chips="".join(
             f'<a class="chip{" active" if filtro==valor else ""}" '
-            f'href="/?lista={lista}&filtro={valor}">{rotulo}</a>'
+            f'href="/?lista={lista}&filtro={valor}&eventos={eventos}">{rotulo}</a>'
             for valor, rotulo in (("todas","Todas"),
                                   ("respondidas","Respondidas"),
                                   ("nao_respondidas","Não respondidas")))
@@ -1042,7 +1049,22 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
                     + _card_head('Recebidas' if lista=='recebidas' else 'Enviadas',
                                  'Toque num filtro para ver só essas mensagens.')
                     + f'<div class="chips">{chips}</div>{rows}</section>')
-    lines = "".join(f"<li>{_esc(line)}</li>" for line in reversed(service.recent_lines))
+    all_lines = list(service.recent_lines)
+    shown_lines = list(reversed(all_lines[-eventos:]))
+    lines = "".join(f"<li>{_esc(line)}</li>" for line in shown_lines)
+    _lista_qs = (f"lista={lista}&filtro={filtro}&"
+                 if lista in ("recebidas", "enviadas") else "")
+    eventos_chips = "".join(
+        f'<a class="chip{" active" if eventos == valor else ""}" '
+        + ('aria-current="true" ' if eventos == valor else "")
+        + f'href="/?{_lista_qs}eventos={valor}#eventos">Últimos {valor}</a>'
+        for valor in (10, 100, 1000))
+    eventos_html = (
+        f'<div class="chips" role="group" '
+        f'aria-label="Quantos eventos mostrar">{eventos_chips}</div>'
+        f'<p class="muted">Mostrando {len(shown_lines)} de '
+        f'{len(all_lines)} evento(s) guardado(s) '
+        f'(até 1000 na memória; reiniciar a ponte limpa).</p>')
     notice_html = (
         f'<p class="code-status ok">{_esc(notice)}</p>' if notice else ""
     )
@@ -1462,6 +1484,7 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>TikTok — ponte para o Chatwoot</title>
+{FAVICON_LINK}
 <style>{PANEL_STYLE}</style>
 </head>
 <body>
@@ -1481,9 +1504,9 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 <section class="card">
 {_card_head("Números", "Toque em recebidas ou enviadas para ver quais mensagens são.")}
 <div class="stats">
-<a class="stat" href="/?lista=recebidas">DMs recebidas: {counters["dm_recebida"]} — ver</a>
+<a class="stat" href="/?lista=recebidas&eventos={eventos}">DMs recebidas: {counters["dm_recebida"]} — ver</a>
 <div class="stat">Comentários recebidos: {counters["comentario_recebido"]}</div>
-<a class="stat" href="/?lista=enviadas">Respostas enviadas: {counters["enviada"]} — ver</a>
+<a class="stat" href="/?lista=enviadas&eventos={eventos}">Respostas enviadas: {counters["enviada"]} — ver</a>
 <div class="stat">Erros: {counters["erro"]}</div>
 <div class="stat">Última DM: {_esc(service.last_dm_at or "-")}</div>
 <div class="stat">Último comentário: {_esc(service.last_comment_at or "-")}</div>
@@ -1491,11 +1514,12 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 </div>
 </section>
 {lista_html}
-<section class="card">
+<section class="card" id="eventos">
 {_card_head("Últimos eventos", "O que o robô fez por último, do mais novo para o mais antigo.")}
-<ul class="log">{lines or "<li>Nada ainda.</li>"}</ul>
+{eventos_html}
+<div class="log-wrap"><ul class="log">{lines or "<li>Nada ainda.</li>"}</ul></div>
 </section>
-<p><a class="refresh" href="/{token_suffix}">Atualizar</a></p>
+<p><a class="refresh" href="/?eventos={eventos}">Atualizar</a></p>
 </main>
 {page_script}
 </body>

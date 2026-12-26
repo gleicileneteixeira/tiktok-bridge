@@ -78,7 +78,9 @@ class BridgeService:
             "enviada": 0,
             "erro": 0,
         }
-        self.recent_lines = deque(maxlen=100)
+        # Ultimos eventos estilo Portainer: guarda ate 1000 em memoria
+        # para o filtro 10/100/1000 da Principal (reiniciar limpa).
+        self.recent_lines = deque(maxlen=1000)
         self._message_ledger=[]
         self._ledger_lock=threading.Lock()
         self._ledger_seq=0

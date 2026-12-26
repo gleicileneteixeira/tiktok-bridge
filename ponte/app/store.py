@@ -1,4 +1,12 @@
-"""Banco local da ponte (SQLite WAL, só stdlib).
+"""Banco local da ponte (SQLite WAL, só stdlib, sem Postgres).
+
+Decisão da Gleice (2026-12-26): banquinho interno SQLite guardando os
+IDs das mensagens para sempre. A tabela delivered NUNCA é limpa nem
+expira: ID/fingerprint registrado barra replay para sempre, atravessa
+reinício no volume de dados. A única remoção é release_delivered,
+que desfaz só a reserva ainda não confirmada de uma entrega que
+falhou (para poder tentar de novo); registro confirmado ou de
+histórico (chatwoot_message_id = 0) nunca é apagado.
 
 Guarda o estado do fluxo atual single-account:
 - o que já foi entregue no Chatwoot (anti-duplicata);
@@ -326,6 +334,33 @@ class Store:
             self._conn.commit()
             return row is None
 
+    def mark_history_baseline(self, kind, tiktok_ids):
+        """Registra histórico para sempre, sem entregar.
+
+        chatwoot_message_id = 0 marca registro permanente: nem
+        release_delivered (que só apaga placeholder NULL de entrega
+        falha) consegue remover. É o banquinho de IDs aprovado:
+        mensagem antiga conhecida nunca reaparece, mesmo anos depois
+        ou com id instável (fingerprint entra junto nos aliases).
+        """
+        ids = [str(x) for x in tiktok_ids if str(x or "")]
+        if not ids:
+            return
+        with self._lock:
+            for tiktok_id in dict.fromkeys(ids):
+                self._conn.execute(
+                    "INSERT OR IGNORE INTO delivered (kind, tiktok_id,"
+                    " chatwoot_message_id, created_at, account_id,"
+                    " connection_id) VALUES (?, ?, 0, ?, ?, ?)",
+                    (kind, tiktok_id, _now(), self.default_account_id,
+                     self.default_connection_id))
+                self._conn.execute(
+                    "UPDATE delivered SET chatwoot_message_id = 0"
+                    " WHERE kind = ? AND tiktok_id = ?"
+                    " AND chatwoot_message_id IS NULL",
+                    (kind, tiktok_id))
+            self._conn.commit()
+
     def release_delivered(self, kind, tiktok_ids):
         """Desfaz a reserva (só placeholders sem confirmação)."""
         ids = [str(x) for x in tiktok_ids if str(x or "")]
@@ -341,6 +376,10 @@ class Store:
             self._conn.commit()
 
     def confirm_delivered(self, kind, tiktok_ids, chatwoot_message_id):
+        # Entregue é para sempre: sem id do Chatwoot na resposta, 0
+        # marca permanente (NULL seria placeholder apagável).
+        if chatwoot_message_id is None:
+            chatwoot_message_id = 0
         ids = [str(x) for x in tiktok_ids if str(x or "")]
         with self._lock:
             for tiktok_id in ids:
@@ -354,7 +393,8 @@ class Store:
                     self._conn.execute(
                         "UPDATE delivered SET chatwoot_message_id = ?"
                         " WHERE kind = ? AND tiktok_id = ?"
-                        " AND chatwoot_message_id IS NULL",
+                        " AND (chatwoot_message_id IS NULL"
+                        " OR chatwoot_message_id = 0)",
                         (chatwoot_message_id, kind, tiktok_id))
             self._conn.commit()
 

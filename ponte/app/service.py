@@ -883,30 +883,133 @@ class BridgeService:
                     return
                 self.note(f"Não consegui ler as mensagens de {chat_id}: {exc}")
                 continue
-            for message in messages or []:
-                if isinstance(message, dict) and message.get("from_me"):
+            messages = [m for m in (messages or []) if isinstance(m, dict)]
+            candidates, allow_fps = self._resync_candidates(chat, messages)
+            for index, message in enumerate(messages):
+                if message.get("from_me"):
                     self._confirm_echo(chat, message)
-                self.handle_dm_message(chat, message, source="resync")
+                    continue
+                if index not in candidates:
+                    # Histórico anterior à fronteira conhecida: só
+                    # registra os aliases, nunca entrega de novo. Era
+                    # assim que uma mensagem antiga (entregue por outra
+                    # ponte/versão, sem registro nesta base, ou com id
+                    # instável) reaparecia entre as novas.
+                    self._baseline_dm(str(chat_id), message)
+                    continue
+                self.handle_dm_message(
+                    chat, message, source="resync",
+                    allow_fingerprints=allow_fps)
         return True
+
+    def _resync_candidates(self, chat, messages):
+        """Índices que o resync pode entregar; o resto é histórico.
+
+        messages() devolve a conversa inteira (antiga -> nova), não só
+        o que chegou enquanto estava fora. Entregar qualquer
+        desconhecida injeta mensagem velha no meio das novas quando o
+        registro local não a conhece (outra ponte/versão entregou, base
+        nova, id/fingerprint instável entre leituras).
+
+        Fronteira: a última mensagem recebida já conhecida (id ou
+        fingerprint) é a âncora — tudo até ela é histórico, só o que
+        vem depois é candidato (backlog legítimo continua entrando,
+        mesmo repetindo texto de mensagem antiga). Sem âncora nenhuma
+        (base vazia/conversa nova), o contador de não lidas limita a
+        cauda: só as últimas `unread` recebidas são candidatas.
+        Sem âncora e sem contador numérico, mantém o comportamento
+        antigo (todas candidatas) para não perder backlog legítimo.
+        """
+        chat_id = str(chat.get("id") or "")
+        incoming = [i for i, m in enumerate(messages)
+                    if not m.get("from_me") and self._dm_ids(m)]
+        anchor = None
+        for index in incoming:
+            message = messages[index]
+            known_ids = (self._dm_ids(message)
+                         + self._dm_fingerprints(chat_id, message))
+            if any(self.store.was_delivered("dm", x) for x in known_ids):
+                anchor = index
+        if anchor is not None:
+            candidates = {i for i in incoming if i > anchor}
+        else:
+            candidates = None
+        if candidates is None:
+            unread = chat.get("unread")
+            if isinstance(unread, bool):
+                unread = None
+            elif isinstance(unread, str) and unread.strip().isdigit():
+                unread = int(unread.strip())
+            if isinstance(unread, int) and unread >= 1:
+                candidates = set(incoming[-unread:])
+            else:
+                candidates = set(incoming)
+        # Fingerprint de mensagem do histórico não barra candidata
+        # depois da fronteira repetindo o mesmo texto ("oi" de novo é
+        # mensagem nova legítima; a posição na conversa prova). Já
+        # fingerprint conhecido fora deste histórico continua
+        # barrando replay com id instável.
+        allow_fps = set()
+        for index in incoming:
+            if index not in candidates:
+                allow_fps.update(
+                    self._dm_fingerprints(chat_id, messages[index]))
+        return candidates, allow_fps
+
+    def _baseline_dm(self, chat_id, message):
+        """Registra id/fingerprint de histórico sem entregar."""
+        ids = self._dm_ids(message)
+        if not ids or not chat_id:
+            return
+        aliases = ids + self._dm_fingerprints(chat_id, message)
+        self.store.mark_history_baseline("dm", aliases)
 
     # -- DM chegando ------------------------------------------------------
 
     @staticmethod
     def _dm_ids(message):
         ids = []
-        for key in ("id", "server_id", "message_id"):
+        for key in ("id", "server_id", "message_id", "msg_id",
+                    "messageId", "server_msg_id"):
             value = str((message or {}).get(key) or "").strip()
             if value and value not in ids:
                 ids.append(value)
         return ids
 
-    @classmethod
-    def _dm_fingerprint(cls, chat_id, message):
-        stamp = ""
+    @staticmethod
+    def _dm_stamp(message):
+        """Horário canonicalizado (epoch em segundos) ou "".
+
+        O mesmo instante pode vir em segundos, milissegundos ou ISO
+        conforme a leitura (ao vivo x resync); cru no fingerprint,
+        cada formato gerava um fingerprint diferente e o replay
+        passava. Formato não reconhecido (ex.: rótulo relativo) é
+        instável por natureza: fica fora, como se não houvesse.
+        """
         for key in ("created_at", "timestamp", "time", "ts", "sent_at"):
-            if (message or {}).get(key) not in (None, ""):
-                stamp = str(message[key])
-                break
+            value = (message or {}).get(key)
+            if value in (None, ""):
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                try:
+                    moment = datetime.fromisoformat(
+                        str(value).replace("Z", "+00:00"))
+                except ValueError:
+                    return ""
+                if moment.tzinfo is None:
+                    moment = moment.replace(tzinfo=timezone.utc)
+                return str(int(moment.timestamp()))
+            while number > 1e11:  # ms/us -> s
+                number /= 1000
+            return str(int(number)) if number > 0 else ""
+        return ""
+
+    @classmethod
+    def _dm_fingerprint(cls, chat_id, message, stamp=None):
+        if stamp is None:
+            stamp = cls._dm_stamp(message)
         raw = chr(31).join((
             str(chat_id or ""), str((message or {}).get("kind") or "text"),
             " ".join(str((message or {}).get("text") or "").split()).lower(),
@@ -914,11 +1017,30 @@ class BridgeService:
         return "fp:" + hashlib.sha256(raw.encode()).hexdigest()
 
     @classmethod
+    def _dm_fingerprints(cls, chat_id, message):
+        """Fingerprint atual + o legado (horário cru), se diferente.
+
+        Bases já gravadas guardam o fingerprint com o horário como
+        veio; reconhecer os dois evita que a troca de formato, por si
+        só, ressuscite replay de mensagem já entregue.
+        """
+        fingerprints = [cls._dm_fingerprint(chat_id, message)]
+        for key in ("created_at", "timestamp", "time", "ts", "sent_at"):
+            if (message or {}).get(key) not in (None, ""):
+                legacy = cls._dm_fingerprint(
+                    chat_id, message, stamp=str(message[key]))
+                if legacy not in fingerprints:
+                    fingerprints.append(legacy)
+                break
+        return fingerprints
+
+    @classmethod
     def _dm_episode(cls, chat_id, message):
         ids = cls._dm_ids(message)
         return ids[0] if ids else cls._dm_fingerprint(chat_id, message)
 
-    def handle_dm_message(self, chat, message, source="live"):
+    def handle_dm_message(self, chat, message, source="live",
+                          allow_fingerprints=()):
         """Entrega uma DM uma única vez. Devolve True só se entregou
         agora (replay/duplicata devolve False e não agenda nada)."""
         if not isinstance(message, dict):
@@ -932,14 +1054,16 @@ class BridgeService:
         chat_id = str(chat.get("id") or message.get("chat_id") or "")
         if not chat_id:
             return False
-        fingerprint = self._dm_fingerprint(chat_id, message)
+        fingerprints = self._dm_fingerprints(chat_id, message)
         # Ao vivo, texto repetido legítimo ("oi" de novo) entrega: só
         # os ids barram. No resync (replay de histórico), fingerprint
         # também barra — id instável entre leituras não duplica.
-        check_ids = ids + ([fingerprint] if source == "resync" else [])
+        check_fps = [fp for fp in fingerprints
+                     if fp not in set(allow_fingerprints or ())]
+        check_ids = ids + (check_fps if source == "resync" else [])
         if any(self.store.was_delivered("dm", x) for x in check_ids):
             # Grava aliases para o próximo replay cair em qualquer id.
-            self.store.claim_delivered("dm", check_ids, ids + [fingerprint])
+            self.store.claim_delivered("dm", check_ids, ids + fingerprints)
             return False
         kind = message.get("kind") or "text"
         text = (message.get("text") or "").strip()
@@ -964,7 +1088,7 @@ class BridgeService:
             self.note(f"DM {msg_id} aguardando: nenhuma caixa cadastrada ainda")
             return False
         if not self.store.claim_delivered(
-                "dm", check_ids, ids + [fingerprint]):
+                "dm", check_ids, ids + fingerprints):
             return False
         peer = chat.get("name") or "TikTok"
         source_id = f"tiktok-chat-{chat_id}"
@@ -986,7 +1110,7 @@ class BridgeService:
                 if display_id:
                     self.store.save_conversation(chat_id, source_id, display_id)
             if not display_id:
-                self.store.release_delivered("dm", ids + [fingerprint])
+                self.store.release_delivered("dm", ids + fingerprints)
                 self.note(f"Não consegui abrir a conversa no Chatwoot (chat {chat_id})")
                 return False
             created = self.chatwoot.create_message(
@@ -997,14 +1121,14 @@ class BridgeService:
                 attachments=attachments or None,
             )
             chatwoot_id = created.get("id") if isinstance(created, dict) else None
-            self.store.confirm_delivered("dm", ids + [fingerprint], chatwoot_id)
+            self.store.confirm_delivered("dm", ids + fingerprints, chatwoot_id)
             self.counters["dm_recebida"] += 1
             self.record_message("recebida",chat_id,text,peer)
             self.last_dm_at = self._now()
             self.note(f"DM entregue no Chatwoot (chat {chat_id}, msg {msg_id})")
             return True
         except Exception as exc:  # noqa: BLE001 - tenta de novo na próxima sincronização
-            self.store.release_delivered("dm", ids + [fingerprint])
+            self.store.release_delivered("dm", ids + fingerprints)
             self.counters["erro"] += 1
             self.last_error = str(exc)
             self.note(f"Falha ao entregar DM {msg_id}: {exc}")

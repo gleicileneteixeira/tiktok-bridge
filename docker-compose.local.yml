@@ -82,4 +82,7 @@ services:
 
 volumes:
   tiktok-bridge-tiktok-data:
+  # Banquinho interno SQLite (bridge.db): IDs das mensagens para
+  # sempre, sem Postgres. NÃO apagar este volume — sem ele, mensagem
+  # antiga volta a parecer nova. Atualizar imagem não apaga volume.
   tiktok-bridge-ponte-data:

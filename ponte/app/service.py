@@ -181,6 +181,39 @@ class BridgeService:
 
     # -- cadastro da caixa (endpoint /register-inbox) --------------------
 
+    # -- botão ligar/desligar o robô (painel) ---------------------------
+    # Desligar NÃO faz logout, NÃO apaga sessão/volume/IDs: só para a
+    # ponte de consultar/escutar/enviar. Ligar retoma com a sessão
+    # guardada e sincroniza o que chegou enquanto estava desligado.
+    def robot_enabled(self):
+        store = getattr(self, "store", None)
+        if store is None:
+            return True
+        return store.get_state("robot_enabled") != "0"
+
+    def set_robot_enabled(self, enabled):
+        enabled = bool(enabled)
+        was = self.robot_enabled()
+        self.store.set_state("robot_enabled", "1" if enabled else "0")
+        if enabled and not was:
+            self.note("Robô ligado no painel: retomando com a sessão "
+                      "guardada (sem QR novo se a sessão estiver viva)")
+            def _resume():
+                if not self.guard.allow_query():
+                    # Parado por logged_out: ligar é a retomada manual;
+                    # prova com leitura autenticada, sem apagar sessão.
+                    self.reload_session(manual=True)
+                else:
+                    self.resync(force=True)
+            threading.Thread(target=_resume, name="robo-ligar",
+                             daemon=True).start()
+        elif not enabled and was:
+            self._cancel_all_auto_messages()
+            self.note("Robô desligado no painel: escuta, varredura, "
+                      "automática e envios parados; sessão guardada, "
+                      "nada foi apagado")
+        return {"ok": True, "robot_enabled": enabled}
+
     def effective_inbox_identifier(self):
         """Identifier da caixa a usar agora: env primeiro, senão o cadastro
         feito pelo endpoint. String vazia quando não há caixa nenhuma."""
@@ -311,6 +344,7 @@ class BridgeService:
             "comment_auto_text": "\n".join(comment_texts),
             "comment_auto_texts": comment_texts,
             "comments_enabled": self.comments_enabled,
+            "robot_enabled": self.robot_enabled(),
             # Gatilhos + tempo/filtros (DM e comentários).
             "auto_trigger_type": normalize_trigger_type(
                 getattr(self.config, "auto_trigger_type", "todas")
@@ -573,6 +607,8 @@ class BridgeService:
             return {"ok": False, "erro": "faltou a conversa (sem identificador, não envio no escuro)"}
         if not text:
             return {"ok": False, "erro": "escreva o texto antes de enviar"}
+        if not self.robot_enabled():
+            return {"ok": False, "erro": "o robô está desligado no painel; toque em Ligar robô para enviar (a sessão continua guardada)"}
         if not self.guard.allow_query():
             return {"ok": False, "erro": "o robô está desconectado (sessão caiu); retome na página de status"}
         if not _auto:
@@ -853,6 +889,8 @@ class BridgeService:
             kind = item[4] if len(item) > 4 else "automatica"
             self._auto_timers.pop(chat_id, None)
             self._persist_auto_timers()
+        if not self.robot_enabled():
+            return
         settings = self.caixinha_settings()
         texts = (settings.get("auto_unknown_texts")
                  if kind == "desconhecida"
@@ -919,6 +957,8 @@ class BridgeService:
         da pessoa (sem resposta nossa depois). Respeita a espera de
         5 min a partir da descoberta e o ritmo anti-rajada; quem já
         está agendado não tem o prazo resetado."""
+        if not self.robot_enabled():
+            return 0
         settings = self.caixinha_settings()
         if not settings["auto_message_enabled"] or not self.guard.allow_query():
             return 0
@@ -1095,9 +1135,10 @@ class BridgeService:
     def sse_loop(self):
         backoff = 5
         while not self._stop.is_set():
-            if not self.guard.allow_query():
-                # Parado por logged_out: zero reconexão/consulta até a
-                # retomada manual dela (pedir QR/enviar código).
+            if not self.robot_enabled() or not self.guard.allow_query():
+                # Desligado no painel ou parado por logged_out: zero
+                # reconexão/consulta até ligar/retomar manualmente.
+                # A sessão guardada não é tocada.
                 self._stop.wait(5)
                 continue
             try:
@@ -1127,10 +1168,13 @@ class BridgeService:
         coalescido a cada minuto, respeitando logged_out e envio ativo.
         """
         while not self._stop.wait(interval_seconds):
-            if self.guard.allow_query() and self._sends_active == 0:
+            if (self.robot_enabled() and self.guard.allow_query()
+                    and self._sends_active == 0):
                 self.resync()
 
     def handle_event(self, event, payload):
+        if not self.robot_enabled():
+            return
         if event == "_connected":
             self.connection = "aberto"
             self.resync()
@@ -1221,7 +1265,7 @@ class BridgeService:
         página, estourando a fila do envio). Um por vez, no máximo a
         cada 30 s, e para se um envio começar no meio.
         """
-        if not self.guard.allow_query():
+        if not self.robot_enabled() or not self.guard.allow_query():
             return
         if not self._resync_lock.acquire(blocking=False):
             return
@@ -1567,7 +1611,7 @@ class BridgeService:
             self._stop.wait(self.config.comment_poll_seconds)
 
     def poll_comments(self):
-        if not self.comments_enabled:
+        if not self.comments_enabled or not self.robot_enabled():
             return
         if not self.guard.allow_query():
             return
@@ -2012,6 +2056,17 @@ class BridgeService:
             )
 
     def _send_dm(self, display_id, chat_id, content, payload, message_id):
+        if not self.robot_enabled():
+            self.counters["erro"] += 1
+            self.last_error = "robô desligado no painel"
+            self.note("Resposta NÃO enviada: robô desligado no painel")
+            self._notify_agent(
+                display_id,
+                "Não consegui enviar no TikTok: o robô está desligado "
+                "no painel. Toque em Ligar robô e tente de novo "
+                "(a sessão continua guardada).",
+            )
+            return
         if not chat_id:
             self.counters["erro"] += 1
             self.last_error = "conversa sem identificador do TikTok"
@@ -2392,6 +2447,14 @@ class BridgeService:
         consulta espera um pouco e, se não liberar, devolve a última
         vista conhecida marcada como ocupada — nunca QR/prompt de outro
         estado."""
+        if not self.robot_enabled():
+            view = dict(self._last_login_view or {})
+            view.update({"state": "desligado", "qr": {}, "prompt": {},
+                         "robot_enabled": False,
+                         "guard_status": "Desligado",
+                         "guard_connected": False,
+                         "guard_stopped": False})
+            return view
         if not self._login_lock.acquire(timeout=3):
             view = dict(self._last_login_view or {})
             view.setdefault("state", self._last_login_state)

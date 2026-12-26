@@ -817,9 +817,10 @@ class TestLoginJson(unittest.TestCase):
         self.assertIn("Você digitou".encode(), data)
         self.assertIn("Verificando o código".encode(), data)
         self.assertIn("Não foi aceito".encode(), data)
-        # Tema allblack da main remota preservado na mescla.
+        # Painel profissional escuro (mesmo desenho das quatro abas).
         self.assertIn(b'content="dark"', data)
-        self.assertIn(b"background: #000", data)
+        self.assertIn(b"brand-mark", data)
+        self.assertIn(b"--grad", data)
         self.assertIn(b'class="card"', data)
 
     def test_pagina_status_qr_nao_mostra_campo_codigo(self):

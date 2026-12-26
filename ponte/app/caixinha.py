@@ -30,111 +30,290 @@ COMMENTS_CACHE_SECONDS = 60
 COMMENTS_REFRESH_OPTION = True
 
 _STYLE = """
-* { box-sizing: border-box; }
-body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-       background: #0b0d12; color: #e7e9ee; }
-header { padding: 18px 22px; background: #11151d; border-bottom: 1px solid #232a36;
-         display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-h1 { font-size: 18px; margin: 0 14px 0 0; }
-h2 { font-size: 16px; margin: 0 0 10px; }
-a { color: #6fb3ff; text-decoration: none; }
-a:hover { text-decoration: underline; }
-main { max-width: 1150px; margin: 0 auto; padding: 18px; }
-.card { background: #11151d; border: 1px solid #232a36; border-radius: 12px; padding: 16px; margin-bottom: 18px; }
-.badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px;
-         background: #1d2736; color: #b8c4d9; }
-.badge.ok { background: #10361f; color: #7de2a0; }
-.badge.err { background: #3a1519; color: #ff9ba3; }
-.banner { padding: 10px 14px; border-radius: 10px; margin-bottom: 14px; font-size: 14px; }
-.banner.ok { background: #10361f; color: #a4f0bd; border: 1px solid #1e5c35; }
-.banner.err { background: #3a1519; color: #ffb3b8; border: 1px solid #6b2730; }
-.grid { display: grid; grid-template-columns: 280px 1fr; gap: 16px; }
-@media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
-.chat { display: block; padding: 10px 12px; border-radius: 9px; color: #e7e9ee; margin-bottom: 6px;
-        border: 1px solid transparent; background: #151b25; }
-.chat.active { border-color: #3f83d9; background: #172334; }
-.chat .unread { float: right; background: #3f83d9; color: #fff; font-size: 11px;
-                padding: 1px 7px; border-radius: 999px; }
-.msgs { max-height: 420px; overflow-y: auto; padding: 8px; background: #0d1118;
-        border: 1px solid #1e2532; border-radius: 10px; margin-bottom: 12px; }
-.msg { max-width: 78%; padding: 8px 11px; border-radius: 10px; margin: 7px 0; font-size: 14px;
-       white-space: pre-wrap; word-break: break-word; }
-.msg.me { margin-left: auto; background: #1d4f91; }
-.msg.them { margin-right: auto; background: #1d2532; }
-.msg .who { display: block; font-size: 11px; opacity: .65; margin-bottom: 2px; }
-textarea, input[type=text] { width: 100%; background: #0d1118; color: #e7e9ee; border: 1px solid #2b3546;
-                  border-radius: 9px; padding: 10px 12px; font: inherit; }
-textarea { min-height: 64px; resize: vertical; }
-button { background: #2f6fd0; color: #fff; border: 0; border-radius: 9px; padding: 10px 16px;
-         font: inherit; font-weight: 600; cursor: pointer; margin-top: 8px; }
-button:hover { background: #3f83e6; }
-.muted { color: #8b97ab; font-size: 13px; }
-.comment { border: 1px solid #1e2532; border-radius: 10px; padding: 12px; margin-bottom: 10px; background: #0d1118; }
-.comment .author { font-weight: 600; margin-bottom: 4px; }
-.comment .text { margin-bottom: 8px; white-space: pre-wrap; word-break: break-word; }
-.post { margin-bottom: 16px; }
-.post .link { font-size: 13px; margin-bottom: 8px; display: block; }
-.counter { font-size: 12px; color: #8b97ab; margin-top: 4px; }
-button:disabled { opacity: .55; cursor: default; }
-.popup-inbox { position: fixed; right: 12px; bottom: 12px; z-index: 9999;
-               display: flex; flex-direction: column; gap: 10px;
-               width: min(380px, calc(100vw - 24px));
-               max-height: calc(100dvh - 24px); overflow-y: auto; }
-.popup { background: #11151d; border: 1px solid #3f83d9; border-radius: 12px; padding: 12px;
-         box-shadow: 0 8px 30px rgba(0, 0, 0, .55); }
-.popup-head { display: flex; justify-content: space-between; gap: 8px; align-items: center;
-              margin-bottom: 6px; }
-.popup-close { margin: 0; padding: 2px 9px; background: #232a36; font-size: 16px; line-height: 1.2; }
-.popup-msg { background: #0d1118; border-radius: 9px; padding: 9px 11px; margin-bottom: 8px;
-             white-space: pre-wrap; word-break: break-word; font-size: 14px;
-             max-height: 160px; overflow-y: auto; }
-.popup textarea { min-height: 54px; }
-.popup-status { font-size: 12px; margin-top: 6px; min-height: 16px; color: #8b97ab; }
-.popup-status.ok { color: #7de2a0; }
-.popup-status.err { color: #ff9ba3; }
-@media (max-width: 480px) {
-  .popup-inbox { right: 8px; bottom: 8px; width: calc(100vw - 16px); }
-}
-/* Painel de fluxos (Configurações): bonito, legível, fácil manusear. */
-.flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch;
-        margin: 12px 0 18px; }
-.flow-step { flex: 1 1 150px; background: linear-gradient(160deg, #16202f, #101722);
-             border: 1px solid #2b3a52; border-radius: 14px; padding: 12px;
-             box-shadow: 0 4px 14px rgba(0,0,0,.35); }
-.flow-step .n { display: inline-flex; width: 24px; height: 24px; border-radius: 50%;
-                background: #2f6fd0; color: #fff; font-weight: 700; font-size: 13px;
-                align-items: center; justify-content: center; margin-bottom: 8px; }
-.flow-step b { display: block; font-size: 14px; margin-bottom: 4px; }
-.flow-step span { display: block; font-size: 12.5px; color: #a9b7cc; line-height: 1.45; }
-.flow-arrow { align-self: center; color: #5f7ba6; font-size: 20px; font-weight: 700; }
-.flow-step.off { opacity: .55; }
-.flow-step .pill { display: inline-block; margin-top: 8px; padding: 2px 9px;
-                   border-radius: 999px; font-size: 11.5px; font-weight: 600;
-                   background: #10361f; color: #7de2a0; }
-.flow-step .pill.off { background: #2a2f3a; color: #a9b7cc; }
-form h3 { margin: 26px 0 10px; padding-top: 18px; border-top: 1px solid #232a36;
-          font-size: 15px; color: #cfe0f7; }
-form label { display: block; margin: 10px 0; font-size: 14px; line-height: 1.5; }
-form select, form input[type=number] { background: #0d1118; color: #e7e9ee;
-  border: 1px solid #2b3546; border-radius: 9px; padding: 9px 11px; font: inherit;
-  max-width: 100%; }
-form select { width: 100%; margin-top: 6px; }
-form input[type=number] { width: 110px; margin-left: 6px; }
-form input[type=checkbox], form input[type=radio] { width: 18px; height: 18px;
-  accent-color: #2f6fd0; vertical-align: -3px; margin-right: 7px; }
-form textarea, form input[type=text] { margin-top: 6px; }
-form textarea:focus, form input:focus, form select:focus {
-  outline: 2px solid #2f6fd0; outline-offset: 1px; border-color: #2f6fd0; }
-.save-bar { position: sticky; bottom: 0; background: #11151d; padding: 12px 0 4px;
-            border-top: 1px solid #232a36; margin-top: 22px; }
-.save-bar button { width: 100%; padding: 14px; font-size: 16px; border-radius: 12px; }
-@media (max-width: 640px) { .flow-arrow { display: none; }
-  .flow-step { flex-basis: 100%; } }
+/* ===== Painel profissional do motor TikTok — mesmo desenho em TODAS
+   as abas (Principal, DMs, Configurações e Comentários). ===== */
+:root { color-scheme: dark;
+  --bg:#070912; --card:#101625; --card2:#0c1120; --line:#26324d;
+  --text:#f2f5fb; --muted:#a7b4cc; --blue:#2f7df6; --violet:#8b5cf6;
+  --pink:#fe2c55; --cyan:#25f4ee; --ok:#34d399; --err:#fb7185;
+  --grad:linear-gradient(120deg,var(--blue),var(--violet) 55%,var(--pink)); }
+* { box-sizing:border-box; }
+body { margin:0; font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  color:var(--text); line-height:1.5; min-height:100vh;
+  background:
+    radial-gradient(720px 380px at 8% -8%, rgba(47,125,246,.34), transparent 60%),
+    radial-gradient(680px 360px at 96% -6%, rgba(254,44,85,.26), transparent 60%),
+    radial-gradient(560px 420px at 50% 115%, rgba(139,92,246,.22), transparent 60%),
+    var(--bg); background-attachment:fixed; }
+header { position:sticky; top:0; z-index:50; padding:14px 22px;
+  background:rgba(9,12,24,.82); backdrop-filter:blur(14px);
+  border-bottom:1px solid var(--line);
+  display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+.brand { display:flex; gap:12px; align-items:center; margin-right:auto; }
+.brand-mark { width:44px; height:44px; flex:0 0 44px; border-radius:13px;
+  display:flex; align-items:center; justify-content:center; font-size:24px;
+  font-weight:800; color:#fff; background:var(--grad);
+  box-shadow:0 6px 22px rgba(139,92,246,.45), 3px 3px 0 rgba(37,244,238,.55); }
+h1 { font-size:19px; margin:0; letter-spacing:-.01em; }
+.brand-sub { margin:1px 0 0; font-size:12.5px; color:var(--muted); }
+h2 { font-size:17px; margin:0; letter-spacing:-.01em; }
+h3 { font-size:15px; }
+a { color:#7db4ff; text-decoration:none; }
+a:hover { text-decoration:underline; }
+main { max-width:1150px; margin:0 auto; padding:20px 18px 44px; }
+main.narrow { max-width:820px; }
+.card { position:relative; background:linear-gradient(165deg,#131b30,var(--card) 55%,var(--card2));
+  border:1px solid var(--line); border-radius:18px; padding:20px; margin-bottom:18px;
+  box-shadow:0 14px 38px rgba(0,0,0,.42); }
+.card::before { content:""; position:absolute; inset:0 0 auto; height:3px;
+  border-radius:18px 18px 0 0; background:var(--grad); opacity:.85; }
+.card-head { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-start;
+  justify-content:space-between; margin-bottom:14px; }
+.card-sub { margin:3px 0 0; font-size:13px; color:var(--muted); }
+.badge { display:inline-flex; align-items:center; gap:7px; padding:7px 13px;
+  border-radius:999px; font-size:13px; font-weight:600; min-height:36px;
+  background:#182238; color:#c3d2ec; border:1px solid var(--line); }
+a.badge:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
+.badge::before { content:""; width:8px; height:8px; border-radius:50%;
+  background:#8b97ab; flex:0 0 8px; }
+.badge.ok { background:rgba(52,211,153,.13); color:#7de2a0; border-color:rgba(52,211,153,.45); }
+.badge.ok::before { background:var(--ok); box-shadow:0 0 10px var(--ok); }
+.badge.err { background:rgba(251,113,133,.12); color:#ffb3b8; border-color:rgba(251,113,133,.45); }
+.badge.err::before { background:var(--err); box-shadow:0 0 10px var(--err); }
+/* Abas: mesma barra nas quatro telas, ativa em degradê. */
+.tabs { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 18px; padding:6px;
+  background:rgba(13,18,34,.78); border:1px solid var(--line); border-radius:16px; }
+.tab { flex:1 1 150px; text-align:center; padding:12px 14px; border-radius:11px;
+  color:#c3d2ec; font-weight:650; font-size:14.5px; border:1px solid transparent; }
+.tab:hover { text-decoration:none; color:#fff; background:#182238; }
+.tab.active { background:var(--grad); color:#fff;
+  box-shadow:0 8px 24px rgba(139,92,246,.42); }
+.banner { padding:12px 15px; border-radius:12px; margin-bottom:14px; font-size:14px; }
+.banner.ok { background:rgba(52,211,153,.12); color:#a4f0bd; border:1px solid rgba(52,211,153,.5); }
+.banner.err { background:rgba(251,113,133,.12); color:#ffb3b8; border:1px solid rgba(251,113,133,.5); }
+.grid { display:grid; grid-template-columns:300px 1fr; gap:18px; align-items:start; }
+@media (max-width:760px) { .grid { grid-template-columns:1fr; } }
+.chat { display:flex; align-items:center; gap:11px; padding:11px 12px;
+  border-radius:13px; color:var(--text); margin-bottom:8px; font-weight:600;
+  border:1px solid var(--line); background:rgba(19,27,48,.72); }
+.chat:hover { text-decoration:none; border-color:var(--blue); }
+.chat.active { border-color:var(--violet);
+  background:linear-gradient(120deg,rgba(47,125,246,.24),rgba(254,44,85,.16)); }
+.avatar { width:38px; height:38px; flex:0 0 38px; border-radius:50%;
+  display:flex; align-items:center; justify-content:center; font-weight:800;
+  color:#fff; background:var(--grad); text-transform:uppercase; }
+.chat .chat-name { overflow-wrap:anywhere; }
+.chat .unread { margin-left:auto; background:var(--pink); color:#fff;
+  font-size:11.5px; font-weight:800; padding:2px 8px; border-radius:999px;
+  box-shadow:0 0 12px rgba(254,44,85,.55); }
+.msgs { max-height:460px; overflow-y:auto; padding:14px;
+  background:rgba(7,10,20,.66); border:1px solid var(--line);
+  border-radius:14px; margin-bottom:12px; }
+.msg { max-width:78%; width:fit-content; padding:10px 13px; border-radius:15px;
+  margin:8px 0; font-size:14.5px; white-space:pre-wrap; word-break:break-word;
+  box-shadow:0 5px 16px rgba(0,0,0,.3); }
+.msg.me { margin-left:auto; color:#fff; border-bottom-right-radius:5px;
+  background:linear-gradient(130deg,var(--blue),var(--violet)); }
+.msg.them { margin-right:auto; background:#1c2740; border:1px solid var(--line);
+  border-bottom-left-radius:5px; }
+.msg .who { display:block; font-size:11px; font-weight:700; letter-spacing:.04em;
+  text-transform:uppercase; opacity:.72; margin-bottom:3px; }
+textarea, input[type=text], input:not([type]) { width:100%;
+  background:rgba(7,10,20,.8); color:var(--text); border:1px solid #33436a;
+  border-radius:12px; padding:11px 13px; font:inherit; }
+textarea { min-height:64px; resize:vertical; }
+textarea:focus, input:focus, select:focus { outline:2px solid var(--blue);
+  outline-offset:1px; border-color:var(--blue); }
+button { background:var(--grad); color:#fff; border:0; border-radius:12px;
+  padding:11px 18px; min-height:44px; font:inherit; font-weight:700;
+  cursor:pointer; margin-top:8px; box-shadow:0 8px 22px rgba(139,92,246,.35); }
+button:hover { filter:brightness(1.1); }
+button:disabled { opacity:.55; cursor:default; box-shadow:none; }
+.send-row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+.robot-form { margin:0; }
+button.robot-toggle { margin:0; min-height:40px; padding:9px 16px;
+  border-radius:999px; }
+button.robot-toggle.off { background:linear-gradient(120deg,#059669,#34d399);
+  box-shadow:0 8px 22px rgba(52,211,153,.35); }
+button.robot-toggle.on { background:#2a1626; color:#ffb3b8;
+  border:1px solid rgba(251,113,133,.55); box-shadow:none; }
+.muted { color:var(--muted); font-size:13.5px; }
+.empty { text-align:center; padding:26px 16px; color:var(--muted);
+  border:1px dashed #33436a; border-radius:14px; background:rgba(7,10,20,.45); }
+.empty .empty-icon { display:flex; width:48px; height:48px; margin:0 auto 10px;
+  border-radius:50%; align-items:center; justify-content:center; font-size:23px;
+  color:#fff; background:var(--grad); }
+.empty p { margin:0; }
+.comment { border:1px solid var(--line); border-radius:15px; padding:15px;
+  margin-bottom:12px; background:rgba(9,13,26,.72); }
+.comment .author { display:flex; align-items:center; gap:10px;
+  font-weight:700; margin-bottom:8px; }
+.comment .text { margin-bottom:10px; white-space:pre-wrap; word-break:break-word;
+  font-size:15px; }
+.post { margin-bottom:20px; }
+.post .link { font-size:13.5px; margin-bottom:10px; display:block; overflow-wrap:anywhere; }
+.counter { font-size:12.5px; color:var(--muted); margin-top:5px; }
+/* Principal: números em cartões, eventos em linha do tempo. */
+.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr));
+  gap:12px; }
+.stat { display:block; padding:16px; border-radius:15px; color:var(--text);
+  font-weight:700; font-size:15px; border:1px solid var(--line);
+  background:linear-gradient(150deg,rgba(47,125,246,.16),rgba(254,44,85,.09)); }
+a.stat:hover { text-decoration:none; border-color:var(--violet); color:#fff; }
+.status-line { font-size:16.5px; margin:0 0 8px; }
+.status-line.ok strong { color:#7de2a0; }
+.status-line.err strong { color:#ffb3b8; }
+.chips { display:flex; flex-wrap:wrap; gap:8px; margin:0 0 14px; }
+.chip { padding:8px 15px; border-radius:999px; border:1px solid var(--line);
+  background:#182238; color:#c3d2ec; font-weight:650; font-size:13.5px; }
+.chip:hover { text-decoration:none; color:#fff; }
+.chip.active { background:var(--grad); color:#fff; border-color:transparent; }
+.log { list-style:none; padding:0; margin:0; font-size:13.5px; }
+.log li { position:relative; padding:9px 0 9px 20px; color:#d6deee;
+  border-top:1px solid rgba(38,50,77,.7); overflow-wrap:anywhere; }
+.log li:first-child { border-top:0; }
+.log li::before { content:""; position:absolute; left:2px; top:16px;
+  width:8px; height:8px; border-radius:50%; background:var(--grad); }
+.msg-row { padding:13px 15px; border:1px solid var(--line); border-radius:13px;
+  margin-bottom:10px; background:rgba(9,13,26,.72); }
+.msg-row em { color:var(--muted); font-style:normal; font-size:13px; }
+a.refresh, .btn-link { display:inline-flex; align-items:center; min-height:44px;
+  padding:10px 17px; background:#182238; border:1px solid var(--line);
+  border-radius:12px; color:#fff; text-decoration:none; font-weight:650; }
+a.refresh:hover, .btn-link:hover { text-decoration:none; border-color:var(--blue); }
+.btn-primary { background:var(--grad); border-color:transparent;
+  box-shadow:0 8px 22px rgba(139,92,246,.35); }
+img.qr { width:100%; max-width:320px; display:block; background:#fff; padding:12px;
+  border-radius:18px; margin:12px 0; box-shadow:0 12px 34px rgba(0,0,0,.45); }
+img.captcha { width:100%; max-width:480px; display:block; border-radius:16px;
+  margin:12px 0; border:1px solid var(--line); }
+.code-echo { font-family:ui-monospace,monospace; font-size:1.25rem;
+  font-weight:700; letter-spacing:.05em; margin:.25em 0; color:#fff; }
+.code-status { font-weight:700; padding:.6em .8em; border-radius:10px; display:none; }
+.code-status.verificando { display:block; background:rgba(245,158,11,.14);
+  color:#fde68a; border:1px solid rgba(245,158,11,.55); }
+.code-status.ok { display:block; background:rgba(52,211,153,.13);
+  color:#86efac; border:1px solid rgba(52,211,153,.55); }
+.code-status.erro { display:block; background:rgba(251,113,133,.13);
+  color:#fca5a5; border:1px solid rgba(251,113,133,.55); }
+button:disabled, input:disabled { opacity:.6; cursor:wait; }
+.puzzle-stage { position:relative; width:100%; max-width:480px; min-height:180px;
+  background:#111827; border:2px solid var(--line); border-radius:16px;
+  overflow:hidden; touch-action: none; }
+.puzzle-stage img { display:block; width:100%; height:auto; user-select:none;
+  -webkit-user-drag:none; cursor:crosshair; }
+.puzzle-line { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.puzzle-line line { stroke:#ec4899; stroke-width:1.2; stroke-dasharray:3 2; }
+.puzzle-marker { position:absolute; width:30px; height:30px; margin:-15px 0 0 -15px;
+  border-radius:50%; color:#fff; font-weight:800; line-height:30px;
+  text-align:center; pointer-events:none; border:2px solid #fff;
+  box-shadow:0 1px 6px rgba(0,0,0,.55); }
+.puzzle-start { background:#2563eb; } .puzzle-end { background:#db2777; }
+.puzzle-position { font-weight:700; font-size:1.05rem; color:#fff; }
+/* Pop-up de DM nova: mesmo desenho do painel. */
+.popup-inbox { position:fixed; right:12px; bottom:12px; z-index:9999;
+  display:flex; flex-direction:column; gap:10px;
+  width:min(380px,calc(100vw - 24px));
+  max-height:calc(100dvh - 24px); overflow-y:auto; }
+.popup { background:linear-gradient(165deg,#16203a,#0d1326);
+  border:1px solid var(--violet); border-radius:16px; padding:15px;
+  box-shadow:0 16px 44px rgba(0,0,0,.6), 0 0 0 1px rgba(37,244,238,.18); }
+.popup-head { display:flex; justify-content:space-between; gap:8px;
+  align-items:center; margin-bottom:8px; }
+.popup-close { margin:0; padding:2px 10px; min-height:32px; background:#232f4d;
+  box-shadow:none; font-size:16px; line-height:1.2; }
+.popup-msg { background:rgba(7,10,20,.75); border:1px solid var(--line);
+  border-radius:11px; padding:10px 12px; margin-bottom:9px;
+  white-space:pre-wrap; word-break:break-word; font-size:14px;
+  max-height:160px; overflow-y:auto; }
+.popup textarea { min-height:54px; }
+.popup-status { font-size:12.5px; margin-top:7px; min-height:16px; color:var(--muted); }
+.popup-status.ok { color:#7de2a0; } .popup-status.err { color:#ff9ba3; }
+@media (max-width:480px) {
+  header { padding:12px 14px; } main { padding:16px 12px 36px; }
+  .card { padding:16px; } .tab { flex-basis:calc(50% - 4px); }
+  .popup-inbox { right:8px; bottom:8px; width:calc(100vw - 16px); } }
+/* Painel de fluxos (Configurações). */
+.flow { display:flex; flex-wrap:wrap; gap:8px; align-items:stretch;
+  margin:12px 0 18px; }
+.flow-step { flex:1 1 150px; background:linear-gradient(160deg,#182540,#101828);
+  border:1px solid #2e4066; border-radius:15px; padding:13px;
+  box-shadow:0 6px 18px rgba(0,0,0,.35); }
+.flow-step .n { display:inline-flex; width:25px; height:25px; border-radius:50%;
+  background:var(--grad); color:#fff; font-weight:800; font-size:13px;
+  align-items:center; justify-content:center; margin-bottom:8px; }
+.flow-step b { display:block; font-size:14px; margin-bottom:4px; }
+.flow-step span { display:block; font-size:12.5px; color:#a9b7cc; line-height:1.45; }
+.flow-arrow { align-self:center; color:#7d93bd; font-size:20px; font-weight:700; }
+.flow-step.off { opacity:.55; }
+.flow-step .pill { display:inline-block; margin-top:8px; padding:2px 9px;
+  border-radius:999px; font-size:11.5px; font-weight:700;
+  background:rgba(52,211,153,.14); color:#7de2a0; }
+.flow-step .pill.off { background:#2a2f3a; color:#a9b7cc; }
+form h3 { margin:26px 0 10px; padding-top:18px; border-top:1px solid var(--line);
+  font-size:15.5px; color:#dbe7ff; }
+form label { display:block; margin:10px 0; font-size:14px; line-height:1.5; }
+form select, form input[type=number] { background:rgba(7,10,20,.8);
+  color:var(--text); border:1px solid #33436a; border-radius:11px;
+  padding:10px 12px; font:inherit; max-width:100%; }
+form select { width:100%; margin-top:6px; }
+form input[type=number] { width:110px; margin-left:6px; }
+form input[type=checkbox], form input[type=radio] { width:18px; height:18px;
+  accent-color:var(--violet); vertical-align:-3px; margin-right:7px; }
+form textarea, form input[type=text] { margin-top:6px; }
+.save-bar { position:sticky; bottom:0; padding:12px 0 4px;
+  background:linear-gradient(transparent,rgba(9,12,24,.94) 32%);
+  margin-top:22px; }
+.save-bar button { width:100%; padding:15px; font-size:16px; border-radius:13px; }
+@media (max-width:640px) { .flow-arrow { display:none; }
+  .flow-step { flex-basis:100%; } }
 """
+
+# Mesmo desenho para a aba Principal (server.py): um painel só.
+PANEL_STYLE = _STYLE
 
 
 def _esc(value):
     return html.escape(str(value if value is not None else ""))
+
+
+def _brand_html(title, subtitle):
+    return (
+        "<div class='brand'><span class='brand-mark' aria-hidden='true'>"
+        "♪</span><div>"
+        f"<h1>{_esc(title)}</h1>"
+        f"<p class='brand-sub'>{_esc(subtitle)}</p>"
+        "</div></div>"
+    )
+
+
+def _avatar_html(name):
+    initial = str(name or "?").strip().lstrip("@")[:1] or "?"
+    return f"<span class='avatar' aria-hidden='true'>{_esc(initial)}</span>"
+
+
+def _card_head(title, subtitle=""):
+    sub = f"<p class='card-sub'>{_esc(subtitle)}</p>" if subtitle else ""
+    return f"<div class='card-head'><div><h2>{_esc(title)}</h2>{sub}</div></div>"
+
+
+def _robot_button_html(enabled, voltar):
+    # Desligar não apaga sessão: só para escuta/envios até ligar de novo.
+    label = "⏻ Desligar robô" if enabled else "⏻ Ligar robô"
+    css = "robot-toggle on" if enabled else "robot-toggle off"
+    return (
+        "<form class='robot-form' method='post' action='/robo'>"
+        f"<input type='hidden' name='enabled' value='{0 if enabled else 1}'>"
+        f"<input type='hidden' name='voltar' value='{_esc(voltar)}'>"
+        f"<button class='{css}' type='submit' "
+        "title='Desligar não apaga a sessão: só para a escuta e os envios "
+        f"até ligar de novo'>{label}</button></form>"
+    )
+
+
+def _empty_html(text):
+    return ("<div class='empty'><span class='empty-icon' "
+            f"aria-hidden='true'>♪</span><p>{_esc(text)}</p></div>")
 
 
 def _client():
@@ -439,7 +618,8 @@ def _render_page(params):
     parts.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
     parts.append("<title>Caixinha — TikTok</title>")
     parts.append(f"<style>{_STYLE}</style></head><body>")
-    parts.append("<header><h1>Caixinha — TikTok</h1>")
+    parts.append("<header>" + _brand_html(
+        "Caixinha — TikTok", "Motor TikTok · mensagens diretas"))
     connected = state == "open" and bool(profile)
     badge_class = "ok" if connected else "err"
     badge_text = "Conectado" if connected else (state or "desconhecido")
@@ -459,12 +639,14 @@ def _render_page(params):
         parts.append(f"<div class='banner err'>{_esc(erro or login_error)}</div>")
 
     # Seção DMs
-    parts.append("<div class='card'><h2>Mensagens diretas (DMs)</h2>")
+    parts.append("<div class='card'>" + _card_head(
+        "Mensagens diretas (DMs)",
+        "Escolha uma conversa e responda por aqui ou pelo ATTO."))
     if chats_error:
         parts.append(f"<div class='banner err'>Não consegui listar as conversas: {_esc(chats_error)}</div>")
     parts.append("<div class='grid'><div>")
     if not chats:
-        parts.append("<p class='muted'>Nenhuma conversa de DM encontrada.</p>")
+        parts.append(_empty_html("Nenhuma conversa de DM encontrada."))
     for chat in chats:
         if not isinstance(chat, dict):
             continue
@@ -473,14 +655,16 @@ def _render_page(params):
         active = " active" if chat_id == selected_chat else ""
         unread = f"<span class='unread'>{_esc(chat.get('unread'))}</span>" if chat.get("unread") else ""
         q = urllib.parse.urlencode({"chat": chat_id})
-        parts.append(f"<a class='chat{active}' href='/?{q}'>{_esc(name)}{unread}</a>")
+        parts.append(
+            f"<a class='chat{active}' href='/?{q}'>{_avatar_html(name)}"
+            f"<span class='chat-name'>{_esc(name)}</span>{unread}</a>")
     parts.append("</div><div>")
     if selected_chat:
         parts.append(f"<div class='msgs'>")
         if messages_error:
             parts.append(f"<div class='banner err'>{_esc(messages_error)}</div>")
         elif not messages:
-            parts.append("<p class='muted'>Nenhuma mensagem nessa conversa.</p>")
+            parts.append(_empty_html("Nenhuma mensagem nessa conversa."))
         for msg in messages:
             if not isinstance(msg, dict):
                 continue
@@ -505,12 +689,13 @@ def _render_page(params):
     parts.append("</div></div></div>")
 
     # Seção comentários (página separada: a busca dos comentários é lenta)
-    parts.append("<div class='card'><h2>Comentários recentes</h2>")
+    parts.append("<div class='card'>" + _card_head(
+        "Comentários recentes", "Responder comentários dos seus vídeos."))
     parts.append(
         "<p class='muted'>A leitura dos comentários vídeo por vídeo é lenta "
         "(pode levar até ~1 min). Abra a página de comentários quando for responder.</p>"
     )
-    parts.append("<p><a class='chat' style='display:inline-block;background:#2f6fd0;color:#fff;' "
+    parts.append("<p><a class='btn-link btn-primary' "
                  "href='/comentarios'>Abrir comentários para responder</a></p>")
     parts.append("</div>")
     parts.append("</main>")
@@ -551,7 +736,8 @@ def _render_comments_page(params):
     parts.append("<meta name='viewport' content='width=device-width, initial-scale=1'>")
     parts.append("<title>Comentários — Caixinha</title>")
     parts.append(f"<style>{_STYLE}</style></head><body>")
-    parts.append("<header><h1>Comentários recentes</h1>")
+    parts.append("<header>" + _brand_html(
+        "Comentários recentes", "Motor TikTok · comentários dos vídeos"))
     parts.append("<a class='badge' href='/'>← Voltar para DMs</a>")
     parts.append("<a class='badge' href='/comentarios?force=1&posts=" + str(limit_posts) + "'>Atualizar agora</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
@@ -578,7 +764,8 @@ def _render_comments_page(params):
     if comments_data:
         posts = comments_data.get("posts") or []
         if not posts:
-            parts.append("<p class='muted'>Nenhum vídeo recente encontrado para mostrar comentários.</p>")
+            parts.append(_empty_html(
+            "Nenhum vídeo recente encontrado para mostrar comentários."))
         for post in posts:
             pid = post.get("id")
             url = post.get("url") or ""
@@ -603,7 +790,9 @@ def _render_comments_page(params):
                 )
                 text = comment.get("text") or ""
                 parts.append("<div class='comment'>")
-                parts.append(f"<div class='author'>{_esc(author)}</div>")
+                parts.append(
+                    f"<div class='author'>{_avatar_html(author)}"
+                    f"<span>{_esc(author)}</span></div>")
                 parts.append(f"<div class='text'>{_esc(text)}</div>")
                 parts.append(
                     f"<form method='post' action='/responder-comentario' "
@@ -631,15 +820,11 @@ def _tabs_html(active):
         ("configuracoes", "3 · Configurações", "/caixinha?aba=configuracoes"),
         ("comentarios", "4 · Comentários", "/caixinha?aba=comentarios"),
     ]
-    parts = ["<nav style='display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px'>"]
+    parts = ["<nav class='tabs' aria-label='Abas do painel'>"]
     for key, label, href in tabs:
-        style = (
-            "background:#2f6fd0;color:#fff;border-color:#2f6fd0"
-            if key == active else ""
-        )
-        parts.append(
-            f"<a class='badge' style='{style}' href='{href}'>{label}</a>"
-        )
+        css = "tab active" if key == active else "tab"
+        current = " aria-current='page'" if key == active else ""
+        parts.append(f"<a class='{css}'{current} href='{href}'>{label}</a>")
     parts.append("</nav>")
     return "".join(parts)
 
@@ -687,6 +872,7 @@ def render_caixinha_page(params, service=None, ui=None):
     }
     enter_to_send = bool(settings.get("enter_to_send", True))
     comments_enabled = bool(settings.get("comments_enabled"))
+    robot_enabled = bool(settings.get("robot_enabled", True))
     aba = (params.get("aba") or ["dms"])[0]
     if aba not in ("dms", "configuracoes", "comentarios"):
         aba = "dms"
@@ -696,10 +882,11 @@ def render_caixinha_page(params, service=None, ui=None):
     ui = ui or (LocalUI(client) if service else UI)
 
     login, login_error = {}, ""
-    try:
-        login = client.login_state()
-    except Exception as exc:  # noqa: BLE001
-        login_error = _friendly_error(exc)
+    if robot_enabled:
+        try:
+            login = client.login_state()
+        except Exception as exc:  # noqa: BLE001
+            login_error = _friendly_error(exc)
     state = profile = ""
     if isinstance(login, dict):
         state = login.get("state") or login.get("status") or ""
@@ -712,20 +899,32 @@ def render_caixinha_page(params, service=None, ui=None):
         "<meta name='viewport' content='width=device-width, initial-scale=1'>",
         "<title>Caixinha — TikTok</title>",
         f"<style>{_STYLE}</style></head><body>",
-        "<header><h1>Caixinha — TikTok</h1>",
+        "<header>" + _brand_html(
+            "Caixinha — TikTok", "Motor TikTok · painel do robô"),
     ]
-    connected = state == "open" and bool(profile)
-    badge_text = "Conectado" if connected else (state or "desconhecido")
-    if profile:
-        badge_text += f" (@{profile})"
+    connected = robot_enabled and state == "open" and bool(profile)
+    if not robot_enabled:
+        badge_text = "Robô desligado — sessão guardada"
+    else:
+        badge_text = "Conectado" if connected else (state or "desconhecido")
+        if profile:
+            badge_text += f" (@{profile})"
     parts.append(
         f"<span class='badge {'ok' if connected else 'err'}'>"
         f"{_esc(badge_text)}</span>"
     )
+    parts.append(_robot_button_html(
+        robot_enabled, f"/caixinha?aba={aba}"))
     parts.append("<a class='badge' href='/caixinha'>Atualizar</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
     parts.append("</header><main>")
     parts.append(_tabs_html(aba))
+    if not robot_enabled:
+        parts.append(
+            "<div class='banner err'>Robô desligado no painel: escuta, "
+            "varredura, automática e envios parados. A sessão continua "
+            "guardada — toque em <strong>Ligar robô</strong> para voltar "
+            "sem apagar nada.</div>")
     if aviso:
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
     if erro or login_error:
@@ -733,7 +932,9 @@ def render_caixinha_page(params, service=None, ui=None):
 
     if aba == "configuracoes":
         auto_text = _esc(settings.get("auto_message_text") or "")
-        parts.append("<div class='card'><h2>Configurações</h2>")
+        parts.append("<div class='card'>" + _card_head(
+            "Configurações",
+            "Fluxos, gatilhos e mensagens automáticas do robô."))
         _trig_labels = {
             "todas": "qualquer mensagem", "contem": "palavra contida",
             "igual": "palavra igual", "comeca": "começa com a palavra",
@@ -957,31 +1158,30 @@ def render_caixinha_page(params, service=None, ui=None):
                      "Salvar configurações</button></div>")
         parts.append("</form></div>")
     elif aba == "comentarios":
-        parts.append("<div class='card'><h2>Comentários</h2>")
+        parts.append("<div class='card'>" + _card_head(
+            "Comentários", "Respostas automáticas e manuais nos vídeos."))
         if comments_enabled:
             parts.append(
                 "<p class='muted'>A leitura dos comentários vídeo por vídeo "
                 "é lenta (pode levar até ~1 min).</p>"
             )
             parts.append(
-                "<p><a class='chat' style='display:inline-block;"
-                "background:#2f6fd0;color:#fff;' "
+                "<p><a class='btn-link btn-primary' "
                 f"href='{base_path}/comentarios'>"
                 "Abrir comentários para responder</a></p>"
             )
         else:
-            parts.append(
-                "<p class='muted'>Comentários desligados — a ponte está "
-                "só em DM.</p>"
-            )
+            parts.append(_empty_html(
+                "Comentários desligados — a ponte está só em DM."))
         parts.append("</div>")
     else:
         selected_chat = (params.get("chat") or [""])[0]
         chats, chats_error = [], ""
-        try:
-            chats = ui.chats(force=True)
-        except Exception as exc:  # noqa: BLE001
-            chats_error = _friendly_error(exc)
+        if robot_enabled:
+            try:
+                chats = ui.chats(force=True)
+            except Exception as exc:  # noqa: BLE001
+                chats_error = _friendly_error(exc)
         if not selected_chat and chats:
             for c in chats:
                 if isinstance(c, dict) and c.get("unread"):
@@ -990,12 +1190,14 @@ def render_caixinha_page(params, service=None, ui=None):
             if not selected_chat:
                 selected_chat = str(chats[0].get("id", ""))
         messages, messages_error = [], ""
-        if selected_chat:
+        if selected_chat and robot_enabled:
             try:
                 messages = ui.messages(selected_chat)
             except Exception as exc:  # noqa: BLE001
                 messages_error = _friendly_error(exc)
-        parts.append("<div class='card'><h2>Mensagens diretas (DMs)</h2>")
+        parts.append("<div class='card'>" + _card_head(
+        "Mensagens diretas (DMs)",
+        "Escolha uma conversa e responda por aqui ou pelo ATTO."))
         if chats_error:
             parts.append(
                 "<div class='banner err'>Não consegui listar as "
@@ -1003,7 +1205,10 @@ def render_caixinha_page(params, service=None, ui=None):
             )
         parts.append("<div class='grid'><div>")
         if not chats:
-            parts.append("<p class='muted'>Nenhuma conversa de DM encontrada.</p>")
+            parts.append(_empty_html(
+                "Robô desligado — ligue o robô para ver as conversas."
+                if not robot_enabled else
+                "Nenhuma conversa de DM encontrada."))
         for chat in chats:
             if not isinstance(chat, dict):
                 continue
@@ -1017,7 +1222,8 @@ def render_caixinha_page(params, service=None, ui=None):
             q = urllib.parse.urlencode({"aba": "dms", "chat": chat_id})
             parts.append(
                 f"<a class='chat{active}' href='{base_path}?{q}'>"
-                f"{_esc(name)}{unread}</a>"
+                f"{_avatar_html(name)}"
+                f"<span class='chat-name'>{_esc(name)}</span>{unread}</a>"
             )
         parts.append("</div><div>")
         if selected_chat:
@@ -1025,7 +1231,8 @@ def render_caixinha_page(params, service=None, ui=None):
             if messages_error:
                 parts.append(f"<div class='banner err'>{_esc(messages_error)}</div>")
             elif not messages:
-                parts.append("<p class='muted'>Nenhuma mensagem nessa conversa.</p>")
+                parts.append(_empty_html(
+                    "Nenhuma mensagem nessa conversa."))
             for msg in messages:
                 if not isinstance(msg, dict):
                     continue
@@ -1051,12 +1258,12 @@ def render_caixinha_page(params, service=None, ui=None):
                 "<textarea class='send-text' name='text' "
                 "placeholder='Escreva a resposta para esta DM "
                 "(só texto)...' required></textarea>"
-                "<button type='submit'>Enviar</button>"
+                "<div class='send-row'><button type='submit'>Enviar</button>"
                 "<span class='muted'> "
                 + ("Enter envia · Shift+Enter quebra linha"
                    if enter_to_send else
                    "Enter quebra linha · envie pelo botão")
-                + "</span></form>"
+                + "</span></div></form>"
             )
             parts.append(
                 "<p class='muted'>DM só aceita texto. Quem nunca falou "

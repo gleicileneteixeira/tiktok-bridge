@@ -40,7 +40,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
-from .caixinha import LocalUI, render_caixinha_page, render_comments_page
+from .caixinha import (PANEL_STYLE, LocalUI, _brand_html, _card_head,
+                       _robot_button_html, _tabs_html,
+                       render_caixinha_page, render_comments_page)
 
 _SIGNATURE_TOLERANCE_SECONDS = 300
 
@@ -205,6 +207,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/session/reload":
                     self._handle_session_reload()
                     return
+                if parsed.path == "/robo":
+                    self._handle_robo()
+                    return
                 if parsed.path in ("/login/code", "/login/tap", "/login/press", "/login/qr", "/login/email"):
                     self._handle_login_action(parsed.path)
                     return
@@ -240,6 +245,27 @@ class BridgeHTTPServer:
                     self._send_json(502, {"error": str(exc)[:200]})
                     return
                 self._send_json(200 if result.get("probe_ok") else 409, result)
+
+            def _handle_robo(self):
+                """POST /robo: botão ligar/desligar do painel.
+
+                Desligar não faz logout nem apaga sessão/volume: só para
+                escuta/varredura/automática/envios. Ligar retoma com a
+                sessão guardada e sincroniza o que chegou.
+                """
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                enabled = (form.get("enabled") or [""])[0] == "1"
+                voltar = (form.get("voltar") or ["/"])[0]
+                if voltar != "/" and not voltar.startswith("/caixinha"):
+                    voltar = "/"
+                service.set_robot_enabled(enabled)
+                aviso = ("Robô ligado: retomando com a sessão guardada."
+                         if enabled else
+                         "Robô desligado: sessão guardada, nada foi apagado.")
+                sep = "&" if "?" in voltar else "?"
+                self._redirect(voltar + sep + urlencode({"aviso": aviso}))
 
             def _handle_status_page(self):
                 query = parse_qs(urlparse(self.path).query)
@@ -325,6 +351,7 @@ class BridgeHTTPServer:
                     "guard_stopped": bool(
                         view.get("guard_stopped", not service.guard.allow_query())
                     ),
+                    "robot_enabled": service.robot_enabled(),
                 }
                 if view.get("error"):
                     payload["error"] = view.get("error")
@@ -413,6 +440,12 @@ class BridgeHTTPServer:
             def _handle_login_action(self, path):
                 if not self._status_token_ok():
                     self._send_json(401, {"error": "unauthorized"})
+                    return
+                if not service.robot_enabled():
+                    self._send_json(409, {
+                        "error": "robô desligado no painel; toque em "
+                                 "Ligar robô primeiro (a sessão continua "
+                                 "guardada)"})
                     return
                 body = self._read_body()
                 content_type = (self.headers.get("Content-Type") or "").lower()
@@ -576,9 +609,22 @@ class BridgeHTTPServer:
                     # Só-DM: nenhuma varredura de comentários/vídeos.
                     self._send(
                         403,
-                        "<h1>Comentários desligados</h1>"
-                        "<p>A ponte está só em DM. "
-                        "<a href='/caixinha'>Voltar para a Caixinha</a></p>",
+                        "<!DOCTYPE html><html lang='pt-BR'><head>"
+                        "<meta charset='utf-8'>"
+                        "<meta name='viewport' content='width=device-width, "
+                        "initial-scale=1'>"
+                        "<title>Comentários desligados</title>"
+                        f"<style>{PANEL_STYLE}</style></head><body>"
+                        "<header>" + _brand_html(
+                            "Comentários desligados",
+                            "Motor TikTok · painel do robô") + "</header>"
+                        "<main>" + _tabs_html("comentarios")
+                        + "<section class='card'><div class='empty'>"
+                        "<span class='empty-icon' aria-hidden='true'>♪</span>"
+                        "<p>A ponte está só em DM.</p></div>"
+                        "<p><a class='btn-link btn-primary' href='/caixinha'>"
+                        "Voltar para a Caixinha</a></p></section>"
+                        "</main></body></html>",
                     )
                     return
                 params = parse_qs(urlparse(self.path).query)
@@ -682,6 +728,14 @@ class BridgeHTTPServer:
                     return
                 form = parse_qs(self._read_body().decode("utf-8", "replace"))
                 posts_limit = (form.get("posts") or ["1"])[0]
+                if not service.robot_enabled():
+                    self._redirect(
+                        "/caixinha/?" + urlencode({
+                            "erro": "Robô desligado no painel; toque em "
+                                    "Ligar robô para responder."
+                        })
+                    )
+                    return
                 if not service.comments_enabled:
                     self._redirect(
                         "/caixinha/?" + urlencode({
@@ -818,7 +872,15 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
     guard_stopped = bool(
         view.get("guard_stopped", not service.guard.allow_query())
     )
-    if guard_stopped or guard_status == "Desconectado":
+    robot_enabled = service.robot_enabled() \
+        if hasattr(service, "robot_enabled") else True
+    if not robot_enabled:
+        state_text = (
+            "Robô desligado no painel — escuta, varredura, automática "
+            "e envios parados. A sessão continua guardada: toque em "
+            "Ligar robô para voltar sem apagar nada."
+        )
+    elif guard_stopped or guard_status == "Desconectado":
         state_text = (
             "Desconectado — a sessão do TikTok caiu e as consultas estão "
             "paradas. Peça um QR novo para retomar manualmente."
@@ -841,16 +903,18 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
         state_text = f"Estado: {state or service.connection}"
 
     qr_html = ""
+    if not robot_enabled:
+        qr_html = ""
     # QR só fora de conectado/verificação: em "verify" o QR já foi
     # consumido e mostrá-lo de novo (fantasma) faz escanear código morto.
-    if qr.get("image") and state not in ("open", "aberto", "verify", "verificacao"):
+    if robot_enabled and qr.get("image") and state not in ("open", "aberto", "verify", "verificacao"):
         qr_html = (
             '<p>Escaneie com o TikTok no celular: Perfil, ícone de escanear no canto superior.</p>'
             f'<img src="{_esc(qr["image"])}" alt="QR de login do TikTok" class="qr">'
             '<form class="once-form" method="post" action="/login/qr' + token_suffix + '">'
             '<button type="submit">Gerar outro QR</button></form>'
         )
-    elif not guard_connected and state not in ("verify", "verificacao"):
+    elif robot_enabled and not guard_connected and state not in ("verify", "verificacao"):
         # Sem QR ainda (ex.: estado "none", login nunca iniciado): o botão
         # precisa aparecer aqui também, senão não há como pedir o QR.
         qr_html = (
@@ -950,7 +1014,7 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
                 '<button id="puzzle-button" type="submit">Arrastar peça</button></form>'
             )
 
-    error_html = f'<p style="color:#f87171;">Erro: {_esc(error)}</p>' if error else ""
+    error_html = f'<div class="banner err">Erro: {_esc(error)}</div>' if error else ""
     inbox_id = service.effective_inbox_identifier()
     if inbox_id:
         registered = service.store.registered_inbox() or {}
@@ -967,8 +1031,17 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
     if lista in ("recebidas","enviadas"):
         if filtro not in ("todas","respondidas","nao_respondidas"): filtro="todas"
         items=service.message_list(lista,filtro) if hasattr(service,"message_list") else []
-        rows="".join(f"<li><strong>{_esc(x.get('name') or x.get('chat_id'))}</strong> · {_esc(x.get('at'))}<br>{_esc(x.get('text'))}<br><em>{'Respondida' if x.get('respondida') else 'Não respondida'}</em></li>" for x in items) or "<li>Nenhuma mensagem nessa lista ainda.</li>"
-        lista_html=f"""<section class="card"><h2>{'Recebidas' if lista=='recebidas' else 'Enviadas'}</h2><p><a class="refresh" href="/?lista={lista}&filtro=todas">Todas</a> <a class="refresh" href="/?lista={lista}&filtro=respondidas">Respondidas</a> <a class="refresh" href="/?lista={lista}&filtro=nao_respondidas">Não respondidas</a></p><ul class="log">{rows}</ul></section>"""
+        rows="".join(f'<div class="msg-row"><strong>{_esc(x.get('name') or x.get('chat_id'))}</strong> · {_esc(x.get('at'))}<br>{_esc(x.get('text'))}<br><em>{'Respondida' if x.get('respondida') else 'Não respondida'}</em></div>' for x in items) or '<div class="empty"><span class="empty-icon" aria-hidden="true">♪</span><p>Nenhuma mensagem nessa lista ainda.</p></div>'
+        chips="".join(
+            f'<a class="chip{" active" if filtro==valor else ""}" '
+            f'href="/?lista={lista}&filtro={valor}">{rotulo}</a>'
+            for valor, rotulo in (("todas","Todas"),
+                                  ("respondidas","Respondidas"),
+                                  ("nao_respondidas","Não respondidas")))
+        lista_html=(f'<section class="card">'
+                    + _card_head('Recebidas' if lista=='recebidas' else 'Enviadas',
+                                 'Toque num filtro para ver só essas mensagens.')
+                    + f'<div class="chips">{chips}</div>{rows}</section>')
     lines = "".join(f"<li>{_esc(line)}</li>" for line in reversed(service.recent_lines))
     notice_html = (
         f'<p class="code-status ok">{_esc(notice)}</p>' if notice else ""
@@ -1381,6 +1454,7 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 })();
 </script>"""
 
+    status_css = "ok" if guard_connected else "err"
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -1388,53 +1462,15 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>TikTok — ponte para o Chatwoot</title>
-<style>
-:root {{ color-scheme: dark; }}
-* {{ box-sizing: border-box; }}
-body {{ font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; background: #000; color: #f5f5f7; line-height: 1.5; }}
-main {{ max-width: 640px; margin: 0 auto; padding: 20px 16px 40px; }}
-h1 {{ font-size: 1.4rem; margin: 0 0 16px; letter-spacing: -0.01em; }}
-h2 {{ font-size: 1.05rem; margin: 0 0 12px; }}
-p {{ margin: 8px 0; color: #d6d6dc; }}
-strong {{ color: #fff; }}
-.card {{ background: #101014; border: 1px solid #23232b; border-radius: 16px; padding: 16px; margin: 0 0 14px; }}
-button, input {{ font-size: 1rem; min-height: 44px; padding: 10px 14px; margin: 4px 4px 4px 0; border-radius: 12px; }}
-button {{ background: #0356c5; color: #fff; border: 0; font-weight: 600; cursor: pointer; }}
-button:active {{ background: #02479f; }}
-input {{ background: #1a1a21; color: #fff; border: 1px solid #2e2e38; max-width: 100%; }}
-input:focus {{ outline: 2px solid #0356c5; outline-offset: 1px; }}
-label {{ color: #d6d6dc; }}
-ul {{ padding-left: 1.2em; margin: 8px 0; color: #d6d6dc; }}
-li {{ margin: 4px 0; overflow-wrap: anywhere; }}
-img.qr {{ width: 100%; max-width: 320px; display: block; background: #fff; padding: 12px; border-radius: 16px; margin: 12px 0; }}
-img.captcha {{ width: 100%; max-width: 480px; display: block; border-radius: 16px; margin: 12px 0; }}
-.log {{ list-style: none; padding: 0; margin: 0; font-size: 0.85rem; }}
-.log li {{ padding: 8px 0; border-top: 1px solid #23232b; margin: 0; }}
-.log li:first-child {{ border-top: 0; }}
-a.refresh {{ display: inline-flex; align-items: center; min-height: 44px; padding: 10px 16px; background: #1a1a21; border: 1px solid #2e2e38; border-radius: 12px; color: #fff; text-decoration: none; font-weight: 600; }}
-.code-echo {{ font-family: ui-monospace, monospace; font-size: 1.25rem; font-weight: 700; letter-spacing: 0.05em; margin: 0.25em 0; color: #fff; }}
-.code-status {{ font-weight: 700; padding: 0.5em; border-radius: 0.4em; display: none; }}
-.code-status.verificando {{ display: block; background: #422006; color: #fde68a; border: 1px solid #92400e; }}
-.code-status.ok {{ display: block; background: #052e16; color: #86efac; border: 1px solid #166534; }}
-.code-status.erro {{ display: block; background: #450a0a; color: #fca5a5; border: 1px solid #991b1b; }}
-button:disabled, input:disabled {{ opacity: 0.6; cursor: wait; }}
-.puzzle-stage {{ position: relative; width: 100%; max-width: 480px; min-height: 180px; background: #111827; border: 2px solid #2e2e38; border-radius: 16px; overflow: hidden; touch-action: none; }}
-.puzzle-stage img {{ display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; cursor: crosshair; }}
-.puzzle-line {{ position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }}
-.puzzle-line line {{ stroke: #ec4899; stroke-width: 1.2; stroke-dasharray: 3 2; }}
-.puzzle-marker {{ position: absolute; width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%; color: #fff; font-weight: 800; line-height: 30px; text-align: center; pointer-events: none; border: 2px solid #fff; box-shadow: 0 1px 6px rgba(0,0,0,.55); }}
-.puzzle-start {{ background: #2563eb; }}
-.puzzle-end {{ background: #db2777; }}
-.puzzle-position {{ font-weight: 700; font-size: 1.05rem; color: #fff; }}
-@media (max-width: 480px) {{ main {{ padding: 16px 12px 32px; }} button {{ width: 100%; margin-right: 0; }} form[style] button {{ width: auto; }} }}
-</style>
+<style>{PANEL_STYLE}</style>
 </head>
 <body>
+<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, "/")}</header>
 <main>
-<h1>TikTok — ponte para o Chatwoot</h1>
-<nav style="display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px"><a class="refresh" href="/">1 · Principal</a><a class="refresh" href="/caixinha?aba=dms">2 · DMs</a><a class="refresh" href="/caixinha?aba=configuracoes">3 · Configurações</a><a class="refresh" href="/caixinha?aba=comentarios">4 · Comentários</a></nav>
+{_tabs_html("principal")}
 <section class="card">
-<p><strong>{state_text}</strong>{f" ({status})" if status else ""}</p>
+{_card_head("Conexão", "Estado do robô e login da conta do TikTok.")}
+<p class="status-line {status_css}"><strong>{state_text}</strong>{f" ({status})" if status else ""}</p>
 {f"<p>Conta: @{username}</p>" if username else ""}
 {inbox_html}
 {notice_html}
@@ -1443,20 +1479,20 @@ button:disabled, input:disabled {{ opacity: 0.6; cursor: wait; }}
 {prompt_html}
 </section>
 <section class="card">
-<h2>Números</h2>
-<ul>
-<li><a href="/?lista=recebidas">DMs recebidas: {counters["dm_recebida"]} — ver</a></li>
-<li>Comentários recebidos: {counters["comentario_recebido"]}</li>
-<li><a href="/?lista=enviadas">Respostas enviadas: {counters["enviada"]} — ver</a></li>
-<li>Erros: {counters["erro"]}</li>
-<li>Última DM: {_esc(service.last_dm_at or "-")}</li>
-<li>Último comentário: {_esc(service.last_comment_at or "-")}</li>
-<li>Último envio: {_esc(service.last_send_at or "-")}</li>
-</ul>
+{_card_head("Números", "Toque em recebidas ou enviadas para ver quais mensagens são.")}
+<div class="stats">
+<a class="stat" href="/?lista=recebidas">DMs recebidas: {counters["dm_recebida"]} — ver</a>
+<div class="stat">Comentários recebidos: {counters["comentario_recebido"]}</div>
+<a class="stat" href="/?lista=enviadas">Respostas enviadas: {counters["enviada"]} — ver</a>
+<div class="stat">Erros: {counters["erro"]}</div>
+<div class="stat">Última DM: {_esc(service.last_dm_at or "-")}</div>
+<div class="stat">Último comentário: {_esc(service.last_comment_at or "-")}</div>
+<div class="stat">Último envio: {_esc(service.last_send_at or "-")}</div>
+</div>
 </section>
 {lista_html}
 <section class="card">
-<h2>Últimos eventos</h2>
+{_card_head("Últimos eventos", "O que o robô fez por último, do mais novo para o mais antigo.")}
 <ul class="log">{lines or "<li>Nada ainda.</li>"}</ul>
 </section>
 <p><a class="refresh" href="/{token_suffix}">Atualizar</a></p>

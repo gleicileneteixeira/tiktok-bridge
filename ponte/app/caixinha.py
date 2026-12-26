@@ -95,6 +95,41 @@ button:disabled { opacity: .55; cursor: default; }
 @media (max-width: 480px) {
   .popup-inbox { right: 8px; bottom: 8px; width: calc(100vw - 16px); }
 }
+/* Painel de fluxos (Configurações): bonito, legível, fácil manusear. */
+.flow { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch;
+        margin: 12px 0 18px; }
+.flow-step { flex: 1 1 150px; background: linear-gradient(160deg, #16202f, #101722);
+             border: 1px solid #2b3a52; border-radius: 14px; padding: 12px;
+             box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.flow-step .n { display: inline-flex; width: 24px; height: 24px; border-radius: 50%;
+                background: #2f6fd0; color: #fff; font-weight: 700; font-size: 13px;
+                align-items: center; justify-content: center; margin-bottom: 8px; }
+.flow-step b { display: block; font-size: 14px; margin-bottom: 4px; }
+.flow-step span { display: block; font-size: 12.5px; color: #a9b7cc; line-height: 1.45; }
+.flow-arrow { align-self: center; color: #5f7ba6; font-size: 20px; font-weight: 700; }
+.flow-step.off { opacity: .55; }
+.flow-step .pill { display: inline-block; margin-top: 8px; padding: 2px 9px;
+                   border-radius: 999px; font-size: 11.5px; font-weight: 600;
+                   background: #10361f; color: #7de2a0; }
+.flow-step .pill.off { background: #2a2f3a; color: #a9b7cc; }
+form h3 { margin: 26px 0 10px; padding-top: 18px; border-top: 1px solid #232a36;
+          font-size: 15px; color: #cfe0f7; }
+form label { display: block; margin: 10px 0; font-size: 14px; line-height: 1.5; }
+form select, form input[type=number] { background: #0d1118; color: #e7e9ee;
+  border: 1px solid #2b3546; border-radius: 9px; padding: 9px 11px; font: inherit;
+  max-width: 100%; }
+form select { width: 100%; margin-top: 6px; }
+form input[type=number] { width: 110px; margin-left: 6px; }
+form input[type=checkbox], form input[type=radio] { width: 18px; height: 18px;
+  accent-color: #2f6fd0; vertical-align: -3px; margin-right: 7px; }
+form textarea, form input[type=text] { margin-top: 6px; }
+form textarea:focus, form input:focus, form select:focus {
+  outline: 2px solid #2f6fd0; outline-offset: 1px; border-color: #2f6fd0; }
+.save-bar { position: sticky; bottom: 0; background: #11151d; padding: 12px 0 4px;
+            border-top: 1px solid #232a36; margin-top: 22px; }
+.save-bar button { width: 100%; padding: 14px; font-size: 16px; border-radius: 12px; }
+@media (max-width: 640px) { .flow-arrow { display: none; }
+  .flow-step { flex-basis: 100%; } }
 """
 
 
@@ -637,6 +672,18 @@ def render_caixinha_page(params, service=None, ui=None):
         "enter_to_send": True, "auto_message_enabled": False,
         "auto_message_text": "", "auto_message_delay_minutes": 5,
         "auto_message_cooldown_minutes": 60, "comments_enabled": False,
+        "auto_message_mode": "cada_mensagem",
+        "auto_message_env_locked_off": False,
+        "auto_message_pending_count": 0,
+        "comment_auto_enabled": False, "comment_auto_keywords_text": "",
+        "comment_auto_text": "", "auto_trigger_type": "todas",
+        "auto_trigger_keywords_text": "", "auto_trigger_regex": "",
+        "comment_trigger_type": "contem", "comment_trigger_regex": "",
+        "auto_expire_minutes": 0, "auto_debounce_seconds": 0,
+        "auto_typing_delay_ms": 0, "auto_unknown_text": "",
+        "auto_finish_keywords_text": "",
+        "auto_listening_from_me": False, "auto_stop_bot_from_me": True,
+        "auto_keep_open": True, "auto_ignore_list_text": "",
     }
     enter_to_send = bool(settings.get("enter_to_send", True))
     comments_enabled = bool(settings.get("comments_enabled"))
@@ -687,18 +734,85 @@ def render_caixinha_page(params, service=None, ui=None):
     if aba == "configuracoes":
         auto_text = _esc(settings.get("auto_message_text") or "")
         parts.append("<div class='card'><h2>Configurações</h2>")
+        _trig_labels = {
+            "todas": "qualquer mensagem", "contem": "palavra contida",
+            "igual": "palavra igual", "comeca": "começa com a palavra",
+            "termina": "termina com a palavra", "regex": "regex"}
+        _dm_on = bool(settings.get("auto_message_enabled"))
+        _cm_on = bool(settings.get("comment_auto_enabled"))
+        def _step(n, title, desc, on, pill):
+            return (
+                f"<div class='flow-step{'' if on else ' off'}'>"
+                f"<span class='n'>{n}</span><b>{title}</b>"
+                f"<span>{desc}</span>"
+                f"<span class='pill{'' if on else ' off'}'>{pill}</span></div>")
+        parts.append(
+            "<div class='flow'>"
+            + _step(1, "Mensagem chega",
+                    "DM nova no TikTok cai no ATTO com nome e @.", True,
+                    "sempre")
+            + "<div class='flow-arrow'>→</div>"
+            + _step(2, "Gatilho do DM",
+                    "Aciona com: " + _esc(_trig_labels.get(
+                        settings.get("auto_trigger_type") or "todas",
+                        "qualquer mensagem")) + ".", _dm_on,
+                    "ligado" if _dm_on else "desligado")
+            + "<div class='flow-arrow'>→</div>"
+            + _step(3, "Espera",
+                    f"{_esc(settings.get('auto_message_delay_minutes', 5))} min "
+                    "sem resposta humana; se você responder antes, cancela.",
+                    _dm_on, "aguardando "
+                    f"{settings.get('auto_message_pending_count', 0)}")
+            + "<div class='flow-arrow'>→</div>"
+            + _step(4, "Resposta automática",
+                    "Sorteia uma versão chamando para o WhatsApp.", _dm_on,
+                    "só na primeira" if settings.get(
+                        "auto_message_mode") == "primeira"
+                    else "a cada mensagem")
+            + "<div class='flow-arrow'>→</div>"
+            + _step(5, "Comentários",
+                    "Responde direto no TikTok, sem criar conversa no ATTO.",
+                    _cm_on and comments_enabled,
+                    "ligado" if _cm_on and comments_enabled else
+                    "preparado, varredura desligada" if _cm_on
+                    else "desligado")
+            + "</div>")
         parts.append(f"<form method='post' action='{base_path}/configuracoes'>")
         parts.append(
             "<label><input type='checkbox' name='enter_to_send' value='1'"
             + (" checked" if enter_to_send else "")
             + "> Enviar com Enter (Shift+Enter quebra linha)</label><br><br>"
         )
+        parts.append("<h3>Automática no DM</h3>")
+        if settings.get("auto_message_env_locked_off"):
+            parts.append(
+                "<div class='banner err'>Automática travada desligada no "
+                ".env (AUTO_MESSAGE_ENABLED=false): ela não agenda nem "
+                "envia até tirar a trava. Deixe vazio no .env para a "
+                "tela mandar.</div>")
         parts.append(
             "<label><input type='checkbox' name='auto_message_enabled' value='1'"
             + (" checked" if settings.get("auto_message_enabled") else "")
             + "> Mensagem automática se ninguém responder dentro do prazo "
             "(inclui quem já está aguardando; cancela se responder antes)</label>"
         )
+        mode = settings.get("auto_message_mode") or "cada_mensagem"
+        parts.append(
+            "<div>Quando enviar:<br>"
+            "<label><input type='radio' name='auto_message_mode' "
+            "value='primeira'" + (" checked" if mode == "primeira" else "")
+            + "> Só na primeira mensagem da conversa</label><br>"
+            "<label><input type='radio' name='auto_message_mode' "
+            "value='cada_mensagem'"
+            + (" checked" if mode != "primeira" else "")
+            + "> A cada mensagem recebida (novo episódio sem resposta; "
+            "várias seguidas viram uma só)</label></div>"
+        )
+        if settings.get("auto_message_enabled"):
+            parts.append(
+                "<div class='counter'>Automática ligada · aguardando "
+                f"agora: {settings.get('auto_message_pending_count', 0)} "
+                "conversa(s)</div>")
         delay = settings.get("auto_message_delay_minutes", 5)
         cooldown = settings.get("auto_message_cooldown_minutes", 60)
         parts.append(
@@ -717,7 +831,130 @@ def render_caixinha_page(params, service=None, ui=None):
             f"<div class='counter'>uma versão por linha · sorteia uma a cada envio · "
             f"máximo {COMMENT_MAX_CHARS} caracteres por versão · só texto</div>"
         )
-        parts.append("<button type='submit'>Salvar configurações</button>")
+        parts.append("<h3>Automática nos comentários (palavras-chave)</h3>")
+        if not comments_enabled:
+            parts.append(
+                "<div class='banner err'>Preparada, mas desligada na "
+                "prática: a varredura de comentários está desligada "
+                "(só-DM). Salvar aqui não religa a varredura nem envia "
+                "nada; só passa a responder quando os comentários forem "
+                "religados de propósito.</div>")
+        parts.append(
+            "<label><input type='checkbox' name='comment_auto_enabled' "
+            "value='1'"
+            + (" checked" if settings.get("comment_auto_enabled") else "")
+            + "> Responder comentário que tiver uma das palavras-chave "
+            "(uma automática por pessoa em cada vídeo)</label>"
+        )
+        parts.append(
+            "<label>Palavras-chave (uma por linha ou separadas por "
+            "vírgula)<textarea name='comment_auto_keywords' rows='4' "
+            "placeholder='kit&#10;preço&#10;valor&#10;quero'>"
+            f"{_esc(settings.get('comment_auto_keywords_text') or '')}"
+            "</textarea></label>"
+        )
+        parts.append(
+            "<label>Resposta no comentário (uma versão por linha, até "
+            f"{COMMENT_MAX_CHARS} caracteres; {{usuario}} vira o @ da pessoa)"
+            "<textarea name='comment_auto_text' rows='4' "
+            "placeholder='Oi! Me chama no WhatsApp 31 99177-7947 que te "
+            "explico melhor.'>"
+            f"{_esc(settings.get('comment_auto_text') or '')}"
+            "</textarea></label>"
+        )
+        def _trigger_select(name, current):
+            options = (
+                ("todas", "Todas — qualquer mensagem aciona"),
+                ("contem", "Palavra-chave contém — em qualquer lugar da frase"),
+                ("igual", "Palavra-chave igual — mensagem exatamente igual"),
+                ("comeca", "Palavra-chave começa com"),
+                ("termina", "Palavra-chave termina com"),
+                ("regex", "Regex — expressão regular (ex.: (?i)(oi|olá|menu))"),
+            )
+            html = f"<select name='{name}'>"
+            for value, label in options:
+                html += (f"<option value='{value}'"
+                         + (" selected" if current == value else "")
+                         + f">{label}</option>")
+            return html + "</select>"
+        parts.append("<h3>Gatilho do DM</h3>")
+        parts.append(
+            "<label>Acionar a automática do DM quando: "
+            + _trigger_select(
+                "auto_trigger_type",
+                settings.get("auto_trigger_type") or "todas")
+            + "</label>")
+        parts.append(
+            "<label>Palavras-chave do DM (uma por linha ou separadas "
+            "por vírgula)<textarea name='auto_trigger_keywords' rows='3' "
+            "placeholder='kit&#10;preço&#10;quero orçamento'>"
+            f"{_esc(settings.get('auto_trigger_keywords_text') or '')}"
+            "</textarea></label>")
+        parts.append(
+            "<label>Regex do DM (só se o gatilho for Regex)"
+            "<input type='text' name='auto_trigger_regex' "
+            f"value='{_esc(settings.get('auto_trigger_regex') or '')}' "
+            "placeholder='(?i)(oi|olá|menu)'></label>")
+        parts.append("<h3>Gatilho dos comentários</h3>")
+        parts.append(
+            "<label>Acionar a automática dos comentários quando: "
+            + _trigger_select(
+                "comment_trigger_type",
+                settings.get("comment_trigger_type") or "contem")
+            + "</label><div class='counter'>as palavras-chave dos "
+            "comentários são as do campo acima; a resposta vai direto "
+            "no TikTok, sem criar conversa no ATTO</div>")
+        parts.append(
+            "<label>Regex dos comentários (só se o gatilho for Regex)"
+            "<input type='text' name='comment_trigger_regex' "
+            f"value='{_esc(settings.get('comment_trigger_regex') or '')}' "
+            "placeholder='(?i)(kit|preço|valor)'></label>")
+        parts.append("<h3>Tempo e comportamento (DM e comentários)</h3>")
+        parts.append(
+            "<label>Expirar a sessão após (minutos sem atividade; "
+            "0 = nunca) <input type='number' min='0' max='10080' "
+            "name='auto_expire_minutes' "
+            f"value='{_esc(settings.get('auto_expire_minutes', 0))}'></label> "
+            "<label>Esperar para juntar mensagens curtas (segundos) "
+            "<input type='number' min='0' max='3600' "
+            "name='auto_debounce_seconds' "
+            f"value='{_esc(settings.get('auto_debounce_seconds', 0))}'></label> "
+            "<label>Atraso simulando digitação (milissegundos) "
+            "<input type='number' min='0' max='10000' "
+            "name='auto_typing_delay_ms' "
+            f"value='{_esc(settings.get('auto_typing_delay_ms', 0))}'></label>")
+        parts.append(
+            "<label>Mensagem quando não entender (gatilho de palavra/"
+            "regex não casou; uma versão por linha, vazio = não responde)"
+            "<textarea name='auto_unknown_text' rows='3' "
+            "placeholder='Não entendi. Me chama no WhatsApp 31 99177-7947.'>"
+            f"{_esc(settings.get('auto_unknown_text') or '')}"
+            "</textarea></label>")
+        parts.append(
+            "<label>Palavra de saída (pausa o robô na conversa; uma por "
+            "linha)<textarea name='auto_finish_keywords' rows='2' "
+            "placeholder='#sair&#10;#parar&#10;atendente'>"
+            f"{_esc(settings.get('auto_finish_keywords_text') or '')}"
+            "</textarea></label>")
+        for field, label in (
+                ("auto_listening_from_me",
+                 "Escutar também as minhas mensagens (elas podem acionar/pausar o robô)"),
+                ("auto_stop_bot_from_me",
+                 "Parar o robô quando eu responder (cancela a automática pendente)"),
+                ("auto_keep_open",
+                 "Manter a conversa aberta após a automática (desligado encerra a sessão do robô até expirar)")):
+            parts.append(
+                f"<label><input type='checkbox' name='{field}' value='1'"
+                + (" checked" if settings.get(field) else "")
+                + f"> {label}</label><br>")
+        parts.append(
+            "<label>Ignorar estes IDs ou @ (um por linha; o robô não "
+            "responde)<textarea name='auto_ignore_list' rows='3' "
+            "placeholder='@exemplo&#10;123456789'>"
+            f"{_esc(settings.get('auto_ignore_list_text') or '')}"
+            "</textarea></label>")
+        parts.append("<div class='save-bar'><button type='submit'>"
+                     "Salvar configurações</button></div>")
         parts.append("</form></div>")
     elif aba == "comentarios":
         parts.append("<div class='card'><h2>Comentários</h2>")

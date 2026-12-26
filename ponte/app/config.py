@@ -26,6 +26,32 @@ DEFAULT_AUTO_MESSAGE_TEXTS = (
 )
 
 
+AUTO_MESSAGE_MODES = ("primeira", "cada_mensagem")
+
+
+def normalize_auto_message_mode(raw):
+    """Modo da automática DM; desconhecido volta ao comportamento atual."""
+    value = str(raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "primeira": "primeira", "primeira_mensagem": "primeira",
+        "so_primeira": "primeira", "só_primeira": "primeira",
+        "cada": "cada_mensagem", "cada_mensagem": "cada_mensagem",
+        "toda_mensagem": "cada_mensagem", "todas": "cada_mensagem",
+    }
+    return aliases.get(value, "cada_mensagem")
+
+
+def parse_keywords(raw):
+    """Palavras-chave: uma por linha ou separadas por vírgula/;/|."""
+    text = str(raw or "").replace("\\n", "\n")
+    parts = []
+    for chunk in text.replace(";", "\n").replace(",", "\n").replace("|", "\n").splitlines():
+        chunk = chunk.strip().strip("#").strip()
+        if chunk and chunk.lower() not in [x.lower() for x in parts]:
+            parts.append(chunk)
+    return parts
+
+
 def parse_auto_message_texts(raw):
     """Uma versão por linha (ou separadas por | no .env)."""
     text = str(raw or "").replace("\\n", "\n")
@@ -95,6 +121,76 @@ class Config:
         # Ritmo anti-rajada entre automáticas de conversas diferentes.
         self.auto_message_min_interval_seconds = float(
             values.get("AUTO_MESSAGE_MIN_INTERVAL_SECONDS", "20"))
+        # Opção dela (2026-12-26): automática DM só na primeira
+        # mensagem da conversa OU a cada mensagem recebida. Padrão
+        # cada_mensagem preserva a regra anterior (novo episódio sem
+        # resposta pode disparar de novo, com espera/cooldown).
+        self.auto_message_mode = normalize_auto_message_mode(
+            values.get("AUTO_MESSAGE_MODE", "cada_mensagem"))
+        # Automática de comentários por palavras-chave: PREPARADA,
+        # desligada por padrão. Ligar isto NÃO religa a varredura de
+        # comentários: COMMENTS_ENABLED continua sendo a trava geral
+        # do só-DM e só muda por ordem explícita, após prova do DM.
+        self.comment_auto_enabled = str(
+            values.get("COMMENT_AUTO_ENABLED", "false")
+        ).strip().lower() in ("1", "true", "yes", "sim", "on")
+        self.comment_auto_keywords = parse_keywords(
+            values.get("COMMENT_AUTO_KEYWORDS", ""))
+        _comment_texts = values.get("COMMENT_AUTO_TEXTS", "")
+        if not str(_comment_texts or "").strip():
+            _comment_texts = values.get("COMMENT_AUTO_TEXT", "")
+        self.comment_auto_texts = parse_auto_message_texts(_comment_texts)
+        self.comment_auto_text = "\n".join(self.comment_auto_texts)
+        # Gatilhos da automática (DM e comentários) + tempo/filtros.
+        # Padrões preservam o comportamento anterior: DM aciona em
+        # qualquer mensagem, comentários por palavra contida, humano
+        # responder cancela a pendente, conversa continua aberta.
+        from .triggers import normalize_trigger_type, parse_ignore_list
+        self.auto_trigger_type = normalize_trigger_type(
+            values.get("AUTO_TRIGGER_TYPE", "todas"))
+        self.auto_trigger_keywords = parse_keywords(
+            values.get("AUTO_TRIGGER_KEYWORDS", ""))
+        self.auto_trigger_regex = str(
+            values.get("AUTO_TRIGGER_REGEX", "") or "").strip()
+        self.comment_trigger_type = normalize_trigger_type(
+            values.get("COMMENT_TRIGGER_TYPE", "contem"), default="contem")
+        self.comment_trigger_regex = str(
+            values.get("COMMENT_TRIGGER_REGEX", "") or "").strip()
+        # Sessão expira após X minutos sem atividade e recomeça do
+        # zero (0 = nunca expira, padrão que preserva o atual).
+        self.auto_expire_minutes = float(
+            values.get("AUTO_EXPIRE_MINUTES", "0"))
+        # Espera após a última mensagem juntando várias curtas numa
+        # automática só (segundos; 0 = desligado).
+        self.auto_debounce_seconds = float(
+            values.get("AUTO_DEBOUNCE_SECONDS", "0"))
+        # Atraso simulando digitação antes de enviar (ms; 0 = sem).
+        self.auto_typing_delay_ms = float(
+            values.get("AUTO_TYPING_DELAY_MS", "0"))
+        # Resposta quando o gatilho de palavra/regex não casa (vazio =
+        # não responde nada, como hoje).
+        self.auto_unknown_texts = parse_auto_message_texts(
+            values.get("AUTO_UNKNOWN_TEXTS", ""))
+        self.auto_unknown_text = "\n".join(self.auto_unknown_texts)
+        # Palavra de saída: pausa o robô na conversa (ex.: #sair).
+        self.auto_finish_keywords = parse_keywords(
+            values.get("AUTO_FINISH_KEYWORDS", ""))
+        def _flag(name, default):
+            raw = str(values.get(name, "") or "").strip().lower()
+            if not raw:
+                return default
+            return raw in ("1", "true", "yes", "sim", "on")
+        # Minhas próprias mensagens também acionam/pausam o robô.
+        self.auto_listening_from_me = _flag(
+            "AUTO_LISTENING_FROM_ME", False)
+        # Humano respondeu: pausa/cancela a automática pendente.
+        self.auto_stop_bot_from_me = _flag("AUTO_STOP_BOT_FROM_ME", True)
+        # Manter a conversa aberta após a automática (senão encerra a
+        # sessão do robô naquela conversa até expirar).
+        self.auto_keep_open = _flag("AUTO_KEEP_OPEN", True)
+        # IDs de conversa/comentário ou @ que o robô ignora.
+        self.auto_ignore_list = parse_ignore_list(
+            values.get("AUTO_IGNORE_LIST", ""))
         self.log_level = values.get("LOG_LEVEL", "INFO").upper()
         self._check()
 
@@ -117,7 +213,8 @@ class Config:
             raise ConfigError(
                 "Variáveis de ambiente obrigatórias não definidas: " + ", ".join(missing)
             )
-        for text in self.auto_message_texts:
+        for text in (self.auto_message_texts + self.comment_auto_texts
+                     + self.auto_unknown_texts):
             if len(text) > 150:
                 raise ConfigError(
                     "uma versão da mensagem automática tem mais de 150 "
@@ -129,6 +226,21 @@ class Config:
             raise ConfigError("AUTO_MESSAGE_COOLDOWN_MINUTES deve ficar entre 0 e 10080.")
         if not (0 <= self.auto_message_min_interval_seconds <= 3600):
             raise ConfigError("AUTO_MESSAGE_MIN_INTERVAL_SECONDS deve ficar entre 0 e 3600.")
+        if not (0 <= self.auto_expire_minutes <= 10080):
+            raise ConfigError("AUTO_EXPIRE_MINUTES deve ficar entre 0 e 10080.")
+        if not (0 <= self.auto_debounce_seconds <= 3600):
+            raise ConfigError("AUTO_DEBOUNCE_SECONDS deve ficar entre 0 e 3600.")
+        if not (0 <= self.auto_typing_delay_ms <= 10000):
+            raise ConfigError("AUTO_TYPING_DELAY_MS deve ficar entre 0 e 10000.")
+        from .triggers import validate_regex
+        for kind, pattern in (
+                (self.auto_trigger_type, self.auto_trigger_regex),
+                (self.comment_trigger_type, self.comment_trigger_regex)):
+            if kind == "regex":
+                try:
+                    validate_regex(pattern)
+                except ValueError as exc:
+                    raise ConfigError(str(exc)) from exc
 
 
 def load_config():

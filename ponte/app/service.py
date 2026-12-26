@@ -27,6 +27,7 @@ import random
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timezone
 from collections import deque
@@ -152,6 +153,7 @@ class BridgeService:
         self._auto_timers = {}
         self._auto_generation = {}
         self._auto_last_text = {}
+        self._auto_last_message_at = {}
         self._auto_next_slot = 0.0
         # Anti-replay/flood: resync coalescido e varredura de
         # aguardando espaçada; leitura longa nunca disputa com envio.
@@ -223,6 +225,18 @@ class BridgeService:
         auto_text = self.store.get_state("auto_message_text")
         delay = self.store.get_state("auto_message_delay_minutes")
         cooldown = self.store.get_state("auto_message_cooldown_minutes")
+        mode = self.store.get_state("auto_message_mode")
+        comment_auto_enabled = self.store.get_state("comment_auto_enabled")
+        comment_keywords = self.store.get_state("comment_auto_keywords")
+        comment_text = self.store.get_state("comment_auto_text")
+        stored = {key: self.store.get_state(key) for key in (
+            "auto_trigger_type", "auto_trigger_keywords",
+            "auto_trigger_regex", "comment_trigger_type",
+            "comment_trigger_regex", "auto_expire_minutes",
+            "auto_debounce_seconds", "auto_typing_delay_ms",
+            "auto_unknown_text", "auto_finish_keywords",
+            "auto_listening_from_me", "auto_stop_bot_from_me",
+            "auto_keep_open", "auto_ignore_list")}
         def _num(value, fallback):
             try:
                 return float(value)
@@ -232,8 +246,37 @@ class BridgeService:
             str(getattr(self.config, "auto_message_text", "") or "")
             if auto_text is None else auto_text
         )
-        from .config import parse_auto_message_texts
+        from .config import (
+            normalize_auto_message_mode, parse_auto_message_texts,
+            parse_keywords)
         texts = parse_auto_message_texts(text)
+        keywords = parse_keywords(
+            ",".join(getattr(self.config, "comment_auto_keywords", []) or [])
+            if comment_keywords is None else comment_keywords)
+        comment_texts = parse_auto_message_texts(
+            str(getattr(self.config, "comment_auto_text", "") or "")
+            if comment_text is None else comment_text)
+        from .triggers import normalize_trigger_type, parse_ignore_list
+        def _flag(key, attr, default):
+            if stored[key] is None:
+                return bool(getattr(self.config, attr, default))
+            return stored[key] == "1"
+        def _list(key, attr):
+            if stored[key] is None:
+                return list(getattr(self.config, attr, []) or [])
+            return parse_keywords(stored[key])
+        trigger_keywords = _list(
+            "auto_trigger_keywords", "auto_trigger_keywords")
+        finish_keywords = _list(
+            "auto_finish_keywords", "auto_finish_keywords")
+        unknown_texts = parse_auto_message_texts(
+            str(getattr(self.config, "auto_unknown_text", "") or "")
+            if stored["auto_unknown_text"] is None
+            else stored["auto_unknown_text"])
+        ignore_list = (
+            list(getattr(self.config, "auto_ignore_list", []) or [])
+            if stored["auto_ignore_list"] is None
+            else parse_ignore_list(stored["auto_ignore_list"]))
         return {
             "enter_to_send": (
                 bool(getattr(self.config, "caixinha_enter_to_send", True))
@@ -251,15 +294,123 @@ class BridgeService:
                 delay, getattr(self.config, "auto_message_delay_minutes", 5)),
             "auto_message_cooldown_minutes": _num(
                 cooldown, getattr(self.config, "auto_message_cooldown_minutes", 60)),
+            "auto_message_mode": normalize_auto_message_mode(
+                getattr(self.config, "auto_message_mode", "cada_mensagem")
+                if mode is None else mode),
+            "auto_message_env_locked_off": bool(getattr(
+                self.config, "auto_message_env_locked_off", False)),
+            "auto_message_pending_count": len(self._auto_timers),
+            # Preparada, mas a varredura continua sendo a trava geral:
+            # comment_auto_enabled sozinho nunca varre nem responde.
+            "comment_auto_enabled": (
+                bool(getattr(self.config, "comment_auto_enabled", False))
+                if comment_auto_enabled is None
+                else comment_auto_enabled == "1"),
+            "comment_auto_keywords": keywords,
+            "comment_auto_keywords_text": "\n".join(keywords),
+            "comment_auto_text": "\n".join(comment_texts),
+            "comment_auto_texts": comment_texts,
             "comments_enabled": self.comments_enabled,
+            # Gatilhos + tempo/filtros (DM e comentários).
+            "auto_trigger_type": normalize_trigger_type(
+                getattr(self.config, "auto_trigger_type", "todas")
+                if stored["auto_trigger_type"] is None
+                else stored["auto_trigger_type"]),
+            "auto_trigger_keywords": trigger_keywords,
+            "auto_trigger_keywords_text": "\n".join(trigger_keywords),
+            "auto_trigger_regex": (
+                str(getattr(self.config, "auto_trigger_regex", "") or "")
+                if stored["auto_trigger_regex"] is None
+                else stored["auto_trigger_regex"]),
+            "comment_trigger_type": normalize_trigger_type(
+                getattr(self.config, "comment_trigger_type", "contem")
+                if stored["comment_trigger_type"] is None
+                else stored["comment_trigger_type"], default="contem"),
+            "comment_trigger_regex": (
+                str(getattr(self.config, "comment_trigger_regex", "") or "")
+                if stored["comment_trigger_regex"] is None
+                else stored["comment_trigger_regex"]),
+            "auto_expire_minutes": _num(
+                stored["auto_expire_minutes"],
+                getattr(self.config, "auto_expire_minutes", 0)),
+            "auto_debounce_seconds": _num(
+                stored["auto_debounce_seconds"],
+                getattr(self.config, "auto_debounce_seconds", 0)),
+            "auto_typing_delay_ms": _num(
+                stored["auto_typing_delay_ms"],
+                getattr(self.config, "auto_typing_delay_ms", 0)),
+            "auto_unknown_text": "\n".join(unknown_texts),
+            "auto_unknown_texts": unknown_texts,
+            "auto_finish_keywords": finish_keywords,
+            "auto_finish_keywords_text": "\n".join(finish_keywords),
+            "auto_listening_from_me": _flag(
+                "auto_listening_from_me", "auto_listening_from_me", False),
+            "auto_stop_bot_from_me": _flag(
+                "auto_stop_bot_from_me", "auto_stop_bot_from_me", True),
+            "auto_keep_open": _flag(
+                "auto_keep_open", "auto_keep_open", True),
+            "auto_ignore_list": ignore_list,
+            "auto_ignore_list_text": "\n".join(ignore_list),
         }
 
     def update_caixinha_settings(self, enter_to_send, auto_enabled, auto_text,
                                  auto_delay_minutes=None,
-                                 auto_cooldown_minutes=None):
-        from .config import parse_auto_message_texts
+                                 auto_cooldown_minutes=None,
+                                 auto_mode=None,
+                                 comment_auto_enabled=None,
+                                 comment_auto_keywords=None,
+                                 comment_auto_text=None,
+                                 **trigger_options):
+        from .config import (
+            normalize_auto_message_mode, parse_auto_message_texts,
+            parse_keywords)
+        current = self.caixinha_settings()
         texts = parse_auto_message_texts(auto_text)
-        for text in texts:
+        mode = normalize_auto_message_mode(
+            current["auto_message_mode"] if auto_mode is None else auto_mode)
+        comment_enabled = (
+            current["comment_auto_enabled"]
+            if comment_auto_enabled is None else bool(comment_auto_enabled))
+        keywords = parse_keywords(
+            current["comment_auto_keywords_text"]
+            if comment_auto_keywords is None else comment_auto_keywords)
+        comment_texts = parse_auto_message_texts(
+            current["comment_auto_text"]
+            if comment_auto_text is None else comment_auto_text)
+        # Gatilhos/tempo/filtros: campo ausente mantém o atual.
+        from .triggers import (
+            normalize_trigger_type, parse_ignore_list, validate_regex)
+        def _opt(name):
+            value = trigger_options.get(name)
+            return current[name] if value is None else value
+        trigger_type = normalize_trigger_type(_opt("auto_trigger_type"))
+        trigger_keywords = parse_keywords(
+            current["auto_trigger_keywords_text"]
+            if trigger_options.get("auto_trigger_keywords") is None
+            else trigger_options["auto_trigger_keywords"])
+        trigger_regex = str(_opt("auto_trigger_regex") or "").strip()
+        comment_trigger_type = normalize_trigger_type(
+            _opt("comment_trigger_type"), default="contem")
+        comment_trigger_regex = str(
+            _opt("comment_trigger_regex") or "").strip()
+        unknown_texts = parse_auto_message_texts(
+            current["auto_unknown_text"]
+            if trigger_options.get("auto_unknown_text") is None
+            else trigger_options["auto_unknown_text"])
+        finish_keywords = parse_keywords(
+            current["auto_finish_keywords_text"]
+            if trigger_options.get("auto_finish_keywords") is None
+            else trigger_options["auto_finish_keywords"])
+        ignore_list = parse_ignore_list(
+            current["auto_ignore_list_text"]
+            if trigger_options.get("auto_ignore_list") is None
+            else trigger_options["auto_ignore_list"])
+        flags = {}
+        for name in ("auto_listening_from_me", "auto_stop_bot_from_me",
+                     "auto_keep_open"):
+            value = trigger_options.get(name)
+            flags[name] = current[name] if value is None else bool(value)
+        for text in texts + comment_texts + unknown_texts:
             if len(text) > COMMENT_MAX_CHARS:
                 raise ValueError(
                     f"uma versão da mensagem automática tem {len(text)} "
@@ -273,23 +424,71 @@ class BridgeService:
                 "(AUTO_MESSAGE_ENABLED=false); tire a trava para ligar na tela")
         if auto_enabled and not texts:
             raise ValueError("escreva ao menos uma versão antes de ligar")
-        current = self.caixinha_settings()
+        if (auto_enabled and trigger_type not in ("todas", "regex")
+                and not trigger_keywords):
+            raise ValueError(
+                "escreva ao menos uma palavra-chave para o gatilho do DM")
+        if trigger_type == "regex":
+            validate_regex(trigger_regex)
+        if comment_trigger_type == "regex":
+            validate_regex(comment_trigger_regex)
+        if (comment_enabled
+                and comment_trigger_type not in ("todas", "regex")
+                and not keywords):
+            raise ValueError(
+                "escreva ao menos uma palavra-chave para a automática "
+                "de comentários")
+        if comment_enabled and not comment_texts:
+            raise ValueError(
+                "escreva ao menos uma resposta para a automática "
+                "de comentários")
         try:
             delay = float(current["auto_message_delay_minutes"]
                           if auto_delay_minutes is None else auto_delay_minutes)
             cooldown = float(current["auto_message_cooldown_minutes"]
                              if auto_cooldown_minutes is None else auto_cooldown_minutes)
+            expire = float(_opt("auto_expire_minutes"))
+            debounce = float(_opt("auto_debounce_seconds"))
+            typing_ms = float(_opt("auto_typing_delay_ms"))
         except (TypeError, ValueError):
-            raise ValueError("tempo da automática deve ser número de minutos")
+            raise ValueError("tempo da automática deve ser número")
         if not (0 < delay <= 1440):
             raise ValueError("espera da automática deve ficar entre 0 e 1440 minutos")
         if not (0 <= cooldown <= 10080):
             raise ValueError("intervalo anti-rajada deve ficar entre 0 e 10080 minutos")
+        if not (0 <= expire <= 10080):
+            raise ValueError("expiração da sessão deve ficar entre 0 e 10080 minutos (0 = nunca)")
+        if not (0 <= debounce <= 3600):
+            raise ValueError("tempo de espera para juntar mensagens deve ficar entre 0 e 3600 segundos")
+        if not (0 <= typing_ms <= 10000):
+            raise ValueError("atraso de digitação deve ficar entre 0 e 10000 milissegundos")
         self.store.set_state("caixinha_enter_to_send", "1" if enter_to_send else "0")
         self.store.set_state("auto_message_enabled", "1" if auto_enabled else "0")
         self.store.set_state("auto_message_text", "\n".join(texts))
         self.store.set_state("auto_message_delay_minutes", str(delay))
         self.store.set_state("auto_message_cooldown_minutes", str(cooldown))
+        self.store.set_state("auto_message_mode", mode)
+        self.store.set_state(
+            "comment_auto_enabled", "1" if comment_enabled else "0")
+        self.store.set_state("comment_auto_keywords", "\n".join(keywords))
+        self.store.set_state("comment_auto_text", "\n".join(comment_texts))
+        self.store.set_state("auto_trigger_type", trigger_type)
+        self.store.set_state(
+            "auto_trigger_keywords", "\n".join(trigger_keywords))
+        self.store.set_state("auto_trigger_regex", trigger_regex)
+        self.store.set_state("comment_trigger_type", comment_trigger_type)
+        self.store.set_state(
+            "comment_trigger_regex", comment_trigger_regex)
+        self.store.set_state("auto_expire_minutes", str(expire))
+        self.store.set_state("auto_debounce_seconds", str(debounce))
+        self.store.set_state("auto_typing_delay_ms", str(typing_ms))
+        self.store.set_state(
+            "auto_unknown_text", "\n".join(unknown_texts))
+        self.store.set_state(
+            "auto_finish_keywords", "\n".join(finish_keywords))
+        for name, value in flags.items():
+            self.store.set_state(name, "1" if value else "0")
+        self.store.set_state("auto_ignore_list", "\n".join(ignore_list))
         if not auto_enabled:
             self._cancel_all_auto_messages()
         else:
@@ -300,7 +499,9 @@ class BridgeService:
             "Configurações da Caixinha salvas "
             f"(enter={'sim' if enter_to_send else 'não'}, "
             f"automática={'ligada' if auto_enabled else 'desligada'}, "
-            f"espera={delay:g} min, versões={len(texts)})"
+            f"espera={delay:g} min, versões={len(texts)}, modo={mode}, "
+            f"comentários-chave={'preparada' if comment_enabled else 'desligada'}"
+            f"{'' if self.comments_enabled else ' (varredura de comentários desligada)'})"
         )
         return self.caixinha_settings()
 
@@ -375,8 +576,9 @@ class BridgeService:
         if not self.guard.allow_query():
             return {"ok": False, "erro": "o robô está desconectado (sessão caiu); retome na página de status"}
         if not _auto:
-            # Resposta humana pelo painel cancela a automática pendente.
-            self._cancel_auto_message(chat_id)
+            # Resposta humana pelo painel: para o robô neste episódio
+            # (se a opção estiver ligada; padrão ligado, como antes).
+            self._human_replied(chat_id, text)
         with self._caixinha_lock:
             if client_id in self._caixinha_send_seen:
                 return {"ok": True, "duplicado_ignorado": True}
@@ -399,6 +601,76 @@ class BridgeService:
             self._caixinha_send_seen.discard(client_id)
         return {"ok": False, "erro": erro or "falhou ao enviar"}
 
+    # -- sessão do robô por conversa (expira/pausa/encerra) -----------
+
+    def _auto_session_touch(self, chat_id, settings, now=None):
+        """Registra atividade; sessão expirada recomeça do zero.
+
+        Expirar (minutos sem atividade, 0 = nunca): limpa pausa de
+        palavra de saída/encerramento e a marca de primeira mensagem,
+        para o fluxo começar de novo como sessão nova.
+        """
+        now = time.time() if now is None else now
+        expire = float(settings.get("auto_expire_minutes") or 0) * 60
+        last = self.store.get_state(f"auto_session_activity:{chat_id}")
+        try:
+            last = float(last) if last else None
+        except (TypeError, ValueError):
+            last = None
+        if expire > 0 and last is not None and now - last > expire:
+            self.store.set_state(f"auto_session_paused:{chat_id}", "")
+            self.store.set_state(
+                f"auto_message_first_seen:{chat_id}", "")
+            self._cancel_auto_message(chat_id)
+        self.store.set_state(f"auto_session_activity:{chat_id}", str(now))
+
+    def _auto_session_paused(self, chat_id, settings, now=None):
+        paused = self.store.get_state(f"auto_session_paused:{chat_id}")
+        if not paused:
+            return False
+        expire = float(settings.get("auto_expire_minutes") or 0) * 60
+        if expire <= 0:
+            return True
+        now = time.time() if now is None else now
+        try:
+            return now - float(paused) <= expire
+        except (TypeError, ValueError):
+            return True
+
+    def _pause_auto_session(self, chat_id, reason):
+        self._cancel_auto_message(chat_id)
+        self.store.set_state(
+            f"auto_session_paused:{chat_id}", str(time.time()))
+        self.note(
+            f"Robô pausado nesta conversa ({reason}, "
+            f"chat ...{str(chat_id)[-4:]})")
+
+    def _human_replied(self, chat_id, text=None):
+        """Humano respondeu (painel/ATTO/celular).
+
+        Parar o robô ao responder (padrão): cancela a automática
+        pendente deste episódio. Escutar minhas mensagens: palavra de
+        saída minha pausa a sessão e gatilho meu também agenda.
+        """
+        settings = self.caixinha_settings()
+        self._auto_session_touch(chat_id, settings)
+        if settings.get("auto_listening_from_me") and text:
+            if self._auto_finish_match(text, settings):
+                self._pause_auto_session(chat_id, "palavra de saída minha")
+                return
+            if not settings.get("auto_stop_bot_from_me", True):
+                self._schedule_auto_message(
+                    chat_id, text=text,
+                    episode=f"from-me-{hashlib.sha256(str(text).encode()).hexdigest()[:12]}")
+                return
+        if settings.get("auto_stop_bot_from_me", True):
+            self._cancel_auto_message(chat_id)
+
+    def _auto_finish_match(self, text, settings):
+        from .triggers import match_trigger
+        return match_trigger(
+            text, "contem", settings.get("auto_finish_keywords") or ())
+
     def _auto_delay_seconds(self, settings):
         override = float(getattr(self.config, "auto_message_delay_seconds", 0) or 0)
         return override if override > 0 else float(settings["auto_message_delay_minutes"]) * 60
@@ -408,7 +680,10 @@ class BridgeService:
         # após reinício sem disparar rajada nem mandar para quem já foi
         # respondido enquanto a ponte estava fora (vencido é descartado
         # e redescoberto na varredura de aguardando).
-        data = {chat: {"due": due, "episode": episode} for chat, (_timer, _gen, due, episode) in self._auto_timers.items()}
+        data = {
+            chat: {"due": item[2], "episode": item[3],
+                   "kind": item[4] if len(item) > 4 else "automatica"}
+            for chat, item in self._auto_timers.items()}
         try:
             self.store.set_state("auto_message_pending", json.dumps(data))
         except Exception:  # noqa: BLE001
@@ -425,6 +700,7 @@ class BridgeService:
             # Formato antigo: só o vencimento. Novo: {due, episode}.
             due = item.get("due") if isinstance(item, dict) else item
             episode = item.get("episode", "") if isinstance(item, dict) else ""
+            kind = item.get("kind", "automatica") if isinstance(item, dict) else "automatica"
             try:
                 remaining = float(due) - now
             except (TypeError, ValueError):
@@ -432,16 +708,69 @@ class BridgeService:
             if remaining > 0:
                 self._schedule_auto_message(
                     str(chat_id), delay=remaining, restore=True,
-                    episode=str(episode or ""))
+                    episode=str(episode or ""), kind=str(kind or "automatica"))
 
-    def _schedule_auto_message(self, chat_id, delay=None, restore=False, episode=""):
+    def _schedule_auto_message(self, chat_id, delay=None, restore=False,
+                               episode="", is_first=None, text=None,
+                               identifiers=(), kind=None):
         """Agenda (sem resetar quem já aguarda) respeitando espera,
-        cooldown por conversa e ritmo global anti-rajada."""
+        cooldown por conversa e ritmo global anti-rajada.
+
+        Modos (escolha dela na tela):
+        - primeira: só a primeira mensagem da conversa agenda; depois
+          nunca mais nessa conversa (registro permanente no banquinho),
+          mesmo se a resposta humana cancelar o envio antes do prazo.
+        - cada_mensagem: cada novo episódio sem resposta agenda de
+          novo, respeitando espera (5 min padrão), cooldown e rajada;
+          várias mensagens seguidas viram uma automática só.
+        is_first=False vem da varredura quando o histórico prova que
+        não é a primeira (conversa antiga não dispara no modo primeira).
+        """
         chat_id = str(chat_id or "")
         if not chat_id:
             return False
         settings = self.caixinha_settings()
-        if not settings["auto_message_enabled"] or not settings["auto_message_texts"]:
+        kind = kind or "automatica"
+        if not restore:
+            from .triggers import is_ignored, match_trigger
+            if is_ignored(
+                    (chat_id,) + tuple(identifiers or ()),
+                    settings.get("auto_ignore_list")):
+                return False
+            self._auto_session_touch(chat_id, settings)
+            if text is not None and self._auto_finish_match(text, settings):
+                self._pause_auto_session(chat_id, "palavra de saída")
+                return False
+            if self._auto_session_paused(chat_id, settings):
+                return False
+            if text is not None and kind == "automatica":
+                matched = match_trigger(
+                    text, settings.get("auto_trigger_type"),
+                    settings.get("auto_trigger_keywords"),
+                    settings.get("auto_trigger_regex"))
+                if not matched:
+                    # Gatilho não casou: resposta de "não entendi" se
+                    # houver texto configurado; senão, nada (como hoje).
+                    if not settings.get("auto_unknown_texts"):
+                        return False
+                    kind = "desconhecida"
+        first_key = f"auto_message_first_seen:{chat_id}"
+        if not restore:
+            already_seen = bool(self.store.get_state(first_key))
+            if settings["auto_message_mode"] == "primeira" and (
+                    already_seen or is_first is False):
+                if not already_seen:
+                    self.store.set_state(first_key, str(time.time()))
+                return False
+            if not already_seen:
+                # Marca a conversa como já vista nos dois modos: trocar
+                # para "primeira" depois não faz conversa antiga virar
+                # primeira de novo.
+                self.store.set_state(first_key, str(time.time()))
+        texts_available = (
+            settings.get("auto_unknown_texts")
+            if kind == "desconhecida" else settings["auto_message_texts"])
+        if not settings["auto_message_enabled"] or not texts_available:
             return False
         episode = str(episode or "")
         if episode and self.store.get_state(
@@ -460,9 +789,25 @@ class BridgeService:
             cooldown = float(settings["auto_message_cooldown_minutes"]) * 60
             if elapsed is not None and elapsed < cooldown:
                 wait = max(wait, cooldown - elapsed)
+        if not restore:
+            # Debounce: junta mensagens curtas seguidas numa só — o
+            # disparo espera esse tempo após a ÚLTIMA mensagem (sem
+            # encurtar a espera principal de ninguém responder).
+            self._auto_last_message_at[chat_id] = time.monotonic()
+            wait = max(wait, float(
+                settings.get("auto_debounce_seconds") or 0))
         interval = float(getattr(self.config, "auto_message_min_interval_seconds", 20) or 0)
         with self._auto_lock:
             if chat_id in self._auto_timers:
+                # Já aguardando: episódio novo atualiza o alvo (a
+                # última mensagem é a que vale) sem resetar o prazo
+                # principal; o debounce adia no disparo se precisar.
+                item = self._auto_timers[chat_id]
+                if episode and not restore:
+                    self._auto_timers[chat_id] = (
+                        item[0], item[1], item[2], episode,
+                        kind if len(item) > 4 else "automatica")
+                    self._persist_auto_timers()
                 return False
             due_mono = max(now_mono + wait, self._auto_next_slot)
             self._auto_next_slot = due_mono + interval
@@ -474,7 +819,7 @@ class BridgeService:
             timer.daemon = True
             self._auto_timers[chat_id] = (
                 timer, generation,
-                time.time() + max(0.0, due_mono - now_mono), episode)
+                time.time() + max(0.0, due_mono - now_mono), episode, kind)
             self._persist_auto_timers()
         timer.start()
         return True
@@ -505,15 +850,38 @@ class BridgeService:
             if not item or item[1] != generation:
                 return
             episode = item[3] if len(item) > 3 else ""
+            kind = item[4] if len(item) > 4 else "automatica"
             self._auto_timers.pop(chat_id, None)
             self._persist_auto_timers()
         settings = self.caixinha_settings()
-        if not settings["auto_message_enabled"] or not settings["auto_message_texts"]:
+        texts = (settings.get("auto_unknown_texts")
+                 if kind == "desconhecida"
+                 else settings["auto_message_texts"])
+        if not settings["auto_message_enabled"] or not texts:
             return
+        if self._auto_session_paused(chat_id, settings):
+            return
+        debounce = float(settings.get("auto_debounce_seconds") or 0)
+        last_message = self._auto_last_message_at.get(chat_id)
+        if debounce > 0 and last_message is not None:
+            remaining = debounce - (time.monotonic() - last_message)
+            if remaining > 0:
+                # Chegou mensagem curta nova: junta tudo e espera o
+                # debounce a partir dela, sem duplicar automática.
+                self._schedule_auto_message(
+                    chat_id, delay=remaining, restore=True,
+                    episode=episode, kind=kind)
+                return
         if not self.guard.allow_query():
-            self.note(f"Mensagem automática adiada: robô desconectado (chat ...{str(chat_id)[-4:]})")
+            # Adiada de verdade: antes o temporizador era descartado e
+            # a automática sumia sem ninguém saber (parecia quebrada).
+            self.note(f"Mensagem automática adiada: robô desconectado (chat ...{str(chat_id)[-4:]}); tento de novo em 60s")
+            self._schedule_auto_message(
+                chat_id, delay=60, restore=True, episode=episode, kind=kind)
             return
-        texts = settings["auto_message_texts"]
+        typing_ms = float(settings.get("auto_typing_delay_ms") or 0)
+        if typing_ms > 0:
+            time.sleep(min(typing_ms, 10000) / 1000.0)
         choices = [t for t in texts if t != self._auto_last_text.get(chat_id)] or texts
         text = random.choice(choices)
         self._auto_last_text[chat_id] = text
@@ -531,6 +899,12 @@ class BridgeService:
         result = self.send_dm_from_caixinha(
             chat_id, text, client_id, _auto=True)
         if result.get("ok"):
+            self._auto_session_touch(chat_id, settings)
+            if not settings.get("auto_keep_open", True):
+                # Não manter aberta: encerra a sessão do robô nesta
+                # conversa (volta só quando a sessão expirar).
+                self.store.set_state(
+                    f"auto_session_paused:{chat_id}", str(time.time()))
             self.note(f"Mensagem automática de espera enviada (chat ...{str(chat_id)[-4:]})")
         else:
             self.note("Mensagem automática NÃO enviada "
@@ -580,9 +954,16 @@ class BridgeService:
                 continue
             last = messages[-1]
             if last.get("from_me"):
-                self._cancel_auto_message(chat_id)
+                self._human_replied(chat_id, last.get("text"))
+                # Conversa com resposta nossa não é primeira: registra
+                # para o modo "primeira" nunca disparar nela depois.
+                self.store.set_state(
+                    f"auto_message_first_seen:{chat_id}", str(time.time()))
             elif self._schedule_auto_message(
-                    chat_id, episode=self._dm_episode(chat_id, last)):
+                    chat_id, episode=self._dm_episode(chat_id, last),
+                    is_first=(len(messages) == 1),
+                    text=last.get("text") or "",
+                    identifiers=(chat.get("name"),)):
                 scheduled += 1
         if scheduled:
             self.note(f"Automática de espera: {scheduled} conversa(s) aguardando incluída(s)")
@@ -813,11 +1194,13 @@ class BridgeService:
                 if isinstance(message, dict):
                     chat_id = str(chat.get("id") or message.get("chat_id") or "")
                     if chat_id and message.get("from_me"):
-                        self._cancel_auto_message(chat_id)
+                        self._human_replied(chat_id, message.get("text"))
                     elif chat_id and delivered:
                         self._schedule_auto_message(
                             chat_id,
-                            episode=self._dm_episode(chat_id, message))
+                            episode=self._dm_episode(chat_id, message),
+                            text=message.get("text") or "",
+                            identifiers=(chat.get("name"),))
             return
         if event == "chats.update":
             # O listener do TikSocket relê as conversas a cada ~25s; cada
@@ -1303,6 +1686,176 @@ class BridgeService:
         lowered = text.lower()
         return any(word in lowered for word in self._block_words)
 
+    @staticmethod
+    def _normalize_for_keyword(text):
+        decomposed = unicodedata.normalize("NFKD", str(text or "").lower())
+        return "".join(
+            ch for ch in decomposed if not unicodedata.combining(ch))
+
+    @classmethod
+    def _comment_keyword_match(cls, text, keywords):
+        """Compat: palavra/frase inteira contida, sem maiúscula/acento."""
+        from .triggers import match_trigger
+        return match_trigger(text, "contem", keywords)
+
+    def _comment_auto_plan(self, comment, post_id):
+        """Plano da automática de comentário, ou None.
+
+        PREPARADA, não religada: só existe se a varredura estiver
+        ligada (COMMENTS_ENABLED=true, trava geral do só-DM) E a opção
+        estiver ligada na tela. Quando há plano, a resposta vai DIRETO
+        no TikTok e nenhuma conversa é criada no ATTO (decisão dela,
+        2026-12-26). Sem plano (sem gatilho, ignorado, palavra de
+        saída, já respondido), o comentário segue o caminho normal.
+        """
+        if not self.comments_enabled:
+            return None
+        settings = self.caixinha_settings()
+        if not settings["comment_auto_enabled"]:
+            return None
+        comment_id = str((comment or {}).get("id") or "")
+        text = str((comment or {}).get("text") or "").strip()
+        username = str((comment or {}).get("author") or "").strip().lstrip("@")
+        if not comment_id or not post_id or not text:
+            return None
+        from .triggers import is_ignored, match_trigger
+        if is_ignored((comment_id, username, post_id),
+                      settings.get("auto_ignore_list")):
+            return None
+        own = bool(comment.get("from_me") or comment.get("is_self")
+                   or comment.get("self")
+                   or (username and self._my_username
+                       and username.lower()
+                       == str(self._my_username).lower()))
+        if own:
+            # Meu comentário: só escuta se a opção estiver ligada;
+            # parar o robô ao responder (padrão) nunca auto-responde.
+            if not settings.get("auto_listening_from_me"):
+                return None
+            if self._auto_finish_match(text, settings):
+                self.store.set_state(
+                    f"comment_auto_closed:{username.lower() or comment_id}",
+                    str(time.time()))
+                return None
+            if settings.get("auto_stop_bot_from_me", True):
+                return None
+        elif self._auto_finish_match(text, settings):
+            # Palavra de saída da pessoa: robô pausa para ela; o
+            # comentário em si segue para o ATTO normalmente.
+            self.store.set_state(
+                f"comment_auto_closed:{username.lower() or comment_id}",
+                str(time.time()))
+            self.note(
+                f"Robô pausado nos comentários para @{username} "
+                "(palavra de saída)")
+            return None
+        expire = float(settings.get("auto_expire_minutes") or 0) * 60
+        closed = self.store.get_state(
+            f"comment_auto_closed:{username.lower() or comment_id}")
+        if closed:
+            try:
+                still = expire <= 0 or time.time() - float(closed) <= expire
+            except (TypeError, ValueError):
+                still = True
+            if still:
+                return None
+        keyword = match_trigger(
+            text, settings.get("comment_trigger_type"),
+            settings.get("comment_auto_keywords"),
+            settings.get("comment_trigger_regex"))
+        kind = "automatica"
+        versions = settings["comment_auto_texts"]
+        if not keyword:
+            if (settings.get("comment_trigger_type") == "todas"
+                    or not settings.get("auto_unknown_texts")):
+                return None
+            kind = "desconhecida"
+            keyword = "não entendi"
+            versions = settings["auto_unknown_texts"]
+        claim_key = f"comment_auto_replied:{comment_id}"
+        person_key = (
+            f"comment_auto_person:{str(post_id)}:"
+            f"{username.lower() or comment_id}")
+        if self.store.get_state(claim_key):
+            return None
+        person_at = self.store.get_state(person_key)
+        if person_at:
+            try:
+                fresh = expire <= 0 or time.time() - float(person_at) <= expire
+            except (TypeError, ValueError):
+                fresh = True
+            if fresh:
+                return None
+        nickname = str(comment.get("author_nickname") or "").strip()
+        rendered = []
+        for version in versions:
+            candidate = (version.replace("{usuario}", f"@{username}" if username else "")
+                         .replace("{nome}", nickname or username).strip())
+            if username and f"@{username}" not in candidate:
+                marked = f"@{username} {candidate}"
+                if len(marked) <= COMMENT_MAX_CHARS:
+                    candidate = marked
+            if candidate and len(candidate) <= COMMENT_MAX_CHARS:
+                rendered.append(candidate)
+        if not rendered:
+            self.note(
+                "Automática de comentário NÃO enviada: nenhuma versão "
+                f"cabe em {COMMENT_MAX_CHARS} caracteres marcando a pessoa")
+            return None
+        return {
+            "comment_id": comment_id, "post_id": post_id,
+            "username": username, "keyword": keyword, "kind": kind,
+            "reply": random.choice(rendered),
+            "claim_key": claim_key, "person_key": person_key,
+            "settings": settings,
+        }
+
+    def _send_comment_auto(self, plan):
+        settings = plan["settings"]
+        # Reserva antes de enviar: poll repetido/reinício não duplica,
+        # mesmo com debounce/atraso de digitação agendados.
+        self.store.set_state(plan["claim_key"], str(time.time()))
+        self.store.set_state(plan["person_key"], str(time.time()))
+        wait = float(settings.get("auto_debounce_seconds") or 0) + min(
+            float(settings.get("auto_typing_delay_ms") or 0), 10000) / 1000.0
+        def _do_send():
+            self._send_begin()
+            try:
+                self.tiktok.reply_comment(
+                    plan["post_id"], plan["comment_id"], plan["reply"])
+                self.counters["enviada"] += 1
+                self.last_send_at = self._now()
+                if not settings.get("auto_keep_open", True):
+                    self.store.set_state(
+                        "comment_auto_closed:"
+                        f"{plan['username'].lower() or plan['comment_id']}",
+                        str(time.time()))
+                self.note(
+                    "Automática de comentário enviada direto no TikTok "
+                    f"(gatilho '{plan['keyword']}', comentário "
+                    f"{plan['comment_id']}, sem conversa no ATTO)")
+            except Exception as exc:  # noqa: BLE001 - falha visível, sem retry
+                self.counters["erro"] += 1
+                self.last_error = str(exc)
+                self.note(
+                    "Automática de comentário NÃO enviada "
+                    f"(gatilho '{plan['keyword']}', comentário "
+                    f"{plan['comment_id']}): {self._friendly_error(exc)}")
+                self._guard_logged_out(exc, "ponte-comentario-auto")
+            finally:
+                self._send_end()
+        if wait > 0:
+            timer = threading.Timer(wait, _do_send)
+            timer.daemon = True
+            timer.start()
+        else:
+            _do_send()
+        return True
+
+    def _maybe_comment_auto_reply(self, comment, post_id):
+        plan = self._comment_auto_plan(comment, post_id)
+        return bool(plan and self._send_comment_auto(plan))
+
     def handle_comment(self, comment, post_id, post_url):
         if not isinstance(comment, dict):
             return
@@ -1321,6 +1874,16 @@ class BridgeService:
         if self._is_blocked(text):
             self.store.mark_delivered("comment", comment_id, None)
             self.note(f"Comentário {comment_id} ignorado (palavra bloqueada)")
+            return
+        plan = self._comment_auto_plan(comment, post_id)
+        if plan:
+            # Automática responde DIRETO no TikTok, sem criar conversa
+            # no ATTO (nem contato). Marca como visto para o poll não
+            # reprocessar; a reserva da automática já evita duplicar.
+            self.store.mark_delivered("comment", comment_id, None)
+            self.counters["comentario_recebido"] += 1
+            self.last_comment_at = self._now()
+            self._send_comment_auto(plan)
             return
         if not self.has_inbox():
             # Sem caixa cadastrada: aguarda, sem marcar como entregue.
@@ -1437,7 +2000,7 @@ class BridgeService:
             return
         if tipo == "dm":
             if content and attrs.get("tiktok_chat_id"):
-                self._cancel_auto_message(str(attrs["tiktok_chat_id"]))
+                self._human_replied(str(attrs["tiktok_chat_id"]), content)
             self._send_dm(display_id, attrs.get("tiktok_chat_id"), content, payload, message_id)
         else:
             self._reply_comment(

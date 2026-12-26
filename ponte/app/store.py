@@ -546,6 +546,157 @@ class Store:
             "inbox_name": self.get_state("inbox_name") or "",
         }
 
+    # -- multi-contas no mesmo robô/painel ----------------------------
+    # Cada conta: session_name próprio (sessão separada no TikSocket),
+    # conexão/caixa própria e banquinho próprio (accounts.py). Sem
+    # caixa+secret a conta nasce PREPARADA e desligada; com os dois,
+    # nasce ATIVA e o gerenciador sobe o serviço dela na hora. A conta
+    # padrão/atual nunca é tocada nem copiada.
+
+    def list_accounts(self):
+        """Contas separadas, padrão primeiro, sem segredo nenhum."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT a.id, a.name, a.username, a.session_name,"
+                " a.status, a.last_connected_at, a.last_error,"
+                " c.id, c.name, c.inbox_name, c.inbox_identifier, c.active"
+                " FROM tiktok_accounts a"
+                " LEFT JOIN chatwoot_connections c"
+                "   ON c.tiktok_account_id = a.id"
+                " ORDER BY (a.id = ?) DESC, a.id, c.id",
+                (self.default_account_id,),
+            ).fetchall()
+        accounts = {}
+        for row in rows:
+            account = accounts.setdefault(row[0], {
+                "id": row[0], "name": row[1], "username": row[2],
+                "session_name": row[3], "status": row[4],
+                "last_connected_at": row[5], "last_error": row[6],
+                "is_default": row[0] == self.default_account_id,
+                "connections": [],
+            })
+            if row[7] is not None:
+                account["connections"].append({
+                    "id": row[7], "name": row[8], "inbox_name": row[9],
+                    "has_inbox": bool(row[10]), "active": bool(row[11]),
+                })
+        return list(accounts.values())
+
+    def list_active_accounts(self):
+        """Contas ativas além da padrão, com a caixa de cada uma.
+
+        O secret NÃO sai daqui em texto puro: devolve só o
+        secret_encrypted (se houver chave mestra); sem ela, o secret
+        mora no banquinho próprio da conta (state), como o da atual.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT a.id, a.name, a.username, a.session_name,"
+                " c.inbox_identifier, c.secret_encrypted, c.base_url"
+                " FROM tiktok_accounts a"
+                " JOIN chatwoot_connections c"
+                "   ON c.tiktok_account_id = a.id AND c.active = 1"
+                " WHERE a.status = 'active' AND a.id != ?"
+                " ORDER BY a.id",
+                (self.default_account_id,),
+            ).fetchall()
+        return [{
+            "id": r[0], "name": r[1], "username": r[2],
+            "session_name": r[3], "inbox_identifier": r[4] or "",
+            "secret_encrypted": r[5], "base_url": r[6] or "",
+            "status": "active", "is_default": False,
+        } for r in rows]
+
+    def decrypt_connection_secret(self, secret_encrypted):
+        if not secret_encrypted or not self._master_key:
+            return ""
+        try:
+            return decrypt_secret(self._master_key, secret_encrypted)
+        except Exception:  # noqa: BLE001 - secret ilegível = sem secret
+            return ""
+
+    def create_active_account(self, name, username="",
+                              inbox_identifier="", webhook_secret="",
+                              base_url=""):
+        """Cria conta ATIVA com caixa própria. Quem sobe o serviço
+        dela (sessão/login/worker) é o gerenciador (accounts.py)."""
+        identifier = str(inbox_identifier or "").strip()
+        secret = str(webhook_secret or "").strip()
+        if not identifier or not secret:
+            raise ValueError(
+                "para ativar a conta, cole o identificador da caixa "
+                "dela no ATTO e o segredo do webhook dela")
+        return self._create_account(
+            name, username, status="active",
+            inbox_identifier=identifier, webhook_secret=secret,
+            base_url=str(base_url or "").strip())
+
+    def create_prepared_account(self, name, username=""):
+        """Cria conta separada, preparada e desligada. Não loga nada."""
+        return self._create_account(name, username, status="prepared")
+
+    def _create_account(self, name, username="", status="prepared",
+                        inbox_identifier="", webhook_secret="",
+                        base_url=""):
+        import re
+        import unicodedata
+        name = " ".join(str(name or "").split())[:80]
+        username = str(username or "").strip().lstrip("@")[:80]
+        if not name and not username:
+            raise ValueError("dê um nome ou o @ da conta nova")
+        if not name:
+            name = "@" + username
+        base = unicodedata.normalize("NFKD", username or name)
+        base = base.encode("ascii", "ignore").decode().lower()
+        base = re.sub(r"[^a-z0-9]+", "-", base).strip("-") or "conta"
+        with self._lock:
+            session_name = base
+            suffix = 2
+            while self._conn.execute(
+                    "SELECT 1 FROM tiktok_accounts WHERE session_name = ?",
+                    (session_name,)).fetchone():
+                session_name = f"{base}-{suffix}"
+                suffix += 1
+            now = _now()
+            cursor = self._conn.execute(
+                "INSERT INTO tiktok_accounts"
+                " (name, username, session_name, status, created_at,"
+                "  updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, username, session_name, status, now, now))
+            account_id = cursor.lastrowid
+            # Conexão própria: ativa só com caixa dela; nada da conta
+            # atual é copiado. Secret nunca em texto puro aqui: com
+            # chave mestra vai criptografado; sem ela, mora só no
+            # banquinho próprio da conta (state), igual ao da atual.
+            secret_encrypted = None
+            if webhook_secret and self._master_key:
+                secret_encrypted = encrypt_secret(
+                    self._master_key, webhook_secret)
+            self._conn.execute(
+                "INSERT INTO chatwoot_connections"
+                " (tiktok_account_id, name, base_url, inbox_identifier,"
+                "  secret_encrypted, active, created_at, updated_at)"
+                " VALUES (?, 'default', ?, ?, ?, ?, ?, ?)",
+                (account_id, base_url, inbox_identifier,
+                 secret_encrypted, 1 if status == "active" else 0,
+                 now, now))
+            self._conn.execute(
+                "INSERT INTO audit_logs (actor, action, entity_type,"
+                " entity_id, details, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                ("panel",
+                 "account.active" if status == "active"
+                 else "account.prepared",
+                 "tiktok_account", str(account_id),
+                 "conta ativa com caixa propria; servico dela sobe "
+                 "separado" if status == "active" else
+                 "conta preparada e desligada; sem login/worker", now))
+            self._conn.commit()
+        return {"id": account_id, "name": name, "username": username,
+                "session_name": session_name, "status": status,
+                "inbox_identifier": inbox_identifier,
+                "is_default": False}
+
     def close(self):
         with self._lock:
             self._conn.close()

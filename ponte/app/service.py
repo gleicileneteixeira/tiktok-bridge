@@ -312,6 +312,31 @@ class BridgeService:
             list(getattr(self.config, "auto_ignore_list", []) or [])
             if stored["auto_ignore_list"] is None
             else parse_ignore_list(stored["auto_ignore_list"]))
+        # Exemplos editáveis (pedido dela, 2026-12-26): campo vazio e
+        # nunca salvo mostra exemplo pré-preenchido na tela para ela
+        # ver/editar. Exemplo é SÓ exibição: o efetivo continua vazio
+        # e nada dispara até ela salvar na tela. Salvou (mesmo
+        # apagando), o marcador impede o exemplo de ressuscitar.
+        from .config import (
+            DEFAULT_AUTO_MESSAGE_TEXTS, DEFAULT_AUTO_UNKNOWN_TEXTS,
+            DEFAULT_COMMENT_AUTO_KEYWORDS, DEFAULT_COMMENT_AUTO_TEXTS)
+        def _display(effective, examples, marker):
+            if effective:
+                return list(effective)
+            if self.store.get_state(marker) == "1":
+                return []
+            return list(examples)
+        dm_display = _display(
+            texts, DEFAULT_AUTO_MESSAGE_TEXTS, "auto_example_dm_saved")
+        comment_keywords_display = _display(
+            keywords, DEFAULT_COMMENT_AUTO_KEYWORDS,
+            "auto_example_comment_keywords_saved")
+        comment_display = _display(
+            comment_texts, DEFAULT_COMMENT_AUTO_TEXTS,
+            "auto_example_comment_saved")
+        unknown_display = _display(
+            unknown_texts, DEFAULT_AUTO_UNKNOWN_TEXTS,
+            "auto_example_unknown_saved")
         return {
             "enter_to_send": (
                 bool(getattr(self.config, "caixinha_enter_to_send", True))
@@ -325,6 +350,7 @@ class BridgeService:
             ),
             "auto_message_text": "\n".join(texts),
             "auto_message_texts": texts,
+            "auto_message_display_text": "\n".join(dm_display),
             "auto_message_delay_minutes": _num(
                 delay, getattr(self.config, "auto_message_delay_minutes", 5)),
             "auto_message_cooldown_minutes": _num(
@@ -343,8 +369,11 @@ class BridgeService:
                 else comment_auto_enabled == "1"),
             "comment_auto_keywords": keywords,
             "comment_auto_keywords_text": "\n".join(keywords),
+            "comment_auto_keywords_display_text": "\n".join(
+                comment_keywords_display),
             "comment_auto_text": "\n".join(comment_texts),
             "comment_auto_texts": comment_texts,
+            "comment_auto_display_text": "\n".join(comment_display),
             "comments_enabled": self.comments_enabled,
             "robot_enabled": self.robot_enabled(),
             # Gatilhos + tempo/filtros (DM e comentários).
@@ -377,6 +406,7 @@ class BridgeService:
                 getattr(self.config, "auto_typing_delay_ms", 0)),
             "auto_unknown_text": "\n".join(unknown_texts),
             "auto_unknown_texts": unknown_texts,
+            "auto_unknown_display_text": "\n".join(unknown_display),
             "auto_finish_keywords": finish_keywords,
             "auto_finish_keywords_text": "\n".join(finish_keywords),
             "auto_listening_from_me": _flag(
@@ -387,7 +417,29 @@ class BridgeService:
                 "auto_keep_open", "auto_keep_open", True),
             "auto_ignore_list": ignore_list,
             "auto_ignore_list_text": "\n".join(ignore_list),
+            # Multi-contas: lista de TODAS as contas (gerenciador),
+            # cada uma separada; a escolhida no painel é esta.
+            "accounts": (self.account_manager.accounts()
+                         if getattr(self, "account_manager", None)
+                         else self.store.list_accounts()
+                         if hasattr(self.store, "list_accounts") else []),
+            "account_id": getattr(self, "account_id", None),
+            "max_accounts": int(
+                getattr(self.config, "max_accounts", 3) or 0),
+            "account_name": getattr(self, "account_name", ""),
         }
+
+    def create_prepared_account(self, name, username=""):
+        """Multi-contas: prepara conta separada, desligada, sem login.
+
+        Não inicia worker, não lê QR, não copia caixa/secret/config da
+        conta atual e não muda quem está atendendo hoje.
+        """
+        account = self.store.create_prepared_account(name, username)
+        self.note(
+            f"Conta preparada e desligada: {account['name']} "
+            f"(sessão {account['session_name']}); conta atual intacta")
+        return account
 
     def update_caixinha_settings(self, enter_to_send, auto_enabled, auto_text,
                                  auto_delay_minutes=None,
@@ -525,6 +577,16 @@ class BridgeService:
         for name, value in flags.items():
             self.store.set_state(name, "1" if value else "0")
         self.store.set_state("auto_ignore_list", "\n".join(ignore_list))
+        # Marcadores dos exemplos: campo enviado pela tela (mesmo
+        # apagado) não volta a mostrar exemplo; campo ausente mantém.
+        self.store.set_state("auto_example_dm_saved", "1")
+        if comment_auto_keywords is not None:
+            self.store.set_state(
+                "auto_example_comment_keywords_saved", "1")
+        if comment_auto_text is not None:
+            self.store.set_state("auto_example_comment_saved", "1")
+        if trigger_options.get("auto_unknown_text") is not None:
+            self.store.set_state("auto_example_unknown_saved", "1")
         if not auto_enabled:
             self._cancel_all_auto_messages()
         else:

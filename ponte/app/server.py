@@ -40,10 +40,11 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
-from .caixinha import (FAVICON_LINK, PANEL_STYLE, LocalUI, _brand_html,
+from .caixinha import (FAVICON_LINK, PANEL_STYLE, LocalUI,
+                       _account_selector_html, _brand_html,
                        _card_head, _empty_html, _robot_button_html,
-                       _tabs_html, render_caixinha_page,
-                       render_comments_page)
+                       _tabs_html, _top_links_html, render_caixinha_page,
+                       render_comments_page, render_documentation_page)
 
 _SIGNATURE_TOLERANCE_SECONDS = 300
 
@@ -99,15 +100,48 @@ def _coords_validas(coords):
 
 
 class BridgeHTTPServer:
-    def __init__(self, config, service):
+    def __init__(self, config, service, account_manager=None):
         self.config = config
         self.service = service
+        self.account_manager = account_manager
         self.caixinha_ui = LocalUI(service.tiktok)
 
     def build_server(self):
         config = self.config
-        service = self.service
-        caixinha_ui = self.caixinha_ui
+        manager = self.account_manager
+        default_service = self.service
+        # Multi-contas: `service` é um despachante por requisição —
+        # ?conta=<id> (ou cookie ponte_conta) escolhe a conta, e cada
+        # conta tem serviço/sessão/caixa/painel separados. Sem conta
+        # pedida, é a atual, exatamente como antes. O webhook NÃO usa
+        # cookie: ele é roteado pela assinatura da caixa (ver
+        # _handle_webhook).
+        _local = threading.local()
+        _ui_cache = {}
+        _ui_lock = threading.Lock()
+
+        def _current():
+            return getattr(_local, "service", None) or default_service
+
+        class _ServiceProxy:
+            def __getattr__(self, name):
+                return getattr(_current(), name)
+
+            def __setattr__(self, name, value):
+                setattr(_current(), name, value)
+
+        service = _ServiceProxy()
+
+        def _ui_for(svc):
+            key = id(svc)
+            with _ui_lock:
+                ui = _ui_cache.get(key)
+                if ui is None:
+                    ui = LocalUI(svc.tiktok)
+                    _ui_cache[key] = ui
+                return ui
+
+        caixinha_ui = _ui_for(default_service)
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -167,9 +201,41 @@ class BridgeHTTPServer:
                 # Token nunca mais em link/formulario: cookie HttpOnly.
                 return ""
 
+            def _select_account(self):
+                """Escolhe a conta desta requisição (?conta= ou cookie).
+
+                Devolve o id pedido na URL (para gravar o cookie), ou
+                None. Conta desconhecida/preparada cai na atual.
+                """
+                _local.service = default_service
+                if manager is None:
+                    return None
+                query = parse_qs(urlparse(self.path).query)
+                asked = (query.get("conta") or [None])[0]
+                chosen = asked
+                if chosen is None:
+                    for part in (self.headers.get("Cookie") or "").split(";"):
+                        name, _, value = part.strip().partition("=")
+                        if name == "ponte_conta":
+                            chosen = value
+                if chosen is not None:
+                    _local.service = manager.get(chosen)
+                return asked
+
+            def _account_cookie(self, asked):
+                if asked is None or manager is None:
+                    return {}
+                return {"Set-Cookie":
+                        f"ponte_conta={_current().account_id}; Path=/; "
+                        "HttpOnly; SameSite=Strict; Max-Age=28800"}
+
+            def _ui(self):
+                return _ui_for(_current())
+
             # -- rotas ---------------------------------------------------
 
             def do_GET(self):
+                self._asked_conta = self._select_account()
                 parsed = urlparse(self.path)
                 if parsed.path == "/health":
                     self._send_json(200, {"status": "ok"})
@@ -189,6 +255,9 @@ class BridgeHTTPServer:
                 if parsed.path in ("/caixinha", "/caixinha/"):
                     self._handle_caixinha_page()
                     return
+                if parsed.path == "/caixinha/documentacao":
+                    self._handle_documentation_page()
+                    return
                 if parsed.path == "/caixinha/comentarios":
                     self._handle_caixinha_comments()
                     return
@@ -198,6 +267,7 @@ class BridgeHTTPServer:
                 self._send_json(404, {"error": "not_found"})
 
             def do_POST(self):
+                self._asked_conta = self._select_account()
                 parsed = urlparse(self.path)
                 if parsed.path == "/webhook/chatwoot":
                     self._handle_webhook()
@@ -222,6 +292,9 @@ class BridgeHTTPServer:
                     return
                 if parsed.path == "/caixinha/configuracoes":
                     self._handle_caixinha_settings()
+                    return
+                if parsed.path == "/caixinha/contas":
+                    self._handle_create_account()
                     return
                 if parsed.path == "/caixinha/responder-comentario":
                     self._handle_caixinha_reply_comment()
@@ -307,11 +380,19 @@ class BridgeHTTPServer:
                 self._send(
                     200,
                     render_status_page(
-                        service, view, self._token_suffix(), notice=notice,
+                        _current(), view,
+                        (f"?conta={_current().account_id}"
+                         if manager and _current() is not default_service
+                         else self._token_suffix()),
+                        notice=notice,
                         lista=(query.get("lista") or [""])[0],
                         filtro=(query.get("filtro") or ["todas"])[0],
                         eventos=(query.get("eventos") or ["100"])[0],
+                        accounts=(manager.accounts() if manager else []),
+                        account_id=getattr(_current(), "account_id", None),
                     ),
+                    headers=self._account_cookie(
+                        getattr(self, "_asked_conta", None)),
                 )
 
             def _handle_login_state(self):
@@ -598,11 +679,75 @@ class BridgeHTTPServer:
                     return
                 params = parse_qs(urlparse(self.path).query)
                 try:
-                    page = render_caixinha_page(params, service, caixinha_ui)
+                    page = render_caixinha_page(params, _current(), self._ui())
                 except Exception as exc:  # noqa: BLE001 - falha visível
                     self._send(500, f"<h1>Erro na Caixinha</h1><pre>{_esc(exc)}</pre>")
                     return
-                self._send(200, page)
+                self._send(200, page, headers=self._account_cookie(
+                    getattr(self, "_asked_conta", None)))
+
+            def _handle_documentation_page(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                self._send(200, render_documentation_page(_current()))
+
+            def _handle_create_account(self):
+                """Adicionar conta no mesmo robô/painel.
+
+                Com identificador+segredo da caixa dela no ATTO, a
+                conta nasce ATIVA: serviço/sessão/caixa próprios sobem
+                na hora e o painel dela abre em ?conta=<id> para ler o
+                QR dela. Sem os dois, nasce preparada e desligada,
+                como antes. A conta atual nunca é tocada.
+                """
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(
+                    self._read_body().decode("utf-8", "replace"),
+                    keep_blank_values=True)
+                name = (form.get("account_name") or [""])[0]
+                username = (form.get("account_username") or [""])[0]
+                identifier = (form.get("account_inbox_identifier")
+                              or [""])[0].strip()
+                secret = (form.get("account_webhook_secret")
+                          or [""])[0].strip()
+                try:
+                    if identifier and secret:
+                        if manager is None:
+                            raise ValueError(
+                                "multi-contas não está ligado nesta "
+                                "ponte; conta não foi criada")
+                        account = manager.add_account(
+                            name, username,
+                            inbox_identifier=identifier,
+                            webhook_secret=secret)
+                        self._redirect("/caixinha/?" + urlencode({
+                            "aba": "configuracoes",
+                            "conta": account["id"],
+                            "aviso": (
+                                f"Conta {account['name']} adicionada e "
+                                "ativa, com sessão e caixa próprias. "
+                                "Abra a aba Principal dela para ler o "
+                                "QR; a conta atual segue igual.")}))
+                        return
+                    if identifier or secret:
+                        raise ValueError(
+                            "cole os dois: identificador da caixa dela "
+                            "e segredo do webhook dela — ou deixe os "
+                            "dois vazios para só preparar a conta")
+                    if manager is not None:
+                        manager._check_limit()
+                    account = default_service.create_prepared_account(
+                        name, username)
+                except ValueError as exc:
+                    self._redirect("/caixinha/?" + urlencode(
+                        {"aba": "configuracoes", "erro": str(exc)}))
+                    return
+                self._redirect("/caixinha/?" + urlencode({
+                    "aba": "configuracoes",
+                    "aviso": (
+                        f"Conta {account['name']} preparada e desligada: "
+                        "nada foi logado e a conta atual segue igual.")}))
 
             def _handle_caixinha_comments(self):
                 if not self._caixinha_auth_or_401():
@@ -619,7 +764,8 @@ class BridgeHTTPServer:
                         + f"<style>{PANEL_STYLE}</style></head><body>"
                         "<header>" + _brand_html(
                             "Comentários desligados",
-                            "Motor TikTok · painel do robô") + "</header>"
+                            "Motor TikTok · painel do robô")
+                        + _top_links_html() + "</header>"
                         "<main>" + _tabs_html("comentarios")
                         + "<section class='card'>"
                         + _empty_html("A ponte está só em DM.")
@@ -630,7 +776,7 @@ class BridgeHTTPServer:
                     return
                 params = parse_qs(urlparse(self.path).query)
                 try:
-                    page = render_comments_page(params, service, caixinha_ui)
+                    page = render_comments_page(params, _current(), self._ui())
                 except Exception as exc:  # noqa: BLE001
                     self._send(500, f"<h1>Erro</h1><pre>{_esc(exc)}</pre>")
                     return
@@ -688,7 +834,11 @@ class BridgeHTTPServer:
             def _handle_caixinha_settings(self):
                 if not self._caixinha_auth_or_401():
                     return
-                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                # keep_blank_values: apagar um campo na tela apaga de
+                # verdade (exemplo não ressuscita nem valor antigo fica).
+                form = parse_qs(
+                    self._read_body().decode("utf-8", "replace"),
+                    keep_blank_values=True)
                 try:
                     service.update_caixinha_settings(
                         enter_to_send=(form.get("enter_to_send") or [""])[0] == "1",
@@ -800,7 +950,9 @@ class BridgeHTTPServer:
                 if not identifier or not secret:
                     self._send_json(400, {"error": "missing_fields"})
                     return
-                service.register_inbox(
+                # Cadastro automático é da conta atual; conta nova
+                # entra pelo painel com a caixa dela.
+                default_service.register_inbox(
                     identifier,
                     secret,
                     webhook_url=payload.get("webhook_url"),
@@ -812,11 +964,34 @@ class BridgeHTTPServer:
 
             def _handle_webhook(self):
                 body = self._read_body()
-                # O secret é o efetivo (env primeiro, senão o cadastro via
-                # /register-inbox). Sem secret nenhum, recusa tudo: sem
-                # caixa não há assinatura válida para conferir.
-                secrets=service.effective_webhook_secrets() if hasattr(service,"effective_webhook_secrets") else [service.effective_webhook_secret()]
-                reasons=[verify_signature_reason(secret,self.headers.get("X-Chatwoot-Timestamp"),self.headers.get("X-Chatwoot-Signature"),body) for secret in secrets] or ["sem_segredo_configurado"]
+                # Multi-contas: o webhook vai para a conta cuja caixa
+                # assinou (secret dela), nunca pelo cookie do painel.
+                # Sem assinatura válida de nenhuma caixa, recusa tudo.
+                candidates = (manager.services() if manager
+                              else [default_service])
+                matched = None
+                reasons = []
+                secrets_count = 0
+                for candidate in candidates:
+                    cand_secrets = (
+                        candidate.effective_webhook_secrets()
+                        if hasattr(candidate, "effective_webhook_secrets")
+                        else [candidate.effective_webhook_secret()])
+                    secrets_count += len(cand_secrets)
+                    cand_reasons = [
+                        verify_signature_reason(
+                            secret,
+                            self.headers.get("X-Chatwoot-Timestamp"),
+                            self.headers.get("X-Chatwoot-Signature"),
+                            body)
+                        for secret in cand_secrets]
+                    reasons.extend(cand_reasons)
+                    if "ok" in cand_reasons and matched is None:
+                        matched = candidate
+                secrets = [None] * secrets_count
+                if matched is not None:
+                    _local.service = matched
+                    reasons = ["ok"]
                 if "ok" not in reasons:
                     # Diagnóstico sem segredo/corpo: evento/caixa são só
                     # leitura para log; nada é executado sem assinatura.
@@ -850,7 +1025,7 @@ class BridgeHTTPServer:
         server.serve_forever()
 
 
-def render_status_page(service, view, token_suffix, notice=None, lista="", filtro="todas", eventos=100):
+def render_status_page(service, view, token_suffix, notice=None, lista="", filtro="todas", eventos=100, accounts=None, account_id=None):
     """Página simples, pensada para abrir no celular (é por ela que o QR é
     escaneado). Sem dependência externa; o JavaScript embutido só mostra
     o código sendo digitado e o estado do envio (verificando/sucesso/
@@ -858,6 +1033,9 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
     posição, enviando/sucesso/erro) — sem ele, os formulários continuam
     funcionando pelo redirect.
     O código nunca vai para log nem para a URL."""
+    # Com uma conta só, nenhum link ganha ?conta= (igual a antes).
+    if not accounts or len(accounts) < 2:
+        account_id = None
     try:
         eventos = int(eventos)
     except (TypeError, ValueError):
@@ -1488,9 +1666,10 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 <style>{PANEL_STYLE}</style>
 </head>
 <body>
-<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, "/")}</header>
+<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, f"/?conta={account_id}" if account_id else "/")}{_top_links_html()}</header>
 <main>
-{_tabs_html("principal")}
+{_account_selector_html(accounts or [], account_id, "principal")}
+{_tabs_html("principal", account_id)}
 <section class="card">
 {_card_head("Conexão", "Estado do robô e login da conta do TikTok.")}
 <p class="status-line {status_css}"><strong>{state_text}</strong>{f" ({status})" if status else ""}</p>
@@ -1504,9 +1683,9 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 <section class="card">
 {_card_head("Números", "Toque em recebidas ou enviadas para ver quais mensagens são.")}
 <div class="stats">
-<a class="stat" href="/?lista=recebidas&eventos={eventos}">DMs recebidas: {counters["dm_recebida"]} — ver</a>
+<a class="stat" href="/?lista=recebidas&eventos={eventos}{f'&conta={account_id}' if account_id and accounts and len(accounts)>1 else ''}">DMs recebidas: {counters["dm_recebida"]} — ver</a>
 <div class="stat">Comentários recebidos: {counters["comentario_recebido"]}</div>
-<a class="stat" href="/?lista=enviadas&eventos={eventos}">Respostas enviadas: {counters["enviada"]} — ver</a>
+<a class="stat" href="/?lista=enviadas&eventos={eventos}{f'&conta={account_id}' if account_id and accounts and len(accounts)>1 else ''}">Respostas enviadas: {counters["enviada"]} — ver</a>
 <div class="stat">Erros: {counters["erro"]}</div>
 <div class="stat">Última DM: {_esc(service.last_dm_at or "-")}</div>
 <div class="stat">Último comentário: {_esc(service.last_comment_at or "-")}</div>
@@ -1519,7 +1698,7 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 {eventos_html}
 <div class="log-wrap"><ul class="log">{lines or "<li>Nada ainda.</li>"}</ul></div>
 </section>
-<p><a class="refresh" href="/?eventos={eventos}">Atualizar</a></p>
+<p><a class="refresh" href="/?eventos={eventos}{f'&conta={account_id}' if account_id and accounts and len(accounts)>1 else ''}">Atualizar</a></p>
 </main>
 {page_script}
 </body>

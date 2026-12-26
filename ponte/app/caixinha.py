@@ -288,6 +288,56 @@ form textarea, form input[type=text] { margin-top:6px; }
 .save-bar button { width:100%; padding:15px; font-size:16px; border-radius:13px; }
 @media (max-width:640px) { .flow-arrow { display:none; }
   .flow-step { flex-basis:100%; } }
+/* Topo: GitHub + documentação. */
+a.icon-link { display:inline-flex; align-items:center; gap:8px; min-height:40px;
+  padding:8px 13px; border-radius:999px; background:#182238; color:#c3d2ec;
+  border:1px solid var(--line); font-size:13px; font-weight:650; }
+a.icon-link:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
+a.icon-link svg { width:19px; height:19px; flex:0 0 19px; fill:currentColor; }
+/* Ajuda clicável (?) ao lado dos campos difíceis. */
+.help { display:inline-block; vertical-align:middle; margin-left:7px; }
+.help > summary { list-style:none; cursor:pointer; width:24px; height:24px;
+  border-radius:50%; display:inline-flex; align-items:center; justify-content:center;
+  background:#1d2a47; color:#9fd8ff; border:1px solid #35507f;
+  font-size:13px; font-weight:800; user-select:none; }
+.help > summary::-webkit-details-marker { display:none; }
+.help > summary:hover, .help[open] > summary { background:var(--grad); color:#fff; }
+.help > summary:focus-visible { outline:3px solid var(--cyan); outline-offset:2px; }
+.help-box { display:block; margin:8px 0 4px; padding:11px 13px; max-width:720px;
+  background:rgba(37,244,238,.07); border:1px solid rgba(37,244,238,.35);
+  border-radius:12px; color:#d9e6f7; font-size:13.5px; line-height:1.55;
+  font-weight:400; }
+.help-box code { background:rgba(7,10,20,.85); border:1px solid #33436a;
+  border-radius:6px; padding:1px 6px; font-size:12.5px; color:#a5f3fc;
+  overflow-wrap:anywhere; }
+.example-note { font-size:12.5px; color:#9fd8ff; margin-top:5px; }
+/* Multi-contas: cada conta seu cartão separado. */
+.accounts { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr));
+  gap:12px; margin:10px 0 14px; }
+.account-card { border:1px solid var(--line); border-radius:15px; padding:14px;
+  background:rgba(9,13,26,.72); }
+.account-card.current { border-color:var(--violet);
+  background:linear-gradient(150deg,rgba(47,125,246,.18),rgba(254,44,85,.10)); }
+.account-card b { display:block; font-size:15px; overflow-wrap:anywhere; }
+.account-card span { display:block; color:var(--muted); font-size:12.5px;
+  margin-top:3px; overflow-wrap:anywhere; }
+.account-card .pill { display:inline-block; margin-top:9px; padding:2px 9px;
+  border-radius:999px; font-size:11.5px; font-weight:700;
+  background:rgba(52,211,153,.14); color:#7de2a0; }
+.account-card .pill.off { background:#2a2f3a; color:#a9b7cc; }
+.accounts-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center;
+  margin:0 0 12px; color:var(--muted); font-size:13px; }
+.account-chip { padding:7px 13px; border-radius:999px; border:1px solid var(--line);
+  color:#dbe7ff; text-decoration:none; font-weight:700; background:rgba(9,13,26,.72); }
+.account-chip.selected { background:var(--grad); color:#fff; border-color:transparent; }
+.account-chip.off { color:var(--muted); font-weight:600; }
+/* Página de documentação do robô. */
+.doc h2 { margin:4px 0 8px; } .doc h3 { margin:20px 0 6px; color:#dbe7ff; }
+.doc p, .doc li { color:#d6deee; font-size:14.5px; }
+.doc code { background:rgba(7,10,20,.85); border:1px solid #33436a;
+  border-radius:6px; padding:1px 6px; font-size:12.5px; color:#a5f3fc;
+  overflow-wrap:anywhere; }
+.doc .toc { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 4px; }
 """
 
 # Mesmo desenho para a aba Principal (server.py): um painel só.
@@ -355,6 +405,53 @@ def _brand_html(title, subtitle):
         f"<h1>{_esc(title)}</h1>"
         f"<p class='brand-sub'>{_esc(subtitle)}</p>"
         "</div></div>"
+    )
+
+
+GITHUB_REPO_URL = "https://github.com/gleicileneteixeira/tiktok-bridge"
+
+_GITHUB_PATH = (
+    "M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12z"
+)
+
+
+def _github_link_html():
+    """Ícone do GitHub no topo: abre o repositório do robô."""
+    return (
+        f"<a class='icon-link' href='{GITHUB_REPO_URL}' target='_blank' "
+        "rel='noopener noreferrer' title='Abrir o repositório do robô "
+        "no GitHub' aria-label='GitHub: repositório do robô'>"
+        "<svg viewBox='0 0 24 24' aria-hidden='true' focusable='false'>"
+        f"<path d='{_GITHUB_PATH}'/></svg>GitHub</a>"
+    )
+
+
+def _docs_link_html():
+    return (
+        "<a class='icon-link' href='/caixinha/documentacao' "
+        "title='Documentação do robô' aria-label='Documentação do robô'>"
+        "<svg viewBox='0 0 24 24' aria-hidden='true' focusable='false'>"
+        "<path d='M18 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 "
+        "2-2V4a2 2 0 0 0-2-2zM9 4h2v6l-1-.75L9 10z'/></svg>"
+        "Documentação</a>"
+    )
+
+
+def _top_links_html():
+    return _github_link_html() + _docs_link_html()
+
+
+def _help_html(title, body_html):
+    """(?) clicável: abre explicação simples com exemplo de uso.
+
+    <details> nativo: clica abre, clica de novo fecha, sem JavaScript
+    e sem enviar o formulário.
+    """
+    return (
+        f"<details class='help'><summary title='Ajuda: {_esc(title)}' "
+        f"aria-label='Ajuda: {_esc(title)}'>?</summary>"
+        f"<span class='help-box'><strong>{_esc(title)}.</strong> "
+        f"{body_html}</span></details>"
     )
 
 
@@ -704,6 +801,7 @@ def _render_page(params):
         f"<a class='badge' href='{_esc(_status_url())}' target='_blank' rel='noopener'>"
         "Login / QR</a>"
     )
+    parts.append(_top_links_html())
     parts.append("</header><main>")
     if aviso:
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
@@ -815,6 +913,7 @@ def _render_comments_page(params):
     parts.append("<a class='badge' href='/'>← Voltar para DMs</a>")
     parts.append("<a class='badge' href='/comentarios?force=1&posts=" + str(limit_posts) + "'>Atualizar agora</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
+    parts.append(_top_links_html())
     parts.append("</header><main>")
     if aviso:
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
@@ -887,12 +986,55 @@ def _render_comments_page(params):
     return "".join(parts)
 
 
-def _tabs_html(active):
+def _conta_suffix(settings):
+    """?conta=id só quando há mais de uma conta; com uma só, os
+    links ficam exatamente como sempre foram."""
+    account_id = (settings or {}).get("account_id")
+    accounts = (settings or {}).get("accounts") or []
+    if account_id and len(accounts) > 1:
+        return f"?conta={account_id}"
+    return ""
+
+
+def _account_selector_html(accounts, selected_id, aba="dms"):
+    """Seletor multi-contas: cada conta seu painel separado.
+
+    Conta ativa/atual é clicável e abre o painel dela (?conta=id);
+    preparada aparece só como cartão, sem painel (sem login).
+    """
+    if not accounts or len(accounts) < 2:
+        return ""
+    parts = ["<nav class='accounts-bar' aria-label='Contas do TikTok'>"
+             "<span>Conta:</span>"]
+    for acc in accounts:
+        label = acc.get("name") or "Conta"
+        if acc.get("username"):
+            label += f" (@{acc['username']})"
+        active = acc.get("is_default") or acc.get("status") == "active"
+        if not active:
+            parts.append(
+                f"<span class='account-chip off' title='Preparada e "
+                f"desligada'>{_esc(label)} · preparada</span>")
+            continue
+        css = "account-chip selected" if acc.get("id") == selected_id \
+            else "account-chip"
+        href = (f"/?conta={acc['id']}" if aba == "principal"
+                else f"/caixinha?aba={aba}&conta={acc['id']}")
+        parts.append(f"<a class='{css}' href='{href}'>{_esc(label)}</a>")
+    parts.append("</nav>")
+    return "".join(parts)
+
+
+def _tabs_html(active, conta=None):
+    suffix = f"&conta={conta}" if conta else ""
     tabs = [
-        ("principal", "1 · Principal", "/"),
-        ("dms", "2 · DMs", "/caixinha?aba=dms"),
-        ("configuracoes", "3 · Configurações", "/caixinha?aba=configuracoes"),
-        ("comentarios", "4 · Comentários", "/caixinha?aba=comentarios"),
+        ("principal", "1 · Principal",
+         f"/?conta={conta}" if conta else "/"),
+        ("dms", "2 · DMs", f"/caixinha?aba=dms{suffix}"),
+        ("configuracoes", "3 · Configurações",
+         f"/caixinha?aba=configuracoes{suffix}"),
+        ("comentarios", "4 · Comentários",
+         f"/caixinha?aba=comentarios{suffix}"),
     ]
     parts = ["<nav class='tabs' aria-label='Abas do painel'>"]
     for key, label, href in tabs:
@@ -941,6 +1083,145 @@ def _enter_script(enter_to_send):
     )
 
 
+
+def render_documentation_page(service=None):
+    """Página própria de documentação do robô (mesmo desenho do painel)."""
+    robot_enabled = True
+    account = ""
+    if service is not None:
+        try:
+            robot_enabled = bool(service.robot_enabled())
+        except Exception:  # noqa: BLE001
+            robot_enabled = True
+        try:
+            settings = service.caixinha_settings()
+            account = settings.get("tiktok_username") or ""
+        except Exception:  # noqa: BLE001
+            account = ""
+    sections = [
+        ("o-que-e", "O que o robô faz",
+         "<p>Ele liga o TikTok ao ATTO CRM: a DM que chega no TikTok "
+         "cai na caixa do ATTO com nome, foto e @ da pessoa, cada pessoa "
+         "na sua conversa. Você responde pelo ATTO (ou pela aba DMs "
+         "daqui) e a resposta chega na mesma pessoa no TikTok.</p>"
+         "<p>Hoje ele trabalha <strong>só com DM</strong>. Comentários "
+         "ficam desligados até você mandar religar; a automática de "
+         "comentários já está preparada nas Configurações.</p>"),
+        ("abas", "As abas do painel",
+         "<ul><li><strong>1 · Principal:</strong> conexão, números "
+         "clicáveis (recebidas/enviadas, respondidas/não respondidas) e "
+         "últimos eventos com filtro de 10/100/1000.</li>"
+         "<li><strong>2 · DMs:</strong> conversas e resposta direta.</li>"
+         "<li><strong>3 · Configurações:</strong> fluxos e automáticas, "
+         "com exemplos já preenchidos e <strong>?</strong> de ajuda em "
+         "cada campo difícil.</li>"
+         "<li><strong>4 · Comentários:</strong> desligado no só-DM.</li></ul>"),
+        ("ligar-desligar", "Botão desligar/ligar o robô",
+         "<p>O botão no topo para a escuta, a varredura, a automática e "
+         "os envios, <strong>sem apagar a sessão</strong>. Ligar de novo "
+         "retoma com a mesma sessão e sincroniza o que chegou enquanto "
+         "estava desligado. Use antes de ligar o robô em outro lugar: "
+         "<strong>um robô só logado por conta</strong>, senão um derruba "
+         "o outro.</p>"),
+        ("sem-aba", "Funciona com a aba fechada",
+         "<p>Sim: um vigia de fundo confere as DMs a cada 60 segundos, "
+         "sem depender de aba aberta nem de atualizar o navegador. "
+         "60 segundos é o tempo máximo de espera; mensagem que chega "
+         "pelo aviso instantâneo entra na hora. O computador precisa "
+         "estar ligado: desligou o computador, o robô pausa até ligar "
+         "de novo.</p>"),
+        ("automatica", "Mensagem automática (fluxos)",
+         "<p>Nas Configurações, os campos já vêm com <strong>exemplos "
+         "editáveis</strong>: é só ajustar o texto e ligar. Exemplo "
+         "preenchido não envia nada enquanto estiver desligado, e só "
+         "passa a valer quando você salvar.</p>"
+         "<ul><li><strong>Só na primeira mensagem</strong> ou "
+         "<strong>a cada mensagem recebida</strong>, você escolhe.</li>"
+         "<li>Espera o prazo (padrão 5 minutos) sem resposta humana; "
+         "se você responder antes, cancela.</li>"
+         "<li>Sorteia uma versão por envio, uma por linha, até 150 "
+         "caracteres.</li>"
+         "<li><strong>Gatilhos:</strong> todas, palavra contém/igual/"
+         "começa/termina e regex (exemplo "
+         "<code>(?i)(oi|olá|menu)</code>).</li>"
+         "<li><strong>Não entendi:</strong> resposta quando a palavra "
+         "não casa; apague o campo se não quiser.</li>"
+         "<li><strong>Palavra de saída</strong> (exemplo "
+         "<code>#sair</code>), ignorar @/IDs, expirar sessão, juntar "
+         "mensagens curtas e atraso de digitação ficam em Tempo e "
+         "comportamento.</li></ul>"),
+        ("comentarios", "Comentários automáticos",
+         "<p>Preparados por palavras-chave (exemplo: <code>kit, preço, "
+         "valor, quero</code>), respondendo direto no TikTok, sem criar "
+         "conversa no ATTO. <code>{usuario}</code> vira o @ da pessoa. "
+         "Salvar aqui <strong>não religa</strong> a varredura de "
+         "comentários: isso só acontece quando você mandar.</p>"),
+        ("repetidas", "Mensagem antiga não volta como nova",
+         "<p>Cada mensagem tem um ID guardado para sempre num banquinho "
+         "interno do robô (sem precisar de outro banco). Se o TikTok "
+         "mostrar a conversa antiga de novo, o robô reconhece o ID e "
+         "não injeta como nova. Não apague a pasta/volume do robô: é lá "
+         "que os IDs moram.</p>"),
+        ("multi-contas", "Multi-contas no mesmo robô",
+         "<p>Não precisa instalar robô novo por conta: em "
+         "Configurações, <strong>Adicionar conta</strong> com nome, @, "
+         "identificador e segredo da caixa dela no ATTO. Ela nasce "
+         "ativa, com sessão, caixa, configurações, automáticas, IDs e "
+         "conversas separados, e o seletor no topo troca de painel. "
+         "O QR dela você lê na Principal dela. Sem identificador e "
+         "segredo, a conta nasce só preparada e desligada.</p>"
+         "<p>Uma conta caída não derruba as outras, e um robô logado "
+         "por conta continua valendo. Até 3 contas vai bem; mais pesa, "
+         "porque cada uma abre um navegador escondido, então o painel "
+         "limita a 3 (liberável no código com "
+         "<code>BRIDGE_MAX_ACCOUNTS</code>).</p>"),
+        ("problemas", "Se algo der errado",
+         "<ul><li><strong>Mensagem chega mas marca erro:</strong> não "
+         "clique tentar de novo sem conferir, pode duplicar.</li>"
+         "<li><strong>Sessão caiu / conta em risco:</strong> pare de "
+         "ler QR em sequência e avise; login repetido piora.</li>"
+         "<li><strong>Robô no servidor caindo:</strong> o servidor fica "
+         "em outra região (Bavária) e o TikTok estranha; por isso o robô "
+         "que vale é o do seu computador, e a VPN brasileira só do robô "
+         "é o caminho para o servidor.</li>"
+         "<li><strong>Eventos:</strong> na Principal, filtre últimos "
+         "10/100/1000 para ver o que aconteceu.</li></ul>"),
+        ("codigo", "Código",
+         f"<p>O código do robô mora no GitHub: <a href='{GITHUB_REPO_URL}' "
+         "target='_blank' rel='noopener noreferrer'>"
+         "gleicileneteixeira/tiktok-bridge</a>. O ícone do GitHub no "
+         "topo do painel abre o repositório.</p>"),
+    ]
+    toc = "".join(
+        f"<a class='chip' href='#{anchor}'>{title}</a>"
+        for anchor, title, _ in sections)
+    body = "".join(
+        f"<section class='card doc' id='{anchor}'><h2>{title}</h2>{html}"
+        "</section>" for anchor, title, html in sections)
+    badge = "Robô ligado" if robot_enabled else "Robô desligado"
+    if account:
+        badge += f" (@{_esc(account)})"
+    return (
+        "<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<title>Documentação do robô — Motor TikTok</title>" + FAVICON_LINK
+        + f"<style>{_STYLE}</style></head><body>"
+        "<header>" + _brand_html(
+            "Documentação do robô", "Motor TikTok · como funciona")
+        + f"<span class='badge {'ok' if robot_enabled else 'err'}'>"
+        + _esc(badge) + "</span>"
+        + _top_links_html()
+        + "</header><main>"
+        + _tabs_html("")
+        + "<section class='card doc'><h2>Guia rápido</h2>"
+        "<p>Tudo do robô explicado em linguagem simples, na mesma tela "
+        "do painel. Toque num assunto para ir direto.</p>"
+        f"<div class='toc'>{toc}</div></section>"
+        + body
+        + "</main></body></html>"
+    )
+
+
 def render_caixinha_page(params, service=None, ui=None):
     """Abas novas com visual Caixinha, servidas pela própria ponte.
 
@@ -949,7 +1230,14 @@ def render_caixinha_page(params, service=None, ui=None):
     cara da Caixinha. Nada do painel antigo foi removido.
     """
     base_path = "/caixinha"
-    settings = service.caixinha_settings() if service else {
+    if service:
+        settings = service.caixinha_settings()
+    else:
+        from .config import (DEFAULT_AUTO_MESSAGE_TEXTS,
+                             DEFAULT_AUTO_UNKNOWN_TEXTS,
+                             DEFAULT_COMMENT_AUTO_KEYWORDS,
+                             DEFAULT_COMMENT_AUTO_TEXTS)
+        settings = {
         "enter_to_send": True, "auto_message_enabled": False,
         "auto_message_text": "", "auto_message_delay_minutes": 5,
         "auto_message_cooldown_minutes": 60, "comments_enabled": False,
@@ -965,7 +1253,12 @@ def render_caixinha_page(params, service=None, ui=None):
         "auto_finish_keywords_text": "",
         "auto_listening_from_me": False, "auto_stop_bot_from_me": True,
         "auto_keep_open": True, "auto_ignore_list_text": "",
-    }
+        "auto_message_display_text": "\n".join(DEFAULT_AUTO_MESSAGE_TEXTS),
+        "comment_auto_keywords_display_text": "\n".join(
+            DEFAULT_COMMENT_AUTO_KEYWORDS),
+        "comment_auto_display_text": "\n".join(DEFAULT_COMMENT_AUTO_TEXTS),
+        "auto_unknown_display_text": "\n".join(DEFAULT_AUTO_UNKNOWN_TEXTS),
+        }
     enter_to_send = bool(settings.get("enter_to_send", True))
     comments_enabled = bool(settings.get("comments_enabled"))
     robot_enabled = bool(settings.get("robot_enabled", True))
@@ -1009,12 +1302,20 @@ def render_caixinha_page(params, service=None, ui=None):
         f"<span class='badge {'ok' if connected else 'err'}'>"
         f"{_esc(badge_text)}</span>"
     )
+    _conta = (settings.get("account_id")
+              if len(settings.get("accounts") or []) > 1 else None)
+    _conta_qs = f"&conta={_conta}" if _conta else ""
     parts.append(_robot_button_html(
-        robot_enabled, f"/caixinha?aba={aba}"))
-    parts.append("<a class='badge' href='/caixinha'>Atualizar</a>")
+        robot_enabled, f"/caixinha?aba={aba}{_conta_qs}"))
+    parts.append(
+        f"<a class='badge' href='/caixinha?aba={aba}{_conta_qs}'>"
+        "Atualizar</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
+    parts.append(_top_links_html())
     parts.append("</header><main>")
-    parts.append(_tabs_html(aba))
+    parts.append(_account_selector_html(
+        settings.get("accounts") or [], _conta, aba))
+    parts.append(_tabs_html(aba, _conta))
     if not robot_enabled:
         parts.append(
             "<div class='banner err'>Robô desligado no painel: escuta, "
@@ -1027,7 +1328,12 @@ def render_caixinha_page(params, service=None, ui=None):
         parts.append(f"<div class='banner err'>{_esc(erro or login_error)}</div>")
 
     if aba == "configuracoes":
-        auto_text = _esc(settings.get("auto_message_text") or "")
+        auto_text = _esc(settings.get("auto_message_display_text")
+                         or settings.get("auto_message_text") or "")
+        _example_note = (
+            "<div class='example-note'>Exemplo já preenchido para você "
+            "editar: só passa a valer quando salvar, e nada envia "
+            "enquanto a automática estiver desligada.</div>")
         parts.append("<div class='card'>" + _card_head(
             "Configurações",
             "Fluxos, gatilhos e mensagens automáticas do robô."))
@@ -1074,13 +1380,108 @@ def render_caixinha_page(params, service=None, ui=None):
                     "preparado, varredura desligada" if _cm_on
                     else "desligado")
             + "</div>")
-        parts.append(f"<form method='post' action='{base_path}/configuracoes'>")
+        # Multi-contas: cada conta separada; nova entra preparada e
+        # desligada, sem login/worker e sem mexer na atual.
+        parts.append("<h3>Contas do TikTok (multi-contas)"
+                     + _help_html(
+                         "Multi-contas",
+                         "Cada conta tem sessão, caixa do ATTO, "
+                         "configurações, automáticas, IDs e conversas "
+                         "separados, no mesmo robô e no mesmo painel "
+                         "(seletor de conta no topo). Com o "
+                         "identificador e o segredo da caixa dela, ela "
+                         "nasce ativa e você lê o QR dela na Principal "
+                         "dela. Sem os dois, nasce só preparada e "
+                         "desligada. Até 3 contas vai bem; mais pesa, "
+                         "porque cada uma abre um navegador escondido. "
+                         "O limite é 3 no painel (liberável no código "
+                         "com BRIDGE_MAX_ACCOUNTS).")
+                     + "</h3>")
+        _accounts = settings.get("accounts") or []
+        if _accounts:
+            _cards = ""
+            for _acc in _accounts:
+                _current = bool(_acc.get("is_default"))
+                _selected = _acc.get("id") == settings.get("account_id")
+                _label = _acc.get("name") or "Conta"
+                if _acc.get("username"):
+                    _label += f" (@{_acc['username']})"
+                if _current:
+                    _status = "conta atual, atendendo agora"
+                    _pill = "atual"
+                elif _acc.get("status") == "active":
+                    _status = ("ativa, com sessão e caixa próprias"
+                               + (" — você está no painel dela"
+                                  if _selected else ""))
+                    _pill = "ativa"
+                else:
+                    _status = "preparada e desligada, sem login"
+                    _pill = "preparada"
+                _cards += (
+                    f"<div class='account-card{' current' if _selected else ''}'>"
+                    f"<b>{_esc(_label)}</b>"
+                    f"<span>sessão separada: {_esc(_acc.get('session_name') or '')}</span>"
+                    f"<span>{_status}</span>"
+                    f"<span class='pill{'' if _pill in ('atual', 'ativa') else ' off'}'>{_pill}</span>"
+                    + (f"<span><a href='/caixinha?aba=configuracoes"
+                       f"&conta={_acc['id']}'>Abrir painel dela</a> · "
+                       f"<a href='/?conta={_acc['id']}'>QR/login dela</a>"
+                       "</span>"
+                       if _pill in ("atual", "ativa") and not _selected
+                       else "")
+                    + "</div>")
+            parts.append(f"<div class='accounts'>{_cards}</div>")
+        _max_accounts = int(settings.get("max_accounts") or 0)
+        _at_limit = bool(_max_accounts) and len(_accounts) >= _max_accounts
+        if _at_limit:
+            parts.append(
+                "<div class='banner err'>Limite de "
+                f"{_max_accounts} contas no painel atingido: até "
+                f"{_max_accounts} vai bem, mais pesa (cada conta abre "
+                "um navegador escondido). Para liberar mais, "
+                "BRIDGE_MAX_ACCOUNTS no .env.</div>")
+        else:
+            parts.append(
+                "<div class='counter'>Até 3 contas vai bem; mais pesa "
+                "(cada conta abre um navegador escondido).</div>")
+        parts.append(
+            f"<form method='post' action='{base_path}/contas'>"
+            "<label>Nome da conta nova "
+            "<input type='text' name='account_name' "
+            "placeholder='Exemplo: Loja 2'></label> "
+            "<label>@ do TikTok (opcional) "
+            "<input type='text' name='account_username' "
+            "placeholder='@exemplo'></label>"
+            "<label>Identificador da caixa dela no ATTO "
+            "<input type='text' name='account_inbox_identifier' "
+            "placeholder='cole o identificador da caixa dela' "
+            "autocomplete='off'></label>"
+            "<label>Segredo do webhook dela "
+            "<input type='password' name='account_webhook_secret' "
+            "placeholder='cole o segredo do webhook da caixa dela' "
+            "autocomplete='off'></label>"
+            "<button type='submit'"
+            + (" disabled" if _at_limit else "")
+            + ">Adicionar conta</button>"
+            "<div class='counter'>com identificador+segredo ela nasce "
+            "ativa, com sessão e caixa próprias, e você lê o QR dela "
+            "na Principal dela; sem os dois, nasce só preparada e "
+            "desligada. A conta atual não é mexida.</div></form>")
+        parts.append(
+            f"<form method='post' action='{base_path}/configuracoes"
+            f"{_conta_suffix(settings)}'>")
         parts.append(
             "<label><input type='checkbox' name='enter_to_send' value='1'"
             + (" checked" if enter_to_send else "")
             + "> Enviar com Enter (Shift+Enter quebra linha)</label><br><br>"
         )
-        parts.append("<h3>Automática no DM</h3>")
+        parts.append("<h3>Automática no DM" + _help_html(
+            "Automática no DM",
+            "Se a pessoa mandar DM e ninguém responder dentro do prazo, "
+            "o robô sorteia uma das versões abaixo e envia. Exemplo: "
+            "prazo de <code>5</code> minutos = ela espera 5 minutos; se "
+            "você responder antes, cancela. Desligada, nada envia.")
+            + "</h3>")
         if settings.get("auto_message_env_locked_off"):
             parts.append(
                 "<div class='banner err'>Automática travada desligada no "
@@ -1103,7 +1504,15 @@ def render_caixinha_page(params, service=None, ui=None):
             "value='cada_mensagem'"
             + (" checked" if mode != "primeira" else "")
             + "> A cada mensagem recebida (novo episódio sem resposta; "
-            "várias seguidas viram uma só)</label></div>"
+            "várias seguidas viram uma só)</label>"
+            + _help_html(
+                "Só na primeira ou a cada mensagem",
+                "<code>Só na primeira</code>: uma automática por conversa, "
+                "nunca mais. <code>A cada mensagem</code>: cada vez que a "
+                "pessoa escrever de novo e ficar sem resposta, agenda de "
+                "novo (respeitando o tempo de não repetir). Exemplo: ela "
+                "escreveu hoje e amanhã de novo = duas automáticas.")
+            + "</div>"
         )
         if settings.get("auto_message_enabled"):
             parts.append(
@@ -1118,6 +1527,13 @@ def render_caixinha_page(params, service=None, ui=None):
             "<label>Não repetir na mesma conversa por (minutos) "
             "<input type='number' min='0' max='10080' "
             f"name='auto_message_cooldown_minutes' value='{_esc(cooldown)}'></label>"
+            + _help_html(
+                "Esperar e não repetir",
+                "<code>Esperar</code> é o prazo sem resposta humana antes "
+                "de enviar (exemplo: <code>5</code>). <code>Não repetir</code> "
+                "é o descanso na mesma conversa depois de uma automática "
+                "(exemplo: <code>60</code> = no máximo uma por hora; "
+                "<code>0</code> = pode repetir a cada novo episódio).")
         )
         parts.append(
             "<textarea name='auto_message_text' rows='8' "
@@ -1127,8 +1543,19 @@ def render_caixinha_page(params, service=None, ui=None):
         parts.append(
             f"<div class='counter'>uma versão por linha · sorteia uma a cada envio · "
             f"máximo {COMMENT_MAX_CHARS} caracteres por versão · só texto</div>"
+            + (_example_note if not settings.get("auto_message_text")
+               else "")
         )
-        parts.append("<h3>Automática nos comentários (palavras-chave)</h3>")
+        parts.append("<h3>Automática nos comentários (palavras-chave)"
+                     + _help_html(
+                         "Automática nos comentários",
+                         "Quando a varredura de comentários estiver ligada, "
+                         "comentário com uma das palavras-chave recebe uma "
+                         "resposta direto no TikTok, sem criar conversa no "
+                         "ATTO. Exemplo: palavras <code>kit, preço</code> = "
+                         "quem comentar <code>quero o kit</code> recebe a "
+                         "resposta. Uma automática por pessoa em cada vídeo.")
+                     + "</h3>")
         if not comments_enabled:
             parts.append(
                 "<div class='banner err'>Preparada, mas desligada na "
@@ -1147,8 +1574,16 @@ def render_caixinha_page(params, service=None, ui=None):
             "<label>Palavras-chave (uma por linha ou separadas por "
             "vírgula)<textarea name='comment_auto_keywords' rows='4' "
             "placeholder='kit&#10;preço&#10;valor&#10;quero'>"
-            f"{_esc(settings.get('comment_auto_keywords_text') or '')}"
+            f"{_esc(settings.get('comment_auto_keywords_display_text') or settings.get('comment_auto_keywords_text') or '')}"
             "</textarea></label>"
+            + _help_html(
+                "Palavras-chave dos comentários",
+                "Uma por linha ou separadas por vírgula. Não diferencia "
+                "maiúscula nem acento: <code>preço</code> casa "
+                "<code>PRECO</code>. Exemplo: <code>kit</code> numa linha, "
+                "<code>valor</code> na outra.")
+            + (_example_note
+               if not settings.get("comment_auto_keywords_text") else "")
         )
         parts.append(
             "<label>Resposta no comentário (uma versão por linha, até "
@@ -1156,8 +1591,16 @@ def render_caixinha_page(params, service=None, ui=None):
             "<textarea name='comment_auto_text' rows='4' "
             "placeholder='Oi! Me chama no WhatsApp 31 99177-7947 que te "
             "explico melhor.'>"
-            f"{_esc(settings.get('comment_auto_text') or '')}"
+            f"{_esc(settings.get('comment_auto_display_text') or settings.get('comment_auto_text') or '')}"
             "</textarea></label>"
+            + _help_html(
+                "Resposta no comentário",
+                "Uma versão por linha; sorteia uma a cada resposta. "
+                "<code>{usuario}</code> vira o @ da pessoa. Exemplo: "
+                "<code>Oi, {usuario}! Me chama no WhatsApp...</code> sai "
+                "como <code>Oi, @maria! Me chama no WhatsApp...</code>")
+            + (_example_note if not settings.get("comment_auto_text")
+               else "")
         )
         def _trigger_select(name, current):
             options = (
@@ -1174,7 +1617,17 @@ def render_caixinha_page(params, service=None, ui=None):
                          + (" selected" if current == value else "")
                          + f">{label}</option>")
             return html + "</select>"
-        parts.append("<h3>Gatilho do DM</h3>")
+        parts.append("<h3>Gatilho do DM" + _help_html(
+            "Gatilho do DM",
+            "É a regra que decide se a mensagem da pessoa aciona a "
+            "automática. <code>Todas</code> = qualquer mensagem. "
+            "<code>Contém</code> = a palavra em qualquer lugar "
+            "(<code>quero um orçamento</code> casa <code>orçamento</code>). "
+            "<code>Igual</code> = mensagem exatamente igual à palavra. "
+            "<code>Começa/termina com</code> = a frase começa ou termina "
+            "com a palavra. <code>Regex</code> = regra avançada, veja o "
+            "? do campo Regex.")
+            + "</h3>")
         parts.append(
             "<label>Acionar a automática do DM quando: "
             + _trigger_select(
@@ -1186,13 +1639,36 @@ def render_caixinha_page(params, service=None, ui=None):
             "por vírgula)<textarea name='auto_trigger_keywords' rows='3' "
             "placeholder='kit&#10;preço&#10;quero orçamento'>"
             f"{_esc(settings.get('auto_trigger_keywords_text') or '')}"
-            "</textarea></label>")
+            "</textarea></label>"
+            + _help_html(
+                "Palavras-chave do DM",
+                "Usadas quando o gatilho não é <code>Todas</code> nem "
+                "<code>Regex</code>. Uma por linha ou separadas por "
+                "vírgula, sem diferenciar maiúscula/acento. Exemplo: "
+                "<code>kit</code>, <code>preço</code>, "
+                "<code>quero orçamento</code>.")
+            )
         parts.append(
             "<label>Regex do DM (só se o gatilho for Regex)"
             "<input type='text' name='auto_trigger_regex' "
             f"value='{_esc(settings.get('auto_trigger_regex') or '')}' "
-            "placeholder='(?i)(oi|olá|menu)'></label>")
-        parts.append("<h3>Gatilho dos comentários</h3>")
+            "placeholder='(?i)(oi|olá|menu)'></label>"
+            + _help_html(
+                "Regex do DM",
+                "Só vale se o gatilho for <code>Regex</code>. É uma regra "
+                "que combina várias palavras: <code>(?i)(oi|olá|menu)</code> "
+                "aciona se a mensagem tiver <code>oi</code>, <code>olá</code> "
+                "ou <code>menu</code>, maiúscula ou minúscula. Outro "
+                "exemplo: <code>(?i)(kit|preço|valor)</code>. Se a regex "
+                "estiver errada, salvar mostra o erro e não salva.")
+            )
+        parts.append("<h3>Gatilho dos comentários" + _help_html(
+            "Gatilho dos comentários",
+            "Mesma ideia do gatilho do DM, mas para comentários e usando "
+            "as palavras-chave dos comentários acima. Exemplo: "
+            "<code>Contém</code> + <code>kit</code> responde quem comentar "
+            "<code>quero o kit</code>.")
+            + "</h3>")
         parts.append(
             "<label>Acionar a automática dos comentários quando: "
             + _trigger_select(
@@ -1205,8 +1681,20 @@ def render_caixinha_page(params, service=None, ui=None):
             "<label>Regex dos comentários (só se o gatilho for Regex)"
             "<input type='text' name='comment_trigger_regex' "
             f"value='{_esc(settings.get('comment_trigger_regex') or '')}' "
-            "placeholder='(?i)(kit|preço|valor)'></label>")
-        parts.append("<h3>Tempo e comportamento (DM e comentários)</h3>")
+            "placeholder='(?i)(kit|preço|valor)'></label>"
+            + _help_html(
+                "Regex dos comentários",
+                "Só vale se o gatilho dos comentários for <code>Regex</code>. "
+                "Exemplo: <code>(?i)(kit|preço|valor|quero)</code> aciona "
+                "se o comentário tiver qualquer uma dessas palavras.")
+            )
+        parts.append("<h3>Tempo e comportamento (DM e comentários)"
+                     + _help_html(
+                         "Tempo e comportamento",
+                         "Ajustes finos da automática. Se não souber, deixe "
+                         "como está: os padrões já funcionam. Toque no ? de "
+                         "cada campo para ver exemplo.")
+                     + "</h3>")
         parts.append(
             "<label>Expirar a sessão após (minutos sem atividade; "
             "0 = nunca) <input type='number' min='0' max='10080' "
@@ -1219,20 +1707,49 @@ def render_caixinha_page(params, service=None, ui=None):
             "<label>Atraso simulando digitação (milissegundos) "
             "<input type='number' min='0' max='10000' "
             "name='auto_typing_delay_ms' "
-            f"value='{_esc(settings.get('auto_typing_delay_ms', 0))}'></label>")
+            f"value='{_esc(settings.get('auto_typing_delay_ms', 0))}'></label>"
+            + _help_html(
+                "Expirar, juntar mensagens e digitação",
+                "<code>Expirar a sessão</code>: minutos sem atividade para "
+                "o robô esquecer a conversa e recomeçar do zero "
+                "(<code>0</code> = nunca; exemplo <code>1440</code> = 24h). "
+                "<code>Juntar mensagens curtas</code>: segundos esperando "
+                "a pessoa terminar de digitar para responder uma vez só "
+                "(exemplo <code>10</code>). <code>Atraso de digitação</code>: "
+                "milissegundos fingindo digitar antes de enviar "
+                "(exemplo <code>1500</code> = 1,5 segundo).")
+            )
         parts.append(
             "<label>Mensagem quando não entender (gatilho de palavra/"
             "regex não casou; uma versão por linha, vazio = não responde)"
             "<textarea name='auto_unknown_text' rows='3' "
             "placeholder='Não entendi. Me chama no WhatsApp 31 99177-7947.'>"
-            f"{_esc(settings.get('auto_unknown_text') or '')}"
-            "</textarea></label>")
+            f"{_esc(settings.get('auto_unknown_display_text') or settings.get('auto_unknown_text') or '')}"
+            "</textarea></label>"
+            + _help_html(
+                "Mensagem quando não entender",
+                "Só entra com gatilho de palavra ou regex: se a mensagem "
+                "não casar com nenhuma palavra, o robô responde isto em "
+                "vez de ficar calado. Exemplo: gatilho <code>menu</code> e "
+                "a pessoa escreve <code>blablabla</code> = recebe o "
+                "<code>não entendi</code>. Apague o campo e salve se não "
+                "quiser responder nada nesses casos.")
+            + (_example_note if not settings.get("auto_unknown_text")
+               else "")
+            )
         parts.append(
             "<label>Palavra de saída (pausa o robô na conversa; uma por "
             "linha)<textarea name='auto_finish_keywords' rows='2' "
             "placeholder='#sair&#10;#parar&#10;atendente'>"
             f"{_esc(settings.get('auto_finish_keywords_text') or '')}"
-            "</textarea></label>")
+            "</textarea></label>"
+            + _help_html(
+                "Palavra de saída",
+                "Se a pessoa escrever uma dessas palavras, o robô pausa "
+                "naquela conversa até a sessão expirar. Exemplo: "
+                "<code>#sair</code>, <code>#parar</code> ou "
+                "<code>atendente</code> = ela pediu humano, robô para.")
+            )
         for field, label in (
                 ("auto_listening_from_me",
                  "Escutar também as minhas mensagens (elas podem acionar/pausar o robô)"),
@@ -1240,16 +1757,42 @@ def render_caixinha_page(params, service=None, ui=None):
                  "Parar o robô quando eu responder (cancela a automática pendente)"),
                 ("auto_keep_open",
                  "Manter a conversa aberta após a automática (desligado encerra a sessão do robô até expirar)")):
+            _helps = {
+                "auto_listening_from_me": _help_html(
+                    "Escutar as minhas mensagens",
+                    "Ligado: o que você mesma escrever (celular ou ATTO) "
+                    "também pode acionar ou pausar o robô. Exemplo: você "
+                    "escreve <code>#parar</code> na conversa e o robô pausa "
+                    "ali. Desligado: só mensagem da pessoa conta."),
+                "auto_stop_bot_from_me": _help_html(
+                    "Parar o robô quando eu responder",
+                    "Ligado (recomendado): você respondeu, a automática "
+                    "pendente é cancelada. Exemplo: automática ia sair em "
+                    "5 minutos, você respondeu em 2 = ela não sai."),
+                "auto_keep_open": _help_html(
+                    "Manter a conversa aberta",
+                    "Ligado: depois da automática, o robô continua podendo "
+                    "responder de novo. Desligado: encerra a sessão do robô "
+                    "naquela conversa até expirar, como um fluxo que chegou "
+                    "ao fim."),
+            }
             parts.append(
                 f"<label><input type='checkbox' name='{field}' value='1'"
                 + (" checked" if settings.get(field) else "")
-                + f"> {label}</label><br>")
+                + f"> {label}</label>" + _helps[field] + "<br>")
         parts.append(
             "<label>Ignorar estes IDs ou @ (um por linha; o robô não "
             "responde)<textarea name='auto_ignore_list' rows='3' "
             "placeholder='@exemplo&#10;123456789'>"
             f"{_esc(settings.get('auto_ignore_list_text') or '')}"
-            "</textarea></label>")
+            "</textarea></label>"
+            + _help_html(
+                "Ignorar IDs ou @",
+                "Um por linha: o robô nunca responde automática para "
+                "essas pessoas/conversas. Exemplo: <code>@concorrente</code> "
+                "ou o ID da conversa. Você continua atendendo manual "
+                "normalmente.")
+            )
         parts.append("<div class='save-bar'><button type='submit'>"
                      "Salvar configurações</button></div>")
         parts.append("</form></div>")
@@ -1315,7 +1858,10 @@ def render_caixinha_page(params, service=None, ui=None):
                 f"<span class='unread'>{_esc(chat.get('unread'))}</span>"
                 if chat.get("unread") else ""
             )
-            q = urllib.parse.urlencode({"aba": "dms", "chat": chat_id})
+            _q = {"aba": "dms", "chat": chat_id}
+            if _conta_suffix(settings):
+                _q["conta"] = settings.get("account_id")
+            q = urllib.parse.urlencode(_q)
             current = " aria-current='true'" if active else ""
             parts.append(
                 f"<a class='chat{active}'{current} "
@@ -1348,7 +1894,8 @@ def render_caixinha_page(params, service=None, ui=None):
             parts.append("</div>")
             parts.append(
                 f"<form class='send-form' method='post' "
-                f"action='{base_path}/enviar-dm'>"
+                f"action='{base_path}/enviar-dm"
+                f"{_conta_suffix(settings)}'>"
                 f"<input type='hidden' name='chat_id' "
                 f"value='{_esc(selected_chat)}'>"
                 f"<input type='hidden' name='client_id' "

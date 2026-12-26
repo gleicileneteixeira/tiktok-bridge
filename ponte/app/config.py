@@ -26,6 +26,22 @@ DEFAULT_AUTO_MESSAGE_TEXTS = (
 )
 
 
+# Exemplos editáveis dos fluxos (2026-12-26, pedido dela): já vêm
+# preenchidos na tela para ela ver como funciona e só editar. Exemplo
+# preenchido NÃO liga nada: DM/comentários continuam desligados até
+# ela ligar na tela (e comentários ainda dependem da varredura).
+DEFAULT_COMMENT_AUTO_KEYWORDS = ("kit", "preço", "valor", "quero")
+DEFAULT_COMMENT_AUTO_TEXTS = (
+    "Oi, {usuario}! Me chama no WhatsApp 31 99177-7947 que te explico melhor por lá.",
+    "Oi, {usuario}! Para saber mais, chama no WhatsApp 31 99177-7947.",
+    "{usuario}, me chama no WhatsApp 31 99177-7947 que consigo te atender melhor.",
+)
+DEFAULT_AUTO_UNKNOWN_TEXTS = (
+    "Oi! Não entendi direitinho. Me chama no WhatsApp 31 99177-7947 que te ajudo por lá.",
+    "Oi, tudo bem? Me chama no WhatsApp 31 99177-7947 que consigo te atender melhor por lá.",
+)
+
+
 AUTO_MESSAGE_MODES = ("primeira", "cada_mensagem")
 
 
@@ -78,6 +94,13 @@ class Config:
         # (multi-conta). Opcional neste PR: sem ela, o secret segue só
         # na tabela state, como no fluxo atual.
         self.bridge_master_key = values.get("BRIDGE_MASTER_KEY", "")
+        # Multi-contas: até 3 contas no painel vai bem; mais que isso
+        # pesa (cada conta abre um navegador escondido). A Gleice usa
+        # 2. Para liberar mais, BRIDGE_MAX_ACCOUNTS=5 (0 = sem limite).
+        try:
+            self.max_accounts = int(values.get("BRIDGE_MAX_ACCOUNTS", "3"))
+        except (TypeError, ValueError):
+            self.max_accounts = 3
         self.data_dir = values.get("BRIDGE_DATA_DIR", "/data")
         # DM-only por padrão (decisão da Gleice, 2026-12-24): nenhuma
         # varredura de comentários/vídeos/notificações. Só religar com
@@ -134,6 +157,8 @@ class Config:
         self.comment_auto_enabled = str(
             values.get("COMMENT_AUTO_ENABLED", "false")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")
+        # Exemplos de comentários/desconhecida são só exibição na tela
+        # (service.caixinha_settings): efetivo vazio até ela salvar.
         self.comment_auto_keywords = parse_keywords(
             values.get("COMMENT_AUTO_KEYWORDS", ""))
         _comment_texts = values.get("COMMENT_AUTO_TEXTS", "")
@@ -167,8 +192,10 @@ class Config:
         # Atraso simulando digitação antes de enviar (ms; 0 = sem).
         self.auto_typing_delay_ms = float(
             values.get("AUTO_TYPING_DELAY_MS", "0"))
-        # Resposta quando o gatilho de palavra/regex não casa (vazio =
-        # não responde nada, como hoje).
+        # Resposta quando o gatilho de palavra/regex não casa. Vem com
+        # exemplos editáveis; ela apaga na tela se não quiser responder
+        # (vazio salvo na tela = não responde). Sozinho não dispara:
+        # só entra com a automática ligada e gatilho de palavra/regex.
         self.auto_unknown_texts = parse_auto_message_texts(
             values.get("AUTO_UNKNOWN_TEXTS", ""))
         self.auto_unknown_text = "\n".join(self.auto_unknown_texts)

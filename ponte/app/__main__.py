@@ -15,6 +15,7 @@ import logging
 import sys
 import threading
 
+from .accounts import AccountManager
 from .chatwoot import ChatwootClient
 from .config import ConfigError, load_config
 from .server import BridgeHTTPServer
@@ -55,13 +56,18 @@ def main():
     except Exception as exc:  # noqa: BLE001 - sobe mesmo assim, o SSE tenta de novo
         service.note(f"TikSocket não respondeu na largada ({exc}); tentando reconectar.")
 
+    # Multi-contas no mesmo robô: a atual sobe como sempre; contas
+    # ativas cadastradas sobem separadas (sessão/caixa/banquinho
+    # próprios) e o painel troca pelo seletor (?conta=id).
+    manager = AccountManager(config, service)
+    manager.load_existing()
     threading.Thread(target=service.sse_loop, name="sse", daemon=True).start()
     threading.Thread(target=service.watchdog_loop, name="vigia-dm", daemon=True).start()
     if config.comments_enabled:
         threading.Thread(target=service.comment_loop, name="comentarios", daemon=True).start()
     else:
         service.note("Comentários desligados (DM-only): nenhuma varredura de comentários/vídeos")
-    BridgeHTTPServer(config, service).start()
+    BridgeHTTPServer(config, service, account_manager=manager).start()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,48 @@
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+index 277f611..51c29ae 100644
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -49,6 +49,10 @@ SENT_TTL = 6 * 3600
+ # safely with the same client_id. Aligned with the bridge send
+ # timeout of 90 s: 25 queue + ~20 open/editor/Enter + 12 bubble.
+ SEND_QUEUE_TIMEOUT = 25.0
++# Reload real da inbox: o DOM do TikTok nao se atualiza sozinho; sem
++# isso o listener le a mesma lista velha e nao ve DMs novas. O
++# listener acorda a cada 25s; 50s faz o refresh cair a cada ~1 min.
++INBOX_REFRESH_SECONDS = 50.0
+ 
+ 
+ class SendPriority:
+@@ -108,6 +112,7 @@ class Messenger:
+         self.page: Page | None = None
+         self.lock = asyncio.Lock()
+         self.inbox_url = INBOX_URLS[0]
++        self.inbox_at = 0.0
+         self.listener: asyncio.Task | None = None
+ 
+     @property
+@@ -134,9 +139,12 @@ class Messenger:
+         delay = 2
+         for attempt in range(TRIES):
+             try:
+-                if fresh or attempt or "/messages" not in page.url:
++                reloaded = fresh or attempt or "/messages" not in page.url
++                if reloaded:
+                     await page.goto(self.inbox_url, wait_until="domcontentloaded", timeout=60000)
+                 await self._ready()
++                if reloaded:
++                    self.inbox_at = time.monotonic()
+                 return
+             except TikSocketError:
+                 raise
+@@ -210,8 +218,9 @@ class Messenger:
+         await SEND_PRIORITY.wait_idle("chats")
+         async with self.lock:
+             page = await self._page()
++            stale = time.monotonic() - self.inbox_at >= INBOX_REFRESH_SECONDS
+             try:
+-                await self._open_inbox()
++                await self._open_inbox(fresh=stale)
+                 raw = await page.evaluate(CHATS_JS)
+             except TikSocketError:
+                 raise

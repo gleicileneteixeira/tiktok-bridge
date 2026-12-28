@@ -223,6 +223,13 @@ def recreate_payload(inspect, new_image):
     """
     config = copy.deepcopy(inspect.get("Config") or {})
     config["Image"] = new_image
+    # BRIDGE_VERSION é carimbo da imagem (qual versão está rodando,
+    # mostrado no bonequinho do painel): NÃO copiar do contêiner
+    # antigo, senão a versão nova continuaria se dizendo a antiga.
+    # Sem ele no ambiente criado, vale o carimbo da imagem nova.
+    if config.get("Env"):
+        config["Env"] = [item for item in config["Env"]
+                         if not str(item).startswith("BRIDGE_VERSION=")]
     for key in ("Hostname", "Domainname", "AttachStdin", "AttachStdout",
                 "AttachStderr", "Tty", "OpenStdin", "StdinOnce"):
         config.pop(key, None)

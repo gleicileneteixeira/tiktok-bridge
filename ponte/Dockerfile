@@ -4,7 +4,13 @@ WORKDIR /app
 COPY app ./app
 RUN python -m py_compile app/*.py
 
-ENV PYTHONUNBUFFERED=1
+# Carimbo da versão: o workflow passa sha-<commit> na montagem e o
+# painel mostra esse número no bonequinho de usuário. Montagem
+# manual sem o argumento fica "dev" e o painel diz que não sabe.
+ARG BRIDGE_VERSION=dev
+ENV PYTHONUNBUFFERED=1 \
+    BRIDGE_VERSION=$BRIDGE_VERSION
+LABEL org.opencontainers.image.revision=$BRIDGE_VERSION
 
 EXPOSE 8080
 

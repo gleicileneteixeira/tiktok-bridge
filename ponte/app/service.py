@@ -175,14 +175,10 @@ class BridgeService:
         self._echo_pending = {}
         self._echo_confirm_wait = 8.0
         self._echo_ttl = 600.0
-        if getattr(config, "auto_message_env_locked_off", False):
-            # Trava geral do .env: pendente salvo não ressuscita.
-            try:
-                self.store.set_state("auto_message_pending", "{}")
-            except Exception:  # noqa: BLE001
-                pass
-        else:
-            self._restore_auto_timers()
+        # A tela manda: pendente salvo retoma mesmo com
+        # AUTO_MESSAGE_ENABLED=false no .env/stack. Se a automática
+        # estiver desligada na tela, _schedule_auto_message recusa.
+        self._restore_auto_timers()
 
     # -- cadastro da caixa (endpoint /register-inbox) --------------------
 
@@ -345,10 +341,11 @@ class BridgeService:
                 bool(getattr(self.config, "caixinha_enter_to_send", True))
                 if enter is None else enter == "1"
             ),
+            # Tela manda: escolha salva vence AUTO_MESSAGE_ENABLED
+            # do .env/stack (false lá não trava mais). O ambiente é
+            # só o estado inicial, antes da primeira escolha na tela.
             "auto_message_enabled": (
-                False
-                if getattr(self.config, "auto_message_env_locked_off", False)
-                else bool(getattr(self.config, "auto_message_enabled", False))
+                bool(getattr(self.config, "auto_message_enabled", False))
                 if auto_enabled is None else auto_enabled == "1"
             ),
             "auto_message_text": "\n".join(texts),
@@ -361,8 +358,6 @@ class BridgeService:
             "auto_message_mode": normalize_auto_message_mode(
                 getattr(self.config, "auto_message_mode", "cada_mensagem")
                 if mode is None else mode),
-            "auto_message_env_locked_off": bool(getattr(
-                self.config, "auto_message_env_locked_off", False)),
             "auto_message_pending_count": len(self._auto_timers),
             # Ligar no painel liga a varredura de verdade (2026-12-28):
             # COMMENTS_ENABLED=false no ambiente não trava mais.
@@ -508,11 +503,6 @@ class BridgeService:
                     f"caracteres; o máximo é {COMMENT_MAX_CHARS} por versão "
                     "(só texto, uma versão por linha)"
                 )
-        if auto_enabled and getattr(
-                self.config, "auto_message_env_locked_off", False):
-            raise ValueError(
-                "automática travada desligada no .env "
-                "(AUTO_MESSAGE_ENABLED=false); tire a trava para ligar na tela")
         if auto_enabled and not texts:
             raise ValueError("escreva ao menos uma versão antes de ligar")
         if (auto_enabled and trigger_type not in ("todas", "regex")

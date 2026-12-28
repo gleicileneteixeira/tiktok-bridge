@@ -108,22 +108,35 @@ class TestReplayDm(unittest.TestCase):
         service.stop()
 
 
-class TestAutomaticaTravaEnv(unittest.TestCase):
-    def test_env_false_vence_estado_salvo(self):
+class TestAutomaticaTelaManda(unittest.TestCase):
+    def test_env_false_nao_trava_tela(self):
         service, tiktok, _ = _service(
             AUTO_MESSAGE_ENABLED="false",
             AUTO_MESSAGE_DELAY_SECONDS="0.05",
             AUTO_MESSAGE_MIN_INTERVAL_SECONDS="0")
-        # Estado salvo ligado (tela antiga) não ressuscita.
+        tiktok.chats.return_value = []
+        tiktok.messages.return_value = []
+        # Antes da primeira escolha na tela, false nasce desligada.
+        self.assertFalse(service.caixinha_settings()["auto_message_enabled"])
+        # Ligar na tela salva e vale, mesmo com false no .env/stack.
+        settings = service.update_caixinha_settings(
+            True, True, "Chama no WhatsApp")
+        self.assertTrue(settings["auto_message_enabled"])
+        self.assertTrue(service.caixinha_settings()["auto_message_enabled"])
+        self.assertTrue(service._schedule_auto_message("0:1:111:222"))
+        time.sleep(0.15)
+        tiktok.send_message.assert_called_once()
+        service.stop()
+
+    def test_estado_salvo_vence_env(self):
+        service, _, _ = _service(AUTO_MESSAGE_ENABLED="false")
         service.store.set_state("auto_message_enabled", "1")
         service.store.set_state("auto_message_text", "Chama no WhatsApp")
+        self.assertTrue(service.caixinha_settings()["auto_message_enabled"])
+        service.stop()
+        service, _, _ = _service(AUTO_MESSAGE_ENABLED="true")
+        service.store.set_state("auto_message_enabled", "0")
         self.assertFalse(service.caixinha_settings()["auto_message_enabled"])
-        self.assertFalse(service._schedule_auto_message("0:1:111:222"))
-        self.assertEqual(service.scan_auto_message_backlog([dict(CHAT)]), 0)
-        with self.assertRaises(ValueError):
-            service.update_caixinha_settings(True, True, "Chama no WhatsApp")
-        time.sleep(0.12)
-        tiktok.send_message.assert_not_called()
         service.stop()
 
     def test_sem_env_tela_manda(self):
@@ -132,7 +145,6 @@ class TestAutomaticaTravaEnv(unittest.TestCase):
             True, True, "Chama no WhatsApp")
         self.assertTrue(settings["auto_message_enabled"])
         service.stop()
-
 
 class TestEnvioLongRead404(unittest.TestCase):
     def _payload(self, chat_id="0:1:111:222"):

@@ -117,6 +117,36 @@ class TestPainelProfissional(unittest.TestCase):
                       page)
         self.assertIn("empty-icon", page)
 
+    def test_comentarios_aparecem_na_aba_pela_conta_do_painel(self):
+        self.service.update_caixinha_settings(
+            True, False, "", comment_auto_enabled=True,
+            comment_auto_keywords="kit, quero",
+            comment_auto_text="Oi! Me chama no WhatsApp.")
+        self.tiktok.me.return_value = {
+            "profile": {"username": "gleicy.cnh"}}
+        self.tiktok.user_posts.return_value = [{
+            "post_id": "p1", "share_url": "https://example.invalid/v/1",
+            "desc": "Vídeo do kit"}]
+        self.tiktok.post_comments.return_value = [{
+            "comment_id": "c1", "username": "ana",
+            "nickname": "Ana", "content": "Quero o kit"}]
+        # Cliente global da avulsa não pode ser usado no painel.
+        with mock.patch.object(
+                cx.UI, "comments",
+                side_effect=AssertionError("usou cliente global")):
+            page = cx.render_caixinha_page(
+                {"aba": ["comentarios"]}, self.service, self.ui)
+            separate = cx.render_comments_page(
+                {}, self.service, self.ui)
+        for rendered in (page, separate):
+            self.assertIn("Ana (@ana)", rendered)
+            self.assertIn("Quero o kit", rendered)
+            self.assertIn("Vídeo do kit", rendered)
+            self.assertIn("Responder comentário", rendered)
+        self.assertIn("action='/caixinha/responder-comentario'", page)
+        self.tiktok.user_posts.assert_called_with("gleicy.cnh", limit=3)
+        self.tiktok.post_comments.assert_called_with("p1", limit=50)
+
     def test_comentarios_avulso_profissional_e_funcoes(self):
         data = {"username": "gleicy.cnh", "error": "", "posts": [{
             "id": "p1", "url": "https://example.invalid/v/1", "error": "",

@@ -110,7 +110,10 @@ para o endereço do túnel + `/webhook/chatwoot`.
 
 ## Atualizar a versão (botão no painel)
 
-No topo do painel tem o botão **⬆ Atualizar versão**. Ele busca a
+Para saber em qual versão você está, clique no **bonequinho de
+usuário no topo do painel**: lá dentro aparece **Versão atual:
+sha-…** e, logo abaixo dela, o botão **⬆ Atualizar versão** (o
+mesmo botão também fica no topo do painel). Ele busca a
 imagem nova no repositório e atualiza nesta máquina sozinho:
 sessão, `.env` e dados ficam como estão (só troca a imagem do robô
 e da ponte). Se já estiver na versão mais nova, ele avisa. Se

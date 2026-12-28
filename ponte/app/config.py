@@ -128,11 +128,11 @@ class Config:
         # (só texto, cada uma até 150). Desligada por padrão; a tela
         # pode ligar/editar tempo, textos e intervalo anti-rajada.
         _auto_raw = str(values.get("AUTO_MESSAGE_ENABLED", "") or "").strip()
-        # AUTO_MESSAGE_ENABLED=false explícito é trava geral: vence o
-        # estado salvo da tela (SQLite) e nada agenda/dispara. Vazio =
-        # a tela manda; true = permite, a tela pode desligar.
-        self.auto_message_env_locked_off = _auto_raw.lower() in (
-            "0", "false", "no", "nao", "não", "off")
+        # A tela manda (2026-12-28): AUTO_MESSAGE_ENABLED é só o
+        # estado inicial quando ainda não há escolha salva no painel.
+        # false/vazio nasce desligada, true nasce ligada; depois de
+        # salvar em Fluxo/Automação, o estado da tela vence o .env —
+        # inclusive ligar com false no ambiente/stack.
         self.auto_message_enabled = _auto_raw.lower() in (
             "1", "true", "yes", "sim", "on")
         raw_texts = values.get("AUTO_MESSAGE_TEXTS", "")

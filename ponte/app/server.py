@@ -1043,26 +1043,28 @@ class BridgeHTTPServer:
                 if not self._caixinha_auth_or_401():
                     return
                 form = parse_qs(self._read_body().decode("utf-8", "replace"))
-                posts_limit = (form.get("posts") or ["1"])[0]
+                posts_limit = (form.get("posts") or ["3"])[0]
+                conta = (parse_qs(urlparse(self.path).query)
+                         .get("conta") or [None])[0]
+                back = {"aba": "comentarios", "posts": posts_limit}
+                if conta:
+                    back["conta"] = conta
                 if not service.robot_enabled():
-                    self._redirect(
-                        "/caixinha/?" + urlencode({
-                            "erro": "Robô desligado no painel; toque em "
-                                    "Ligar robô para responder."
-                        })
-                    )
+                    self._redirect("/caixinha?" + urlencode({
+                        **back,
+                        "erro": "Robô desligado no painel; toque em "
+                                "Ligar robô para responder."}))
                     return
                 if not service.comments_enabled:
-                    self._redirect(
-                        "/caixinha/?" + urlencode({
-                            "erro": "Comentários desligados — a ponte está só em DM."
-                        })
-                    )
+                    self._redirect("/caixinha?" + urlencode({
+                        **back,
+                        "erro": "Comentários desligados — ligue em "
+                                "Fluxo/Automação."}))
                     return
                 post_id = (form.get("post_id") or [""])[0].strip()
                 comment_id = (form.get("comment_id") or [""])[0].strip()
                 text = (form.get("text") or [""])[0].strip()
-                query = {"posts": posts_limit}
+                query = dict(back)
                 if not post_id or not comment_id or not text:
                     query["erro"] = "dados do comentário ou texto faltando"
                 elif len(text) > 150:
@@ -1088,7 +1090,7 @@ class BridgeHTTPServer:
                             "Não consegui responder o comentário: "
                             f"{service._friendly_error(exc)}"
                         )
-                self._redirect("/caixinha/comentarios?" + urlencode(query))
+                self._redirect("/caixinha?" + urlencode(query))
 
             # -- cadastro da caixa (endpoint do Chatwoot) ----------------
 

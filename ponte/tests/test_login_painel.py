@@ -215,8 +215,15 @@ class TestLoginHttp(unittest.TestCase):
             page = body.decode()
             self.assertIn("class='user-menu'", page, path)
             self.assertIn(
-                "aria-label='Usuário do painel: trocar senha ou sair'",
+                "aria-label='Usuário do painel: versão atual, "
+                "atualizar, trocar senha ou sair'",
                 page, path)
+            # Versão atual dentro do bonequinho, Atualizar logo abaixo
+            # dela (o botão do topo da página continua existindo).
+            menu = page[page.index("class='user-menu'"):]
+            self.assertIn("Versão atual:", menu, path)
+            self.assertLess(menu.index("Versão atual:"),
+                            menu.index("⬆ Atualizar versão"), path)
             self.assertIn("Trocar senha do painel", page, path)
             self.assertIn("Sair do painel", page, path)
             # Senha só no bonequinho: um formulário por página.

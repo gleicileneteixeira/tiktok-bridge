@@ -17,6 +17,7 @@ import hmac
 import html
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -325,6 +326,13 @@ a.icon-link svg { width:19px; height:19px; flex:0 0 19px; fill:currentColor; }
 .user-panel button { width:100%; }
 .user-panel .logout-btn { background:#2a1626; color:#ffb3b8;
   border:1px solid rgba(251,113,133,.55); box-shadow:none; }
+.version-box { margin:0 0 14px; padding:12px; border-radius:12px;
+  background:rgba(47,125,246,.1); border:1px solid rgba(47,125,246,.4); }
+.version-box .version-line { margin:0 0 4px; color:var(--text);
+  font-size:14.5px; }
+.version-box .version-line strong { color:#9fd8ff; }
+.version-box p { margin:0 0 10px; }
+.version-box button.update-toggle { width:100%; }
 /* Ajuda clicável (?) ao lado dos campos difíceis. */
 .help { display:inline-block; vertical-align:middle; margin-left:7px; }
 .help > summary { list-style:none; cursor:pointer; width:24px; height:24px;
@@ -468,8 +476,60 @@ def _docs_link_html():
     )
 
 
+def current_version(env=None):
+    """Versão que está rodando, carimbada na imagem na montagem.
+
+    O workflow grava BRIDGE_VERSION=sha-<commit> dentro da imagem
+    (Dockerfile), então o painel sabe em qual versão está sem
+    perguntar para fora. Instalação antiga, sem o carimbo, cai para
+    a tag sha-... se ela estiver no ambiente; sem nada, devolve
+    None e a tela diz honestamente que não sabe — nunca inventa.
+    """
+    env = os.environ if env is None else env
+    raw = str(env.get("BRIDGE_VERSION") or "").strip()
+    if not raw or raw == "dev":
+        tag = str(env.get("IMAGE_TAG") or "").strip()
+        raw = tag if tag.startswith("sha-") else ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", raw or ""):
+        return None
+    match = re.fullmatch(r"sha-([0-9a-fA-F]{7,40})", raw)
+    if match:  # mesmo formato curto das tags sha-<sha> publicadas
+        return "sha-" + match.group(1)[:7].lower()
+    return raw
+
+
+def _version_block_html(voltar):
+    """Versão atual dentro do bonequinho + Atualizar logo abaixo.
+
+    Assim dá para conferir em qual versão está e, se quiser, já
+    atualizar dali mesmo: se já estiver na mais nova, o botão avisa
+    no banner; se houver nova, instala e a versão aqui muda.
+    """
+    version = current_version()
+    if version:
+        line = ("<p class='version-line'>Versão atual: "
+                f"<strong>{_esc(version)}</strong></p>"
+                "<p>Para saber se já está na mais nova, toque em "
+                "Atualizar versão aqui embaixo: se já estiver, ele "
+                "avisa; se houver versão nova, ele instala e o "
+                "número acima muda.</p>")
+    else:
+        line = ("<p class='version-line'>Versão atual: "
+                "<strong>não identificada nesta instalação</strong></p>"
+                "<p>Esta instalação é anterior ao carimbo de versão. "
+                "Toque em Atualizar versão aqui embaixo; depois da "
+                "atualização, o número da versão passa a aparecer "
+                "aqui.</p>")
+    return ("<div class='version-box'>" + line
+            + _update_button_html(voltar) + "</div>")
+
+
 def _user_menu_html(voltar="/", allow_change=True):
-    """Bonequinho de usuário no topo: trocar senha e sair.
+    """Bonequinho de usuário no topo: versão, atualizar, senha e sair.
+
+    No topo do menu vai a versão atual com o botão Atualizar versão
+    logo abaixo dela, para conferir se já está atualizada sem sair
+    dali (o botão do topo da página continua existindo também).
 
     É aqui que a senha mora (configurações do usuário), não na aba
     Configurações. Clica abre, clica de novo fecha (<details> nativo,
@@ -506,13 +566,16 @@ def _user_menu_html(voltar="/", allow_change=True):
             "unificado do robô.</p>")
     return (
         "<details class='user-menu'>"
-        "<summary title='Usuário do painel: trocar senha ou sair' "
-        "aria-label='Usuário do painel: trocar senha ou sair'>"
+        "<summary title='Usuário do painel: versão atual, atualizar, "
+        "trocar senha ou sair' "
+        "aria-label='Usuário do painel: versão atual, atualizar, "
+        "trocar senha ou sair'>"
         "<svg viewBox='0 0 24 24' aria-hidden='true' focusable='false'>"
         "<path d='M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-3.31 0-10 "
         "1.67-10 5v3h20v-3c0-3.33-6.69-5-10-5z'/></svg>"
         "Usuário</summary>"
         "<div class='user-panel'><h3>Usuário do painel</h3>"
+        + _version_block_html(voltar)
         + change
         + "<form method='post' action='/sair' style='margin-top:8px'>"
           "<button class='logout-btn' type='submit'>"
@@ -770,7 +833,17 @@ class LocalUI:
             self._messages_cache[key] = {"at": time.time(), "data": data}
         return data
 
-    def comments(self, limit_posts=1, force=False):
+    @staticmethod
+    def _first_text(data, *keys):
+        if not isinstance(data, dict):
+            return ""
+        for key in keys:
+            value = data.get(key)
+            if value not in (None, ""):
+                return str(value)
+        return ""
+
+    def comments(self, limit_posts=3, force=False):
         limit_posts = max(1, min(int(limit_posts), 5))
         with self._lock:
             cache = self._comments_caches.get(limit_posts)
@@ -779,34 +852,49 @@ class LocalUI:
         client = self._client or _client()
         me = client.me()
         profile = me.get("profile") if isinstance(me, dict) else None
-        username = (profile or {}).get("username") or ""
+        username = (
+            self._first_text(profile, "username", "unique_id", "uniqueId")
+            or self._first_text(me, "username", "unique_id", "uniqueId")
+        ).lstrip("@")
         result = {"username": username, "me": me, "posts": [], "error": ""}
         if not username:
+            # Erro transitório não entra no cache: a próxima abertura
+            # tenta de novo em vez de mostrar vazio por 60 s.
             result["error"] = "não descobri seu usuário do TikTok (sessão pode não estar conectada)"
-            with self._lock:
-                self._comments_caches[limit_posts] = {"at": time.time(), "data": result}
             return result
         try:
             posts = client.user_posts(username, limit=limit_posts)
         except Exception as exc:  # noqa: BLE001
             result["error"] = _friendly_error(exc)
             return result
+        if isinstance(posts, dict):
+            posts = posts.get("posts") or posts.get("items") or []
         for post in posts or []:
-            if not isinstance(post, dict) or not post.get("id"):
+            if not isinstance(post, dict):
                 continue
-            post_id = post.get("id")
+            post_id = self._first_text(
+                post, "id", "post_id", "aweme_id", "video_id")
+            if not post_id:
+                continue
+            post_url = self._first_text(
+                post, "url", "share_url", "web_url")
+            caption = self._first_text(
+                post, "description", "caption", "desc", "title")
             try:
                 comments = client.post_comments(post_id, limit=50)
             except Exception as exc:  # noqa: BLE001
                 result["posts"].append({
-                    "id": post_id, "url": post.get("url"), "comments": [],
-                    "error": _friendly_error(exc),
+                    "id": post_id, "url": post_url, "caption": caption,
+                    "comments": [], "error": _friendly_error(exc),
                 })
                 continue
+            if isinstance(comments, dict):
+                comments = (comments.get("comments")
+                            or comments.get("items") or [])
             result["posts"].append({
                 "id": post_id,
-                "url": post.get("url"),
-                "caption": post.get("description") or post.get("caption") or "",
+                "url": post_url,
+                "caption": caption,
                 "comments": comments if isinstance(comments, list) else [],
                 "error": "",
             })
@@ -1106,18 +1194,126 @@ def _render_page(params):
     return "".join(parts)
 
 
-def _render_comments_page(params):
+def _comments_url(base, **query):
+    query = {k: v for k, v in query.items() if v not in (None, "")}
+    if not query:
+        return base
+    sep = "&" if "?" in base else "?"
+    return base + sep + urllib.parse.urlencode(query)
+
+
+def _comments_list_html(comments_data, limit_posts=3,
+                        base="/comentarios",
+                        action="/responder-comentario", conta=None):
+    """Lista de comentários recentes (aba e página avulsa).
+
+    A mesma lista nos dois lugares: quem abre a aba Comentários vê
+    os comentários ali, sem depender de outro botão/página.
+    """
+    parts = []
+    if comments_data and comments_data.get("error"):
+        parts.append(
+            f"<div class='banner err'>{_esc(comments_data['error'])}</div>")
+    links = []
+    if limit_posts < 3:
+        links.append(
+            f"<a href='{_esc(_comments_url(base, posts=3, conta=conta))}'>"
+            "Carregar 3 vídeos</a>")
+    if limit_posts < 5:
+        links.append(
+            f"<a href='{_esc(_comments_url(base, posts=5, force=1, conta=conta))}'>"
+            "Carregar 5 vídeos</a>")
+    parts.append(
+        "<p class='muted'>Mostrando os comentários dos "
+        + str(limit_posts) + " vídeo(s) mais recente(s)."
+        + (" " + " · ".join(links) if links else "")
+        + "</p>")
+    posts = (comments_data or {}).get("posts") or []
+    if not posts:
+        parts.append(_empty_html(
+            "Nenhum vídeo recente encontrado para mostrar comentários."))
+        return "".join(parts)
+    form_action = _comments_url(action, conta=conta)
+    for post in posts:
+        if not isinstance(post, dict):
+            continue
+        pid = LocalUI._first_text(post, "id", "post_id", "aweme_id",
+                                  "video_id")
+        url = LocalUI._first_text(post, "url", "share_url", "web_url")
+        caption = LocalUI._first_text(
+            post, "caption", "description", "desc", "title")
+        parts.append("<div class='post'>")
+        if url:
+            label = caption or url
+            parts.append(
+                f"<a class='link' href='{_esc(url)}' target='_blank' "
+                f"rel='noopener'>Vídeo: {_esc(label)}</a>")
+        else:
+            parts.append(
+                f"<div class='link muted'>Vídeo: {_esc(caption or pid)}</div>")
+        if post.get("error"):
+            parts.append(
+                f"<div class='banner err'>{_esc(post['error'])}</div>")
+        comments = post.get("comments") or []
+        if isinstance(comments, dict):
+            comments = comments.get("comments") or comments.get("items") or []
+        shown = 0
+        for comment in comments[:30]:
+            if not isinstance(comment, dict):
+                continue
+            cid = LocalUI._first_text(
+                comment, "id", "comment_id", "cid")
+            text = LocalUI._first_text(
+                comment, "text", "content", "comment")
+            if not cid or not text:
+                continue
+            username = LocalUI._first_text(
+                comment, "author", "username", "unique_id").lstrip("@")
+            nickname = LocalUI._first_text(
+                comment, "author_nickname", "nickname", "name")
+            author = nickname or (f"@{username}" if username else "TikTok")
+            if nickname and username:
+                author = f"{nickname} (@{username})"
+            shown += 1
+            parts.append("<div class='comment'>")
+            parts.append(
+                f"<div class='author'>{_avatar_html(author)}"
+                f"<span>{_esc(author)}</span></div>")
+            parts.append(f"<div class='text'>{_esc(text)}</div>")
+            parts.append(
+                f"<form method='post' action='{_esc(form_action)}' "
+                f"onsubmit=\"return (this.text.value.trim().length > 0 && this.text.value.length <= {COMMENT_MAX_CHARS});\">"
+                f"<input type='hidden' name='post_id' value='{_esc(pid)}'>"
+                f"<input type='hidden' name='comment_id' value='{_esc(cid)}'>"
+                f"<input type='hidden' name='posts' value='{_esc(limit_posts)}'>"
+                f"<textarea name='text' maxlength='{COMMENT_MAX_CHARS}' "
+                f"placeholder='Responder comentário (máx. {COMMENT_MAX_CHARS} caracteres)...' required></textarea>"
+                f"<div class='counter'>máximo {COMMENT_MAX_CHARS} caracteres</div>"
+                "<button type='submit'>Responder comentário</button></form>")
+            parts.append("</div>")
+        if not shown and not post.get("error"):
+            parts.append("<p class='muted'>Sem comentários nesse vídeo.</p>")
+        parts.append("</div>")
+    return "".join(parts)
+
+
+def _render_comments_page(params, ui=None):
     try:
-        limit_posts = int((params.get("posts") or ["1"])[0])
+        limit_posts = int((params.get("posts") or ["3"])[0])
     except ValueError:
-        limit_posts = 1
+        limit_posts = 3
+    limit_posts = max(1, min(limit_posts, 5))
     force = (params.get("force") or [""])[0] == "1"
     aviso = (params.get("aviso") or [""])[0]
     erro = (params.get("erro") or [""])[0]
+    conta = (params.get("conta") or [None])[0]
     comments_data = None
     comments_error = ""
     try:
-        comments_data = UI.comments(limit_posts=limit_posts, force=force)
+        # ui da conta escolhida no painel unificado; sem ui, a
+        # Caixinha avulsa usa o cliente dela (UI global).
+        comments_data = (ui or UI).comments(
+            limit_posts=limit_posts, force=force)
     except Exception as exc:  # noqa: BLE001
         comments_error = _friendly_error(exc)
 
@@ -1129,7 +1325,11 @@ def _render_comments_page(params):
     parts.append("<header>" + _brand_html(
         "Comentários recentes", "Motor TikTok · comentários dos vídeos"))
     parts.append("<a class='badge' href='/'>← Voltar para DMs</a>")
-    parts.append("<a class='badge' href='/comentarios?force=1&posts=" + str(limit_posts) + "'>Atualizar agora</a>")
+    parts.append(
+        "<a class='badge' href='"
+        + _esc(_comments_url("/comentarios", force=1,
+                             posts=limit_posts, conta=conta))
+        + "'>Atualizar agora</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
     parts.append(_top_links_html("/comentarios", allow_change=False))
     parts.append("</header><main>")
@@ -1139,70 +1339,13 @@ def _render_comments_page(params):
         parts.append(f"<div class='banner err'>{_esc(erro)}</div>")
     if comments_error:
         parts.append(f"<div class='banner err'>{_esc(comments_error)}</div>")
-    if comments_data and comments_data.get("error"):
-        parts.append(f"<div class='banner err'>{_esc(comments_data['error'])}</div>")
     parts.append("<div class='card'>")
-    parts.append(
-        "<p class='muted'>Mostrando os "
-        + str(limit_posts)
-        + " vídeo(s) mais recente(s). "
-        + ("<a href='/comentarios?posts=3'>Carregar 3 vídeos</a> · "
-           if limit_posts < 3 else "")
-        + ("<a href='/comentarios?posts=5&force=1'>Carregar 5 vídeos</a>"
-           if limit_posts < 5 else "")
-        + "</p>"
-    )
-    if comments_data:
-        posts = comments_data.get("posts") or []
-        if not posts:
-            parts.append(_empty_html(
-            "Nenhum vídeo recente encontrado para mostrar comentários."))
-        for post in posts:
-            pid = post.get("id")
-            url = post.get("url") or ""
-            parts.append("<div class='post'>")
-            if url:
-                parts.append(f"<a class='link' href='{_esc(url)}' target='_blank' rel='noopener'>Vídeo: {_esc(url)}</a>")
-            else:
-                parts.append(f"<div class='link muted'>Vídeo: {_esc(pid)}</div>")
-            if post.get("error"):
-                parts.append(f"<div class='banner err'>{_esc(post['error'])}</div>")
-            comments = post.get("comments") or []
-            if not comments:
-                parts.append("<p class='muted'>Sem comentários nesse vídeo.</p>")
-            for comment in comments[:30]:
-                if not isinstance(comment, dict):
-                    continue
-                cid = str(comment.get("id") or "")
-                if not cid:
-                    continue
-                author = comment.get("author_nickname") or (
-                    f"@{comment.get('author')}" if comment.get("author") else "TikTok"
-                )
-                text = comment.get("text") or ""
-                parts.append("<div class='comment'>")
-                parts.append(
-                    f"<div class='author'>{_avatar_html(author)}"
-                    f"<span>{_esc(author)}</span></div>")
-                parts.append(f"<div class='text'>{_esc(text)}</div>")
-                parts.append(
-                    f"<form method='post' action='/responder-comentario' "
-                    f"onsubmit=\"return (this.text.value.trim().length > 0 && this.text.value.length <= {COMMENT_MAX_CHARS});\">"
-                    f"<input type='hidden' name='post_id' value='{_esc(pid)}'>"
-                    f"<input type='hidden' name='comment_id' value='{_esc(cid)}'>"
-                    f"<input type='hidden' name='posts' value='{_esc(limit_posts)}'>"
-                    f"<textarea name='text' maxlength='{COMMENT_MAX_CHARS}' "
-                    f"placeholder='Responder comentário (máx. {COMMENT_MAX_CHARS} caracteres)...' required></textarea>"
-                    f"<div class='counter'>máximo {COMMENT_MAX_CHARS} caracteres</div>"
-                    f"<button type='submit'>Responder comentário</button></form>"
-                )
-                parts.append("</div>")
-            parts.append("</div>")
+    parts.append(_comments_list_html(
+        comments_data, limit_posts=limit_posts, conta=conta))
     parts.append("</div></main>")
     parts.extend(_popup_parts())
     parts.append("</body></html>")
     return "".join(parts)
-
 
 def _conta_suffix(settings):
     """?conta=id só quando há mais de uma conta; com uma só, os
@@ -1337,11 +1480,15 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "cada campo difícil.</li>"
          "<li><strong>4 · Configurações:</strong> contas do TikTok "
          "(multi-contas).</li>"
-         "<li><strong>5 · Comentários:</strong> leitura/resposta manual "
+         "<li><strong>5 · Comentários:</strong> comentários recentes "
+         "dos vídeos aparecem aqui para leitura/resposta manual "
          "quando a automática está ligada.</li></ul>"
          "<p>A <strong>senha do painel</strong> não fica em "
          "Configurações: ela mora no <strong>bonequinho de usuário "
-         "no topo</strong> — clique nele para trocar a senha ou sair.</p>"),
+         "no topo</strong> — clique nele para trocar a senha ou sair. "
+         "Lá dentro também aparece a <strong>versão atual</strong> "
+         "do robô, com o botão <strong>⬆ Atualizar versão</strong> "
+         "logo abaixo dela: se já estiver na mais nova, ele avisa.</p>"),
         ("ligar-desligar", "Botão desligar/ligar o robô",
          "<p>O botão no topo para a escuta, a varredura, a automática e "
          "os envios, <strong>sem apagar a sessão</strong>. Ligar de novo "
@@ -1473,7 +1620,6 @@ def render_caixinha_page(params, service=None, ui=None):
         "auto_message_text": "", "auto_message_delay_minutes": 5,
         "auto_message_cooldown_minutes": 60, "comments_enabled": False,
         "auto_message_mode": "cada_mensagem",
-        "auto_message_env_locked_off": False,
         "auto_message_pending_count": 0,
         "comment_auto_enabled": False, "comment_auto_keywords_text": "",
         "comment_auto_text": "", "auto_trigger_type": "todas",
@@ -1723,12 +1869,6 @@ def render_caixinha_page(params, service=None, ui=None):
                 "prazo de <code>5</code> minutos = ela espera 5 minutos; se "
                 "você responder antes, cancela. Desligada, nada envia.")
                 + "</h3>")
-            if settings.get("auto_message_env_locked_off"):
-                parts.append(
-                    "<div class='banner err'>Automática travada desligada no "
-                    ".env (AUTO_MESSAGE_ENABLED=false): ela não agenda nem "
-                    "envia até tirar a trava. Deixe vazio no .env para a "
-                    "tela mandar.</div>")
             parts.append(
                 "<label><input type='checkbox' name='auto_message_enabled' value='1'"
                 + (" checked" if settings.get("auto_message_enabled") else "")
@@ -2040,16 +2180,41 @@ def render_caixinha_page(params, service=None, ui=None):
     elif aba == "comentarios":
         parts.append("<div class='card'>" + _card_head(
             "Comentários", "Respostas automáticas e manuais nos vídeos."))
-        if comments_enabled:
+        if comments_enabled and not robot_enabled:
+            parts.append(_empty_html(
+                "Robô desligado — ligue o robô para ver os comentários."))
+        elif comments_enabled:
+            try:
+                _limit_posts = int((params.get("posts") or ["3"])[0])
+            except ValueError:
+                _limit_posts = 3
+            _limit_posts = max(1, min(_limit_posts, 5))
+            _force = (params.get("force") or [""])[0] == "1"
+            _comments_data, _comments_error = None, ""
+            try:
+                # Conta escolhida no painel (ui do serviço dela),
+                # não o cliente global da Caixinha avulsa.
+                _comments_data = ui.comments(
+                    limit_posts=_limit_posts, force=_force)
+            except Exception as exc:  # noqa: BLE001 - falha visível
+                _comments_error = _friendly_error(exc)
             parts.append(
-                "<p class='muted'>A leitura dos comentários vídeo por vídeo "
-                "é lenta (pode levar até ~1 min).</p>"
-            )
-            parts.append(
-                "<p><a class='btn-link btn-primary' "
-                f"href='{base_path}/comentarios'>"
-                "Abrir comentários para responder</a></p>"
-            )
+                "<p class='muted'>Comentários recentes dos vídeos, "
+                "para responder por aqui. A automática responde "
+                "direto no TikTok, sem aparecer no ATTO.</p>"
+                "<p><a class='btn-link btn-primary' href='"
+                + _esc(_comments_url(
+                    "/caixinha", aba="comentarios", force=1,
+                    posts=_limit_posts, conta=_conta))
+                + "'>Atualizar comentários agora</a></p>")
+            if _comments_error:
+                parts.append(
+                    f"<div class='banner err'>{_esc(_comments_error)}</div>")
+            parts.append(_comments_list_html(
+                _comments_data, limit_posts=_limit_posts,
+                base="/caixinha?aba=comentarios",
+                action=f"{base_path}/responder-comentario",
+                conta=_conta))
         else:
             parts.append(_empty_html(
                 "Comentários automáticos desligados. Ligue em "
@@ -2171,13 +2336,19 @@ def render_caixinha_page(params, service=None, ui=None):
 
 
 def render_comments_page(params, service=None, ui=None):
-    """Aba de comentários com visual Caixinha (só quando religados)."""
-    # Reaproveita a página antiga, trocando só os caminhos para /caixinha.
-    page = _render_comments_page(params)
-    page = page.replace("href='/'", "href='/caixinha?aba=dms'")
+    """Página de comentários do painel unificado.
+
+    Usa o ui/serviço da conta escolhida — antes ignorava os dois e
+    lia pelo cliente global da Caixinha avulsa (outra sessão/conta),
+    e os comentários não apareciam no painel.
+    """
+    if ui is None and service is not None:
+        ui = LocalUI(service.tiktok)
+    page = _render_comments_page(params, ui=ui)
+    page = page.replace("href='/'", "href='/caixinha?aba=comentarios'")
     page = page.replace("href='/comentarios", "href='/caixinha/comentarios")
-    page = page.replace("action='/responder-comentario'",
-                        "action='/caixinha/responder-comentario'")
+    page = page.replace("action='/responder-comentario",
+                        "action='/caixinha/responder-comentario")
     page = page.replace("fetch('/api/enviar-dm'",
                         "fetch('/caixinha/api/enviar-dm'")
     page = page.replace("fetch('/api/eventos",

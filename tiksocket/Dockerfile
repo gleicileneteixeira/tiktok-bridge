@@ -36,11 +36,16 @@ RUN apt-get update \
     && playwright install chromium \
     && rm -rf /tmp/tiksocket /tmp/patches
 
+# Carimbo da versão (mesmo da ponte): workflow passa sha-<commit>;
+# o painel mostra esse número no bonequinho de usuário.
+ARG BRIDGE_VERSION=dev
 ENV TIKSOCKET_HOME=/data \
     TIKSOCKET_HOST=0.0.0.0 \
     TIKSOCKET_PORT=8787 \
     PYTHONUNBUFFERED=1 \
+    BRIDGE_VERSION=$BRIDGE_VERSION \
     TIKSOCKET_INSTRUMENTACAO=2026-12-24
+LABEL org.opencontainers.image.revision=$BRIDGE_VERSION
 
 VOLUME ["/data"]
 

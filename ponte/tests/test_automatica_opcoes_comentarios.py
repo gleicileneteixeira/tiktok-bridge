@@ -117,13 +117,21 @@ class TestAutomaticaDMOpcoes(unittest.TestCase):
         self.assertIn("c1", service._auto_timers)
         service.stop()
 
-    def test_trava_env_aparece_nas_configuracoes(self):
-        service, _ = _service(AUTO_MESSAGE_ENABLED="false")
-        settings = service.caixinha_settings()
-        self.assertTrue(settings["auto_message_env_locked_off"])
-        self.assertFalse(settings["auto_message_enabled"])
-        with self.assertRaises(ValueError):
-            _enable(service, "primeira")
+    def test_env_false_nao_trava_dm_nem_comentarios_na_tela(self):
+        service, _ = _service(
+            AUTO_MESSAGE_ENABLED="false", COMMENTS_ENABLED="false")
+        # Nasce desligada, mas salvar na tela liga as duas de uma vez
+        # (antes o erro da trava impedia salvar até os comentários).
+        self.assertFalse(
+            service.caixinha_settings()["auto_message_enabled"])
+        settings = service.update_caixinha_settings(
+            True, True, "Chama no WhatsApp", auto_mode="primeira",
+            comment_auto_enabled=True,
+            comment_auto_keywords="kit, quero",
+            comment_auto_text="Oi! Me chama no WhatsApp.")
+        self.assertTrue(settings["auto_message_enabled"])
+        self.assertTrue(settings["comment_auto_enabled"])
+        self.assertTrue(settings["comments_enabled"])
         service.stop()
 
 

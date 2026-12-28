@@ -33,6 +33,11 @@ services:
       TIKSOCKET_URL: http://tiksocket:8787
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
       TIKTOK_ACCOUNT: ${TIKTOK_ACCOUNT:-default}
+      # Mesmo token da ponte: sem isso a Caixinha avulsa autorizava
+      # com um token e o botão Login/QR caía em "Não autorizado" no
+      # outro painel. BRIDGE_STATUS_URL é para onde o Login/QR vai.
+      BRIDGE_STATUS_TOKEN: ${BRIDGE_STATUS_TOKEN:-}
+      BRIDGE_STATUS_URL: ${BRIDGE_STATUS_URL:-http://localhost:8080/}
     volumes:
       - ./ponte:/app:ro
     ports:

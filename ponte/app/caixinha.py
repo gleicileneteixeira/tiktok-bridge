@@ -497,8 +497,59 @@ def _auth_token():
     return os.environ.get("CAIXINHA_TOKEN") or os.environ.get("BRIDGE_STATUS_TOKEN", "")
 
 
-def _cookie_value(token):
-    return hmac.new(token.encode("utf-8"), b"caixinha-status-v1", hashlib.sha256).hexdigest()
+# Autorização compartilhada entre os painéis (caixinha.<domínio>,
+# tiktok-casa.<domínio>, tiktok-ponte.<domínio>): o botão Login/QR da
+# Caixinha avulsa sai para outro subdomínio, e cookie host-only (sem
+# Domain) NÃO atravessa subdomínio — era o "Não autorizado" ao clicar
+# no QR mesmo entrando pelo link privado. Por isso: cookie com
+# Domain=.<domínio> nos subdomínios de bigcreditos.com.br (ou
+# BRIDGE_COOKIE_DOMAIN), os dois nomes de cookie gravados na troca do
+# token e aceitos pelos dois painéis. Vale quando os serviços usam o
+# MESMO token (BRIDGE_STATUS_TOKEN); token diferente continua 401.
+AUTH_COOKIES = (
+    ("ponte_status", b"ponte-status-v1"),
+    ("caixinha_auth", b"caixinha-status-v1"),
+)
+
+
+def _cookie_value(token, label=b"caixinha-status-v1"):
+    return hmac.new(token.encode("utf-8"), label, hashlib.sha256).hexdigest()
+
+
+def auth_cookie_ok(cookie_header, token):
+    """Aceita qualquer um dos cookies de autorização dos painéis."""
+    if not token:
+        return False
+    expected = {name: _cookie_value(token, label)
+                for name, label in AUTH_COOKIES}
+    for part in (cookie_header or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name in expected and hmac.compare_digest(value, expected[name]):
+            return True
+    return False
+
+
+def auth_cookie_headers(token, host="", forwarded_proto=""):
+    """Set-Cookie (os dois nomes) para a troca única token -> cookie.
+
+    Path=/ para valer em /, /caixinha e /login/qr; Domain compartilhado
+    entre subdomínios para o QR em outro subdomínio não pedir o link
+    privado de novo; Secure só em HTTPS (túnel/proxy) para não quebrar
+    o uso local em http://localhost.
+    """
+    host = (host or "").strip().lower().split(":")[0].strip("[]")
+    domain = os.environ.get("BRIDGE_COOKIE_DOMAIN", "").strip().lower()
+    domain = domain.lstrip(".")
+    if not domain and (host == "bigcreditos.com.br"
+                       or host.endswith(".bigcreditos.com.br")):
+        domain = "bigcreditos.com.br"
+    attrs = "; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800"
+    if domain and (host == domain or host.endswith("." + domain)):
+        attrs += f"; Domain=.{domain}"
+    if (forwarded_proto or "").strip().lower() == "https" or domain:
+        attrs += "; Secure"
+    return [f"{name}={_cookie_value(token, label)}{attrs}"
+            for name, label in AUTH_COOKIES]
 
 
 def _status_url():
@@ -1985,13 +2036,9 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         if auth and hmac.compare_digest(auth, token):
             return True
-        expected = _cookie_value(token)
-        cookie = self.headers.get("Cookie", "")
-        for part in cookie.split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == "caixinha_auth" and hmac.compare_digest(value, expected):
-                return True
-        return False
+        # Aceita também o cookie da ponte (ponte_status): quem entrou
+        # pelo painel unificado não precisa do link privado de novo aqui.
+        return auth_cookie_ok(self.headers.get("Cookie", ""), token)
 
     def _handle_token_query(self, parsed, params):
         token = _auth_token()
@@ -2006,11 +2053,10 @@ class Handler(BaseHTTPRequestHandler):
         location = parsed.path + (f"?{query}" if query else "")
         self.send_response(303)
         self.send_header("Location", location)
-        self.send_header(
-            "Set-Cookie",
-            f"caixinha_auth={_cookie_value(token)}; Path=/; "
-            "HttpOnly; Secure; SameSite=Strict; Max-Age=28800",
-        )
+        for cookie in auth_cookie_headers(
+                token, self.headers.get("Host", ""),
+                self.headers.get("X-Forwarded-Proto", "")):
+            self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", "0")
         self.end_headers()
         return True

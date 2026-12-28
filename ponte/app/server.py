@@ -43,7 +43,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from .caixinha import (FAVICON_LINK, PANEL_STYLE, LocalUI,
                        _account_selector_html, _brand_html,
                        _card_head, _empty_html, _robot_button_html,
-                       _tabs_html, _top_links_html, render_caixinha_page,
+                       _tabs_html, _top_links_html, auth_cookie_headers,
+                       auth_cookie_ok, render_caixinha_page,
                        render_comments_page, render_documentation_page)
 
 _SIGNATURE_TOLERANCE_SECONDS = 300
@@ -188,14 +189,23 @@ class BridgeHTTPServer:
                 auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
                 if auth and hmac.compare_digest(auth, token):
                     return True
-                cookie = self.headers.get("Cookie", "")
-                for part in cookie.split(";"):
-                    name, _, value = part.strip().partition("=")
-                    if name == "ponte_status" and hmac.compare_digest(
-                        value, self._cookie_value()
-                    ):
-                        return True
-                return False
+                # Aceita também o cookie da Caixinha avulsa
+                # (caixinha_auth, Domain compartilhado entre
+                # subdomínios): entrar pelo link privado em
+                # caixinha.<domínio> e clicar Login/QR para cá não
+                # pode cair em "Não autorizado" de novo.
+                return auth_cookie_ok(
+                    self.headers.get("Cookie", ""), token)
+
+            def _send_auth_cookies(self):
+                # Os dois cookies (ponte + caixinha), Path=/ e Domain
+                # compartilhado entre subdomínios: o QR não pede o link
+                # privado de novo ao trocar de subdomínio.
+                for cookie in auth_cookie_headers(
+                        self.config_status_token,
+                        self.headers.get("Host", ""),
+                        self.headers.get("X-Forwarded-Proto", "")):
+                    self.send_header("Set-Cookie", cookie)
 
             def _token_suffix(self):
                 # Token nunca mais em link/formulario: cookie HttpOnly.
@@ -350,11 +360,7 @@ class BridgeHTTPServer:
                         # Troca unica: cookie HttpOnly + URL limpa.
                         self.send_response(303)
                         self.send_header("Location", "/")
-                        self.send_header(
-                            "Set-Cookie",
-                            f"ponte_status={self._cookie_value()}; Path=/; "
-                            "HttpOnly; SameSite=Strict; Max-Age=28800",
-                        )
+                        self._send_auth_cookies()
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                     else:
@@ -652,11 +658,7 @@ class BridgeHTTPServer:
                         )
                         self.send_response(303)
                         self.send_header("Location", location)
-                        self.send_header(
-                            "Set-Cookie",
-                            f"ponte_status={self._cookie_value()}; Path=/; "
-                            "HttpOnly; SameSite=Strict; Max-Age=28800",
-                        )
+                        self._send_auth_cookies()
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                     else:

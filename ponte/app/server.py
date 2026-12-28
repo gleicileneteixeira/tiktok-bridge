@@ -45,8 +45,11 @@ from .caixinha import (FAVICON_LINK, PANEL_STYLE, LocalUI,
                        _card_head, _empty_html, _robot_button_html,
                        _tabs_html, _top_links_html, _update_banner_html,
                        _update_button_html, auth_cookie_headers,
-                       auth_cookie_ok, render_caixinha_page,
-                       render_comments_page, render_documentation_page)
+                       auth_cookie_ok, panel_login_cookie_header,
+                       panel_login_cookie_ok, panel_login_valid,
+                       panel_logout_cookie_headers, render_caixinha_page,
+                       render_comments_page, render_documentation_page,
+                       render_login_page, safe_next_path)
 
 _SIGNATURE_TOLERANCE_SECONDS = 300
 
@@ -194,9 +197,15 @@ class BridgeHTTPServer:
                 # (caixinha_auth, Domain compartilhado entre
                 # subdomínios): entrar pelo link privado em
                 # caixinha.<domínio> e clicar Login/QR para cá não
-                # pode cair em "Não autorizado" de novo.
-                return auth_cookie_ok(
-                    self.headers.get("Cookie", ""), token)
+                # pode cair em "Não autorizado" de novo. E aceita a
+                # sessão do login por usuário/senha (ponte_login).
+                cookie = self.headers.get("Cookie", "")
+                return (
+                    auth_cookie_ok(cookie, token)
+                    or panel_login_cookie_ok(
+                        cookie, token, self.config_panel_login_user,
+                        self.config_panel_login_password)
+                )
 
             def _send_auth_cookies(self):
                 # Os dois cookies (ponte + caixinha), Path=/ e Domain
@@ -260,6 +269,12 @@ class BridgeHTTPServer:
                 if parsed.path == "/login/code-screenshot":
                     self._handle_code_screenshot()
                     return
+                if parsed.path == "/entrar":
+                    self._handle_login_form()
+                    return
+                if parsed.path == "/sair":
+                    self._handle_logout()
+                    return
                 if parsed.path == "/":
                     self._handle_status_page()
                     return
@@ -288,6 +303,12 @@ class BridgeHTTPServer:
                     return
                 if parsed.path == "/session/reload":
                     self._handle_session_reload()
+                    return
+                if parsed.path == "/entrar":
+                    self._handle_login_submit()
+                    return
+                if parsed.path == "/sair":
+                    self._handle_logout()
                     return
                 if parsed.path == "/robo":
                     self._handle_robo()
@@ -380,6 +401,64 @@ class BridgeHTTPServer:
                 sep = "&" if "?" in voltar else "?"
                 self._redirect(voltar + sep + urlencode(query))
 
+            def _handle_login_form(self):
+                """GET /entrar: tela de login por usuário/senha do painel."""
+                query = parse_qs(urlparse(self.path).query)
+                next_path = safe_next_path((query.get("next") or ["/"])[0])
+                if self._status_token_ok():
+                    self._redirect(next_path)
+                    return
+                self._send(
+                    200,
+                    render_login_page(
+                        next_path=next_path,
+                        message="Entre com usuário e senha para abrir o painel."),
+                )
+
+            def _handle_login_submit(self):
+                """POST /entrar: confere usuário/senha e grava cookie 30 dias."""
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                usuario = (form.get("usuario") or [""])[0]
+                senha = (form.get("senha") or [""])[0]
+                next_path = safe_next_path((form.get("next") or ["/"])[0])
+                token = self.config_status_token
+                if token:
+                    valid = panel_login_valid(
+                        usuario, senha, self.config_panel_login_user,
+                        self.config_panel_login_password)
+                else:
+                    valid = True
+                if not valid:
+                    self._send(
+                        401,
+                        render_login_page(
+                            next_path=next_path, user=usuario,
+                            error="Usuário ou senha incorretos. Tente de novo."),
+                    )
+                    return
+                self.send_response(303)
+                self.send_header("Location", next_path)
+                if token:
+                    self.send_header("Set-Cookie", panel_login_cookie_header(
+                        token, self.headers.get("Host", ""),
+                        self.headers.get("X-Forwarded-Proto", ""),
+                        self.config_panel_login_user,
+                        self.config_panel_login_password))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _handle_logout(self):
+                """GET/POST /sair: encerra o login do painel neste navegador."""
+                self.send_response(303)
+                self.send_header("Location", "/entrar")
+                for cookie in panel_logout_cookie_headers(
+                        self.config_status_token,
+                        self.headers.get("Host", ""),
+                        self.headers.get("X-Forwarded-Proto", "")):
+                    self.send_header("Set-Cookie", cookie)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def _handle_status_page(self):
                 query = parse_qs(urlparse(self.path).query)
                 token = self.config_status_token
@@ -396,7 +475,16 @@ class BridgeHTTPServer:
                         self._send(401, "<h1>Não autorizado</h1>")
                     return
                 if not self._status_token_ok():
-                    self._send(401, "<h1>Não autorizado</h1><p>Abra a página pelo link privado uma vez.</p>")
+                    clean = {k: v for k, v in query.items() if k != "token"}
+                    next_query = urlencode(clean, doseq=True)
+                    next_path = "/" + (f"?{next_query}" if next_query else "")
+                    self._send(
+                        401,
+                        render_login_page(
+                            next_path=next_path,
+                            message=("Não autorizado. Entre com usuário e "
+                                     "senha para abrir o painel.")),
+                    )
                     return
                 view = service.login_display()
                 notice = None
@@ -703,8 +791,10 @@ class BridgeHTTPServer:
                     else:
                         self._send(
                             401,
-                            "<h1>Não autorizado</h1>"
-                            "<p>Abra a página pelo link privado uma vez.</p>",
+                            render_login_page(
+                                next_path=self.path,
+                                message=("Não autorizado. Entre com usuário e "
+                                         "senha para abrir o painel.")),
                         )
                     return False
                 return True
@@ -1048,6 +1138,8 @@ class BridgeHTTPServer:
                 self._send_json(200, {"ok": True})
 
         Handler.config_status_token = config.bridge_status_token
+        Handler.config_panel_login_user = config.panel_login_user
+        Handler.config_panel_login_password = config.panel_login_password
         server = ThreadingHTTPServer((config.bridge_host, config.bridge_port), Handler)
         server.daemon_threads = True
         return server

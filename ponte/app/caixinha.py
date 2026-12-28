@@ -23,6 +23,7 @@ import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from .config import panel_credentials
 from .tiksocket_client import TikSocketClient, TikSocketError
 
 COMMENT_MAX_CHARS = 150
@@ -297,6 +298,22 @@ a.icon-link { display:inline-flex; align-items:center; gap:8px; min-height:40px;
   border:1px solid var(--line); font-size:13px; font-weight:650; }
 a.icon-link:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
 a.icon-link svg { width:19px; height:19px; flex:0 0 19px; fill:currentColor; }
+/* Login do painel (usuario e senha) e botao Sair. */
+.login-card { max-width:430px; margin:38px auto 0; }
+.login-msg { margin:6px 0 14px; color:#ffd0d4; font-weight:600; }
+.login-form label { margin-top:14px; color:#dbe7ff; font-weight:600; }
+.login-form input[type=text], .login-form input[type=password] {
+  width:100%; margin-top:6px; background:rgba(7,10,20,.8); color:var(--text);
+  border:1px solid #33436a; border-radius:12px; padding:12px 13px;
+  font:inherit; min-height:46px; }
+.login-form button.login-submit { width:100%; margin-top:20px; min-height:48px;
+  font-size:16px; }
+.logout-form { margin:0; display:inline-flex; }
+.logout-form button { margin:0; min-height:40px; padding:8px 13px;
+  border-radius:999px; background:#182238; color:#c3d2ec;
+  border:1px solid var(--line); font-size:13px; font-weight:650;
+  box-shadow:none; }
+.logout-form button:hover { filter:none; border-color:var(--blue); color:#fff; }
 /* Ajuda clicável (?) ao lado dos campos difíceis. */
 .help { display:inline-block; vertical-align:middle; margin-left:7px; }
 .help > summary { list-style:none; cursor:pointer; width:24px; height:24px;
@@ -441,7 +458,12 @@ def _docs_link_html():
 
 
 def _top_links_html():
-    return _github_link_html() + _docs_link_html()
+    return (
+        _github_link_html() + _docs_link_html()
+        + "<form class='logout-form' method='post' action='/sair'>"
+        "<button type='submit' title='Sair do painel neste navegador'>"
+        "Sair</button></form>"
+    )
 
 
 def _help_html(title, body_html):
@@ -580,6 +602,22 @@ def auth_cookie_ok(cookie_header, token):
     return False
 
 
+def _cookie_attrs(host="", forwarded_proto="", max_age=28800,
+                  same_site="Strict"):
+    host = (host or "").strip().lower().split(":")[0].strip("[]")
+    domain = os.environ.get("BRIDGE_COOKIE_DOMAIN", "").strip().lower()
+    domain = domain.lstrip(".")
+    if not domain and (host == "bigcreditos.com.br"
+                       or host.endswith(".bigcreditos.com.br")):
+        domain = "bigcreditos.com.br"
+    attrs = f"; Path=/; HttpOnly; SameSite={same_site}; Max-Age={int(max_age)}"
+    if domain and (host == domain or host.endswith("." + domain)):
+        attrs += f"; Domain=.{domain}"
+    if (forwarded_proto or "").strip().lower() == "https" or domain:
+        attrs += "; Secure"
+    return attrs
+
+
 def auth_cookie_headers(token, host="", forwarded_proto=""):
     """Set-Cookie (os dois nomes) para a troca única token -> cookie.
 
@@ -588,19 +626,111 @@ def auth_cookie_headers(token, host="", forwarded_proto=""):
     privado de novo; Secure só em HTTPS (túnel/proxy) para não quebrar
     o uso local em http://localhost.
     """
-    host = (host or "").strip().lower().split(":")[0].strip("[]")
-    domain = os.environ.get("BRIDGE_COOKIE_DOMAIN", "").strip().lower()
-    domain = domain.lstrip(".")
-    if not domain and (host == "bigcreditos.com.br"
-                       or host.endswith(".bigcreditos.com.br")):
-        domain = "bigcreditos.com.br"
-    attrs = "; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800"
-    if domain and (host == domain or host.endswith("." + domain)):
-        attrs += f"; Domain=.{domain}"
-    if (forwarded_proto or "").strip().lower() == "https" or domain:
-        attrs += "; Secure"
+    attrs = _cookie_attrs(host, forwarded_proto)
     return [f"{name}={_cookie_value(token, label)}{attrs}"
             for name, label in AUTH_COOKIES]
+
+
+PANEL_LOGIN_COOKIE = "ponte_login"
+PANEL_LOGIN_MAX_AGE = 30 * 24 * 3600
+
+
+def _panel_cookie_value(token, user, password):
+    message = f"painel-login-v1:{user}:{password}".encode("utf-8")
+    return hmac.new(token.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def _resolve_panel_credentials(user, password):
+    if user is None or password is None:
+        env_user, env_password = panel_credentials()
+        user = env_user if user is None else user
+        password = env_password if password is None else password
+    return user, password
+
+
+def panel_login_valid(given_user, given_password, expected_user,
+                      expected_password):
+    """Confere usuário/senha do painel em tempo constante."""
+    user_ok = hmac.compare_digest(
+        str(given_user or "").strip(), str(expected_user or ""))
+    pass_ok = hmac.compare_digest(
+        str(given_password or ""), str(expected_password or ""))
+    return user_ok and pass_ok
+
+
+def panel_login_cookie_ok(cookie_header, token, user=None, password=None):
+    """Aceita o cookie de sessão do login (usuário/senha) do painel."""
+    if not token:
+        return False
+    user, password = _resolve_panel_credentials(user, password)
+    expected = _panel_cookie_value(token, user, password)
+    for part in (cookie_header or "").split(";"):
+        name, _, value = part.strip().partition("=")
+        if name == PANEL_LOGIN_COOKIE and hmac.compare_digest(value, expected):
+            return True
+    return False
+
+
+def panel_login_cookie_header(token, host="", forwarded_proto="",
+                              user=None, password=None):
+    """Set-Cookie da sessão do painel (30 dias, HttpOnly, compartilhado)."""
+    user, password = _resolve_panel_credentials(user, password)
+    value = _panel_cookie_value(token, user, password)
+    attrs = _cookie_attrs(host, forwarded_proto, PANEL_LOGIN_MAX_AGE, "Lax")
+    return f"{PANEL_LOGIN_COOKIE}={value}{attrs}"
+
+
+def panel_logout_cookie_headers(token="", host="", forwarded_proto=""):
+    """Apaga o cookie de login e os cookies antigos de token."""
+    attrs = _cookie_attrs(host, forwarded_proto, 0)
+    return [f"{PANEL_LOGIN_COOKIE}=;{attrs}"] + [
+        f"{name}=;{attrs}" for name, _label in AUTH_COOKIES]
+
+
+def safe_next_path(raw, default="/"):
+    """Só aceita caminho interno do painel (evita redirecionar fora)."""
+    value = str(raw or "").strip()
+    if (not value.startswith("/") or value.startswith("//")
+            or "\\" in value or "\r" in value or "\n" in value):
+        return default
+    return value
+
+
+def render_login_page(next_path="/", error="", user="", message=""):
+    """Tela de login do painel (usuário/senha), mesmo desenho do painel."""
+    next_path = safe_next_path(next_path)
+    error_html = (f"<div class='banner err'>{_esc(error)}</div>"
+                  if error else "")
+    message_html = (f"<p class='card-sub login-msg'>{_esc(message)}</p>"
+                    if message else "")
+    return (
+        "<!DOCTYPE html><html lang='pt-BR'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+        "<meta name='color-scheme' content='dark'>"
+        "<title>Entrar no painel - TikTok</title>" + FAVICON_LINK
+        + f"<style>{PANEL_STYLE}</style></head><body>"
+        "<header>" + _brand_html(
+            "Painel do robô TikTok", "Entre com usuário e senha") + "</header>"
+        "<main class='narrow'><section class='card login-card'>"
+        + _card_head("Entrar no painel",
+                     "Use o usuário e a senha do painel.")
+        + message_html + error_html
+        + "<form method='post' action='/entrar' class='login-form'>"
+        f"<input type='hidden' name='next' value='{_esc(next_path)}'>"
+        "<label for='login-usuario'>Usuário</label>"
+        f"<input id='login-usuario' name='usuario' type='text' "
+        f"value='{_esc(user)}' autocomplete='username' "
+        "autocapitalize='none' autocorrect='off' spellcheck='false' required "
+        "autofocus>"
+        "<label for='login-senha'>Senha</label>"
+        "<input id='login-senha' name='senha' type='password' "
+        "autocomplete='current-password' required>"
+        "<button class='login-submit' type='submit'>Entrar</button>"
+        "</form>"
+        "<p class='muted'>O acesso fica guardado neste navegador por 30 dias. "
+        "Para sair, use o botão <strong>Sair</strong> no topo do painel.</p>"
+        "</section></main></body></html>"
+    )
 
 
 def _status_url():
@@ -2090,9 +2220,53 @@ class Handler(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
         if auth and hmac.compare_digest(auth, token):
             return True
-        # Aceita também o cookie da ponte (ponte_status): quem entrou
-        # pelo painel unificado não precisa do link privado de novo aqui.
-        return auth_cookie_ok(self.headers.get("Cookie", ""), token)
+        # Aceita também o cookie da ponte (ponte_status) e a sessão do
+        # login por usuário/senha (ponte_login): quem entrou pelo painel
+        # unificado não precisa do link privado de novo aqui.
+        cookie = self.headers.get("Cookie", "")
+        return (auth_cookie_ok(cookie, token)
+                or panel_login_cookie_ok(cookie, token))
+
+    def _send_login_page(self, status=401, next_path="/", error="", user="",
+                         message=""):
+        self._send(status, render_login_page(
+            next_path=next_path, error=error, user=user, message=message))
+
+    def _handle_login_submit(self):
+        form = self._read_form()
+        usuario = (form.get("usuario") or [""])[0]
+        senha = (form.get("senha") or [""])[0]
+        next_path = safe_next_path((form.get("next") or ["/"])[0])
+        token = _auth_token()
+        if token:
+            expected_user, expected_password = panel_credentials()
+            valid = panel_login_valid(
+                usuario, senha, expected_user, expected_password)
+        else:
+            valid = True
+        if not valid:
+            self._send_login_page(
+                401, next_path=next_path, user=usuario,
+                error="Usuário ou senha incorretos. Tente de novo.")
+            return
+        self.send_response(303)
+        self.send_header("Location", next_path)
+        if token:
+            self.send_header("Set-Cookie", panel_login_cookie_header(
+                token, self.headers.get("Host", ""),
+                self.headers.get("X-Forwarded-Proto", "")))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _handle_logout(self):
+        self.send_response(303)
+        self.send_header("Location", "/entrar")
+        for cookie in panel_logout_cookie_headers(
+                _auth_token(), self.headers.get("Host", ""),
+                self.headers.get("X-Forwarded-Proto", "")):
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _handle_token_query(self, parsed, params):
         token = _auth_token()
@@ -2120,15 +2294,30 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             self._send(200, json.dumps({"status": "ok"}), "application/json")
             return
+        if parsed.path == "/entrar":
+            params = urllib.parse.parse_qs(parsed.query)
+            if self._cookie_ok():
+                self._redirect(safe_next_path((params.get("next") or ["/"])[0]))
+                return
+            self._send_login_page(
+                200, next_path=(params.get("next") or ["/"])[0],
+                message="Entre com usuário e senha para abrir o painel.")
+            return
+        if parsed.path == "/sair":
+            self._handle_logout()
+            return
         if parsed.path in ("/", "/comentarios"):
             params = urllib.parse.parse_qs(parsed.query)
             if self._handle_token_query(parsed, params):
                 return
             if not self._cookie_ok():
-                self._send(
-                    401,
-                    "<h1>Não autorizado</h1><p>Abra a página pelo link privado uma vez.</p>",
-                )
+                clean = {k: v for k, v in params.items() if k != "token"}
+                next_query = urllib.parse.urlencode(clean, doseq=True)
+                next_path = parsed.path + (f"?{next_query}" if next_query else "")
+                self._send_login_page(
+                    401, next_path=next_path,
+                    message=("Não autorizado. Entre com usuário e senha "
+                             "para abrir o painel."))
                 return
             try:
                 page = _render_page(params) if parsed.path == "/" else _render_comments_page(params)
@@ -2153,6 +2342,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/entrar":
+            self._handle_login_submit()
+            return
+        if parsed.path == "/sair":
+            self._handle_logout()
+            return
         if not self._cookie_ok():
             if parsed.path.startswith("/api/"):
                 self._send_json(401, {"ok": False, "erro": "não autorizado"})

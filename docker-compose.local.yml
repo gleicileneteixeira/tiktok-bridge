@@ -60,6 +60,8 @@ services:
       BRIDGE_PORT: 8080
       BRIDGE_STATUS_TOKEN: ${BRIDGE_STATUS_TOKEN}
       BRIDGE_MASTER_KEY: ${BRIDGE_MASTER_KEY:-}
+      PANEL_LOGIN_USER: ${PANEL_LOGIN_USER:-admin}
+      PANEL_LOGIN_PASSWORD: ${PANEL_LOGIN_PASSWORD:-adminadmin}
       # Multi-contas: ate 3 vai bem, mais pesa. Liberar: 5 (0=sem limite).
       BRIDGE_MAX_ACCOUNTS: ${BRIDGE_MAX_ACCOUNTS:-3}
       BRIDGE_DATA_DIR: /data

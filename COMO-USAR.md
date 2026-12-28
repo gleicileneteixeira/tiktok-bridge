@@ -17,8 +17,9 @@ responde lá, igual ao WhatsApp. Comentários estão desligados (só DM).
 
 ## Primeiro login (só uma vez)
 
-1. Abra a página de status (o endereço foi passado no deploy, termina
-   com `?token=...`).
+1. Abra a página do painel e entre com usuário e senha (padrão:
+   `admin` / `adminadmin`). O endereço com `?token=...` também continua
+   funcionando.
 2. Escaneie o QR com o TikTok no celular: **Perfil → ícone de escanear**.
 3. Se pedir código por SMS ou e-mail, digite o código na página.
 4. Quando a página disser **"Conectado"**, está pronto.

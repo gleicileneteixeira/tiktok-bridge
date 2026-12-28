@@ -64,6 +64,25 @@ geradas na hora, na máquina — nenhum segredo mora no Git. O
 passo a passo explicativo, para máquina ou servidor, está no
 [`instalador/LEIA-ME.md`](instalador/LEIA-ME.md).
 
+## Login do painel
+
+O painel (página de status e Caixinha) pede **usuário e senha** na
+tela de entrada (`/entrar`). O login padrão documentado é:
+
+- **Usuário:** `admin`
+- **Senha:** `adminadmin`
+
+Depois de entrar uma vez, o navegador guarda a sessão por 30 dias
+(cookie `HttpOnly`, compartilhado entre os subdomínios do painel). O
+botão **Sair** no topo encerra a sessão.
+
+Para trocar as credenciais, defina `PANEL_LOGIN_USER` e
+`PANEL_LOGIN_PASSWORD` no `.env`/ambiente do serviço `ponte` (e da
+Caixinha avulsa, se usada). O token longo `BRIDGE_STATUS_TOKEN` continua
+funcionando para webhook/integrações, para `Authorization: Bearer` e
+para o atalho local `/...?token=<BRIDGE_STATUS_TOKEN>`; ele não precisa
+mais ser digitado no navegador.
+
 ## Deploy
 
 Três jeitos de subir, um arquivo para cada cenário — a ponte é a mesma,

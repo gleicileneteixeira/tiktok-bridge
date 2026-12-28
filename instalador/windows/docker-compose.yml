@@ -79,6 +79,10 @@ services:
     environment:
       IMAGE_TAG: ${IMAGE_TAG:-fix-status-conexao-real}
       UPDATER_TOKEN: ${BRIDGE_STATUS_TOKEN}
+    # A imagem testa a porta 8080 (ponte); o atualizador escuta na 8090,
+    # então o healthcheck da imagem não vale aqui.
+    healthcheck:
+      disable: true
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - atualizador-state:/state

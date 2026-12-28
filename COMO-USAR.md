@@ -19,7 +19,10 @@ responde lá, igual ao WhatsApp. Comentários estão desligados (só DM).
 
 1. Abra a página do painel e entre com usuário e senha (padrão:
    `admin` / `adminadmin`). O endereço com `?token=...` também continua
-   funcionando.
+   funcionando. Para trocar usuário/senha depois, abra
+   **Configurações → Acesso ao painel**: lá dá para ver a senha e o
+   token pelo olhinho e salvar uma nova senha (que passa a valer também
+   como token do painel).
 2. Escaneie o QR com o TikTok no celular: **Perfil → ícone de escanear**.
 3. Se pedir código por SMS ou e-mail, digite o código na página.
 4. Quando a página disser **"Conectado"**, está pronto.

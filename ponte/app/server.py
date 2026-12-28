@@ -186,12 +186,32 @@ class BridgeHTTPServer:
                     token.encode("utf-8"), b"ponte-status-v1", hashlib.sha256
                 ).hexdigest()
 
+            def _panel_credentials(self):
+                """Usuário/senha atuais do painel (o que foi trocado na tela
+                vale mais que o .env; padrão admin/adminadmin)."""
+                try:
+                    return default_service.panel_login_credentials()
+                except Exception:  # noqa: BLE001
+                    return (self.config_panel_login_user,
+                            self.config_panel_login_password)
+
+            def _token_matches(self, given):
+                """Token longo ou a senha atual do painel (que também é
+                aceita como token no link ?token=)."""
+                token = self.config_status_token
+                if not token or not given:
+                    return False
+                if hmac.compare_digest(given, token):
+                    return True
+                _user, password = self._panel_credentials()
+                return bool(password) and hmac.compare_digest(given, password)
+
             def _status_token_ok(self):
                 token = self.config_status_token
                 if not token:
                     return True
                 auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-                if auth and hmac.compare_digest(auth, token):
+                if auth and self._token_matches(auth):
                     return True
                 # Aceita também o cookie da Caixinha avulsa
                 # (caixinha_auth, Domain compartilhado entre
@@ -200,11 +220,10 @@ class BridgeHTTPServer:
                 # pode cair em "Não autorizado" de novo. E aceita a
                 # sessão do login por usuário/senha (ponte_login).
                 cookie = self.headers.get("Cookie", "")
+                user, password = self._panel_credentials()
                 return (
                     auth_cookie_ok(cookie, token)
-                    or panel_login_cookie_ok(
-                        cookie, token, self.config_panel_login_user,
-                        self.config_panel_login_password)
+                    or panel_login_cookie_ok(cookie, token, user, password)
                 )
 
             def _send_auth_cookies(self):
@@ -328,6 +347,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/caixinha/configuracoes":
                     self._handle_caixinha_settings()
                     return
+                if parsed.path == "/caixinha/senha":
+                    self._handle_caixinha_password()
+                    return
                 if parsed.path == "/caixinha/contas":
                     self._handle_create_account()
                     return
@@ -422,10 +444,9 @@ class BridgeHTTPServer:
                 senha = (form.get("senha") or [""])[0]
                 next_path = safe_next_path((form.get("next") or ["/"])[0])
                 token = self.config_status_token
+                user, password = self._panel_credentials()
                 if token:
-                    valid = panel_login_valid(
-                        usuario, senha, self.config_panel_login_user,
-                        self.config_panel_login_password)
+                    valid = panel_login_valid(usuario, senha, user, password)
                 else:
                     valid = True
                 if not valid:
@@ -442,8 +463,7 @@ class BridgeHTTPServer:
                     self.send_header("Set-Cookie", panel_login_cookie_header(
                         token, self.headers.get("Host", ""),
                         self.headers.get("X-Forwarded-Proto", ""),
-                        self.config_panel_login_user,
-                        self.config_panel_login_password))
+                        user, password))
                 self.send_header("Content-Length", "0")
                 self.end_headers()
 
@@ -464,7 +484,7 @@ class BridgeHTTPServer:
                 token = self.config_status_token
                 given = (query.get("token") or [""])[0]
                 if token and given:
-                    if hmac.compare_digest(given, token):
+                    if self._token_matches(given):
                         # Troca unica: cookie HttpOnly + URL limpa.
                         self.send_response(303)
                         self.send_header("Location", "/")
@@ -772,7 +792,7 @@ class BridgeHTTPServer:
                 token = self.config_status_token
                 given = (query.get("token") or [""])[0]
                 if token and given:
-                    if hmac.compare_digest(given, token):
+                    if self._token_matches(given):
                         clean = {k: v for k, v in query.items() if k != "token"}
                         location = parsed.path + (
                             "?" + urlencode(clean, doseq=True) if clean else ""
@@ -804,7 +824,9 @@ class BridgeHTTPServer:
                     return
                 params = parse_qs(urlparse(self.path).query)
                 try:
-                    page = render_caixinha_page(params, _current(), self._ui())
+                    page = render_caixinha_page(
+                        params, _current(), self._ui(),
+                        panel_login=self._panel_credentials())
                 except Exception as exc:  # noqa: BLE001 - falha visível
                     self._send(500, f"<h1>Erro na Caixinha</h1><pre>{_esc(exc)}</pre>")
                     return
@@ -998,6 +1020,54 @@ class BridgeHTTPServer:
                 self._redirect(
                     "/caixinha/?" + urlencode({"aviso": "Configurações salvas"})
                 )
+
+            def _handle_caixinha_password(self):
+                """POST /caixinha/senha: troca usuário/senha do painel.
+
+                A nova senha passa a valer na hora para o login e como
+                token do painel (?token=<senha>); o token longo interno
+                continua valendo para webhook/integrações. O navegador
+                atual recebe o cookie novo (os cookies antigos de login
+                deixam de valer).
+                """
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(
+                    self._read_body().decode("utf-8", "replace"),
+                    keep_blank_values=True)
+                usuario = (form.get("usuario") or [""])[0].strip()
+                nova = (form.get("nova_senha") or [""])[0]
+                confirmar = (form.get("confirmar_senha") or [""])[0]
+                voltar = safe_next_path(
+                    (form.get("voltar") or ["/caixinha?aba=configuracoes"])[0],
+                    default="/caixinha?aba=configuracoes")
+                sep = "&" if "?" in voltar else "?"
+
+                def _back(query):
+                    self._redirect(voltar + sep + urlencode(query))
+
+                if nova != confirmar:
+                    _back({"erro": "As duas senhas não são iguais. "
+                                   "Digite a nova senha de novo."})
+                    return
+                try:
+                    user, password = default_service.update_panel_login(
+                        usuario, nova)
+                except ValueError as exc:
+                    _back({"erro": str(exc)})
+                    return
+                token = self.config_status_token
+                self.send_response(303)
+                self.send_header("Location", voltar + sep + urlencode({
+                    "aviso": ("Usuário e senha redefinidos — o token do "
+                              "painel também foi atualizado.")}))
+                if token:
+                    self.send_header("Set-Cookie", panel_login_cookie_header(
+                        token, self.headers.get("Host", ""),
+                        self.headers.get("X-Forwarded-Proto", ""),
+                        user, password))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def _handle_caixinha_reply_comment(self):
                 if not self._caixinha_auth_or_401():

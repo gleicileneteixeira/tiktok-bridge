@@ -314,6 +314,26 @@ a.icon-link svg { width:19px; height:19px; flex:0 0 19px; fill:currentColor; }
   border:1px solid var(--line); font-size:13px; font-weight:650;
   box-shadow:none; }
 .logout-form button:hover { filter:none; border-color:var(--blue); color:#fff; }
+/* Olhinho: mostrar/ocultar senha e token (Acesso ao painel). */
+.pw-wrap { position:relative; display:flex; align-items:center; gap:8px;
+  margin-top:6px; min-width:0; }
+.pw-wrap input[type=text], .pw-wrap input[type=password] {
+  flex:1 1 auto; min-width:0; width:100%; margin:0;
+  background:rgba(7,10,20,.8); color:var(--text); border:1px solid #33436a;
+  border-radius:12px; padding:11px 13px; font:inherit; min-height:44px; }
+button.eye-btn { margin:0; min-height:44px; padding:8px 12px; border-radius:12px;
+  background:#182238; color:#c3d2ec; border:1px solid var(--line);
+  font-size:13px; font-weight:650; box-shadow:none; white-space:nowrap; }
+button.eye-btn:hover { filter:none; border-color:var(--blue); color:#fff; }
+.cred-box { display:grid; gap:10px; margin:12px 0 8px; }
+.cred-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.cred-row > span { flex:0 0 130px; color:#c3d2ec; font-weight:650;
+  font-size:13.5px; }
+.cred-row .pw-wrap { flex:1 1 240px; margin-top:0; }
+@media (max-width:520px) {
+  .cred-row > span { flex-basis:100%; }
+  .cred-row .pw-wrap { flex-basis:100%; }
+}
 /* Ajuda clicável (?) ao lado dos campos difíceis. */
 .help { display:inline-block; vertical-align:middle; margin-left:7px; }
 .help > summary { list-style:none; cursor:pointer; width:24px; height:24px;
@@ -723,13 +743,95 @@ def render_login_page(next_path="/", error="", user="", message=""):
         "autocapitalize='none' autocorrect='off' spellcheck='false' required "
         "autofocus>"
         "<label for='login-senha'>Senha</label>"
+        "<div class='pw-wrap'>"
         "<input id='login-senha' name='senha' type='password' "
         "autocomplete='current-password' required>"
+        "<button type='button' class='eye-btn' data-eye='login-senha' "
+        "aria-label='Mostrar senha'>👁 Mostrar</button>"
+        "</div>"
         "<button class='login-submit' type='submit'>Entrar</button>"
         "</form>"
         "<p class='muted'>O acesso fica guardado neste navegador por 30 dias. "
         "Para sair, use o botão <strong>Sair</strong> no topo do painel.</p>"
-        "</section></main></body></html>"
+        "</section></main>" + _EYE_SCRIPT + "</body></html>"
+    )
+
+
+_EYE_SCRIPT = """<script>
+document.addEventListener('click', function (ev) {
+  var btn = ev.target && ev.target.closest
+    ? ev.target.closest('[data-eye]') : null;
+  if (!btn) return;
+  var input = document.getElementById(btn.getAttribute('data-eye'));
+  if (!input) return;
+  var show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  btn.innerHTML = show ? '&#128584; Ocultar' : '&#128065; Mostrar';
+  btn.setAttribute('aria-label', show ? 'Ocultar' : 'Mostrar');
+});
+</script>"""
+
+
+def _panel_access_card_html(settings, base_path="/caixinha", notice=""):
+    """Cartão Configurações -> Acesso ao painel (senha/token com olhinho)."""
+    user = str(settings.get("panel_login_user") or "admin")
+    password = str(settings.get("panel_login_password") or "adminadmin")
+    _conta = (settings.get("account_id")
+              if len(settings.get("accounts") or []) > 1 else None)
+    voltar = f"{base_path}?aba=configuracoes" + (
+        f"&conta={_conta}" if _conta else "")
+    return (
+        "<div class='card' id='acesso-painel'>"
+        + _card_head(
+            "Acesso ao painel",
+            "Usuário, senha e token do painel. A senha também é o token: "
+            "serve para entrar no login e no link com ?token=.")
+        + "<div class='cred-box'>"
+        + "<div class='cred-row'><span>Usuário</span>"
+        + f"<div class='pw-wrap'><input type='text' readonly value='{_esc(user)}' "
+        "aria-label='Usuário do painel'></div></div>"
+        + "<div class='cred-row'><span>Senha</span>"
+        + "<div class='pw-wrap'>"
+        + f"<input id='painel-senha-atual' type='password' readonly "
+        f"value='{_esc(password)}' aria-label='Senha atual do painel'>"
+        + "<button type='button' class='eye-btn' data-eye='painel-senha-atual' "
+        "aria-label='Mostrar senha'>👁 Mostrar</button></div></div>"
+        + "<div class='cred-row'><span>Token do painel</span>"
+        + "<div class='pw-wrap'>"
+        + f"<input id='painel-token-atual' type='password' readonly "
+        f"value='{_esc(password)}' aria-label='Token do painel'>"
+        + "<button type='button' class='eye-btn' data-eye='painel-token-atual' "
+        "aria-label='Mostrar token'>👁 Mostrar</button></div></div>"
+        + "</div>"
+        + "<p class='muted'>O token do painel é a mesma senha. Use "
+        f"<code>/?token=</code> com ela ou entre com usuário e senha. "
+        "Para trocar, preencha abaixo; o login e o token passam a valer "
+        "na hora e a sessão antiga é encerrada.</p>"
+        + "<form method='post' action='" + base_path + "/senha' "
+        "class='login-form'>"
+        + f"<input type='hidden' name='voltar' value='{_esc(voltar)}'>"
+        + "<h3>Redefinir usuário e senha</h3>"
+        + "<label for='painel-usuario'>Usuário</label>"
+        + f"<input id='painel-usuario' name='usuario' type='text' "
+        f"value='{_esc(user)}' autocomplete='username' autocapitalize='none' "
+        "autocorrect='off' spellcheck='false' required>"
+        + "<label for='painel-nova-senha'>Nova senha</label>"
+        + "<div class='pw-wrap'>"
+        + "<input id='painel-nova-senha' name='nova_senha' type='password' "
+        "autocomplete='new-password' required>"
+        + "<button type='button' class='eye-btn' data-eye='painel-nova-senha' "
+        "aria-label='Mostrar nova senha'>👁 Mostrar</button></div>"
+        + "<label for='painel-confirmar-senha'>Confirmar nova senha</label>"
+        + "<div class='pw-wrap'>"
+        + "<input id='painel-confirmar-senha' name='confirmar_senha' "
+        "type='password' autocomplete='new-password' required>"
+        + "<button type='button' class='eye-btn' "
+        "data-eye='painel-confirmar-senha' "
+        "aria-label='Mostrar confirmação'>👁 Mostrar</button></div>"
+        + "<button class='login-submit' type='submit'>"
+        "Salvar nova senha</button></form>"
+        + (f"<div class='banner ok'>{_esc(notice)}</div>" if notice else "")
+        + "</div>"
     )
 
 
@@ -1455,7 +1557,7 @@ def render_documentation_page(service=None):
     )
 
 
-def render_caixinha_page(params, service=None, ui=None):
+def render_caixinha_page(params, service=None, ui=None, panel_login=None):
     """Abas novas com visual Caixinha, servidas pela própria ponte.
 
     Só adiciona: a primeira aba é a Principal do jeito antigo (status
@@ -1465,12 +1567,18 @@ def render_caixinha_page(params, service=None, ui=None):
     base_path = "/caixinha"
     if service:
         settings = service.caixinha_settings()
+        if panel_login is not None:
+            settings["panel_login_user"], settings["panel_login_password"] = (
+                panel_login)
     else:
         from .config import (DEFAULT_AUTO_MESSAGE_TEXTS,
                              DEFAULT_AUTO_UNKNOWN_TEXTS,
                              DEFAULT_COMMENT_AUTO_KEYWORDS,
                              DEFAULT_COMMENT_AUTO_TEXTS)
+        _panel_user, _panel_password = panel_credentials()
         settings = {
+        "panel_login_user": _panel_user,
+        "panel_login_password": _panel_password,
         "enter_to_send": True, "auto_message_enabled": False,
         "auto_message_text": "", "auto_message_delay_minutes": 5,
         "auto_message_cooldown_minutes": 60, "comments_enabled": False,
@@ -1556,13 +1664,20 @@ def render_caixinha_page(params, service=None, ui=None):
             "varredura, automática e envios parados. A sessão continua "
             "guardada — toque em <strong>Ligar robô</strong> para voltar "
             "sem apagar nada.</div>")
-    if aviso:
+    _aviso_no_cartao = (
+        "redefinidos" in aviso and aba == "configuracoes"
+        and service is not None)
+    if aviso and not _aviso_no_cartao:
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
     if erro or login_error:
         parts.append(f"<div class='banner err'>{_esc(erro or login_error)}</div>")
     parts.append(_update_banner_html())
 
     if aba == "configuracoes":
+        if service is not None:
+            parts.append(_panel_access_card_html(
+                settings, base_path,
+                notice=aviso if _aviso_no_cartao else ""))
         auto_text = _esc(settings.get("auto_message_display_text")
                          or settings.get("auto_message_text") or "")
         _example_note = (
@@ -2158,6 +2273,7 @@ def render_caixinha_page(params, service=None, ui=None):
     parts.extend(_popup_parts(base_path, enter_to_send, seq))
     parts.append(_chat_click_script())
     parts.append(_enter_script(enter_to_send))
+    parts.append(_EYE_SCRIPT)
     parts.append("</body></html>")
     return "".join(parts)
 

@@ -147,11 +147,13 @@ GitHub nem no chat — só nas variáveis da stack, no passo 5.
 
 1. Abra a página de status: `https://tiktok-ponte.bigcreditos.com.br/`
    e entre com o login do painel (**padrão: usuário `admin`, senha
-   `adminadmin`**; pode trocar em `PANEL_LOGIN_USER` /
-   `PANEL_LOGIN_PASSWORD` nas variáveis do serviço). O link privado
+   `adminadmin`**; depois dá para trocar em **Configurações → Acesso ao
+   painel** ou por `PANEL_LOGIN_USER` / `PANEL_LOGIN_PASSWORD` nas
+   variáveis do serviço). O link privado
    `https://tiktok-ponte.bigcreditos.com.br/?token=<BRIDGE_STATUS_TOKEN>`
    também continua valendo (o `<BRIDGE_STATUS_TOKEN>` é o 3º valor
-   gerado no passo 4).
+   gerado no passo 4); a nova senha definida no painel também vale como
+   token em `/?token=<senha>`.
 2. A página mostra o QR. No celular, abra o TikTok → **Perfil** → toque
    no ícone de escanear (canto superior) → escaneie o QR.
 3. Se o TikTok pedir código por SMS/e-mail, digite o código na página.

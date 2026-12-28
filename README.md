@@ -76,12 +76,25 @@ Depois de entrar uma vez, o navegador guarda a sessão por 30 dias
 (cookie `HttpOnly`, compartilhado entre os subdomínios do painel). O
 botão **Sair** no topo encerra a sessão.
 
-Para trocar as credenciais, defina `PANEL_LOGIN_USER` e
-`PANEL_LOGIN_PASSWORD` no `.env`/ambiente do serviço `ponte` (e da
-Caixinha avulsa, se usada). O token longo `BRIDGE_STATUS_TOKEN` continua
-funcionando para webhook/integrações, para `Authorization: Bearer` e
-para o atalho local `/...?token=<BRIDGE_STATUS_TOKEN>`; ele não precisa
-mais ser digitado no navegador.
+Para trocar as credenciais, abra **Configurações → Acesso ao painel**
+no próprio painel. Lá aparecem o usuário, a senha e o token (com o
+botão de olhinho para mostrar/ocultar) e o formulário **Redefinir
+usuário e senha**. Ao salvar:
+
+- a nova senha passa a valer na hora para o login e também como **token
+  do painel** (`/?token=<nova senha>`);
+- o navegador atual continua logado (recebe a sessão nova) e as sessões
+  antigas abertas pelo login deixam de valer;
+- a troca fica guardada no volume de dados (`ponte-data`) e sobrevive a
+  reinício/atualização, valendo sobre `PANEL_LOGIN_USER` /
+  `PANEL_LOGIN_PASSWORD` do `.env`.
+
+Também dá para definir `PANEL_LOGIN_USER` e `PANEL_LOGIN_PASSWORD` no
+`.env`/ambiente do serviço `ponte` (e da Caixinha avulsa, se usada) como
+valor inicial. O token longo `BRIDGE_STATUS_TOKEN` continua funcionando
+para webhook/integrações, para `Authorization: Bearer` e para o atalho
+local `/...?token=<BRIDGE_STATUS_TOKEN>`; ele não precisa mais ser
+digitado no navegador.
 
 ## Deploy
 

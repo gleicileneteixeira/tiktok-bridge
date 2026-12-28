@@ -216,13 +216,15 @@ class TestComentarioDiretoSemATTO(unittest.TestCase):
         chatwoot.create_message.assert_not_called()
         service.stop()
 
-    def test_sem_gatilho_segue_para_o_atto(self):
+    def test_sem_gatilho_nao_vai_para_o_atto(self):
         service, tiktok, chatwoot = self._comment_service()
         service.handle_comment(
             {"id": "cm1", "author": "maria", "text": "lindo vídeo!"},
             "post1", None)
         tiktok.reply_comment.assert_not_called()
-        chatwoot.ensure_conversation.assert_called_once()
+        chatwoot.ensure_contact.assert_not_called()
+        chatwoot.ensure_conversation.assert_not_called()
+        chatwoot.create_message.assert_not_called()
         service.stop()
 
     def test_gatilho_igual_e_ignorado(self):
@@ -242,28 +244,33 @@ class TestComentarioDiretoSemATTO(unittest.TestCase):
         tiktok.reply_comment.assert_called_once()
         service.stop()
 
-    def test_desligado_producao_nao_responde_nem_cria(self):
+    def test_painel_liga_sem_flag_env_e_sem_atto(self):
         service, tiktok, chatwoot = _service()  # COMMENTS_ENABLED=false
         service._comments_bootstrapped = True
         service.update_caixinha_settings(
             True, False, "", comment_auto_enabled=True,
             comment_auto_keywords="kit",
             comment_auto_text="Oi! WhatsApp 31 99177-7947.")
-        # Varredura desligada: plano não existe; comentário entregue
-        # manualmente segue o caminho antigo, sem automática.
-        self.assertIsNone(service._comment_auto_plan(
+        # COMMENTS_ENABLED=false, mas ligou no painel: plano existe,
+        # responde direto e nada é criado no ATTO.
+        self.assertIsNotNone(service._comment_auto_plan(
             {"id": "cm1", "author": "maria", "text": "kit"}, "post1"))
-        tiktok.reply_comment.assert_not_called()
+        service.handle_comment(
+            {"id": "cm1", "author": "maria", "text": "kit"}, "post1", None)
+        tiktok.reply_comment.assert_called_once()
+        chatwoot.ensure_contact.assert_not_called()
+        chatwoot.ensure_conversation.assert_not_called()
+        chatwoot.create_message.assert_not_called()
         service.stop()
 
 
 class TestPainelFluxos(unittest.TestCase):
-    def test_configuracoes_mostra_fluxo_e_campos(self):
+    def test_fluxo_mostra_fluxo_e_campos(self):
         from app.caixinha import render_caixinha_page
         service, _, _ = _service()
         _enable_dm(service)
         html = render_caixinha_page(
-            {"aba": ["configuracoes"]}, service=service)
+            {"aba": ["fluxo"]}, service=service)
         for trecho in ("Mensagem chega", "Gatilho do DM", "Espera",
                        "Resposta automática", "Comentários",
                        "sem criar conversa no ATTO",
@@ -272,7 +279,7 @@ class TestPainelFluxos(unittest.TestCase):
                        "auto_typing_delay_ms", "auto_unknown_text",
                        "auto_finish_keywords", "auto_listening_from_me",
                        "auto_stop_bot_from_me", "auto_keep_open",
-                       "auto_ignore_list", "Salvar configurações"):
+                       "auto_ignore_list", "Salvar fluxo/automação"):
             self.assertIn(trecho, html)
         service.stop()
 

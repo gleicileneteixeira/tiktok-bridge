@@ -58,6 +58,12 @@ def _config_page(service):
     return render_caixinha_page({"aba": ["configuracoes"]}, service, ui)
 
 
+def _fluxo_page(service):
+    ui = mock.MagicMock()
+    ui.chats.return_value = []
+    return render_caixinha_page({"aba": ["fluxo"]}, service, ui)
+
+
 class TestExemplosEditaveis(unittest.TestCase):
     def test_exemplos_so_exibicao_efetivo_vazio_e_desligado(self):
         service, tiktok, _ = _service()
@@ -88,7 +94,7 @@ class TestExemplosEditaveis(unittest.TestCase):
 
     def test_pagina_mostra_exemplos_e_aviso(self):
         service, _, _ = _service()
-        page = _config_page(service)
+        page = _fluxo_page(service)
         for text in DEFAULT_COMMENT_AUTO_TEXTS + DEFAULT_AUTO_UNKNOWN_TEXTS:
             self.assertIn(text.split("{usuario}")[0].strip()[:20], page)
         self.assertIn("Exemplo já preenchido para você editar", page)
@@ -138,7 +144,7 @@ class TestExemplosEditaveis(unittest.TestCase):
 class TestAjudaClicavel(unittest.TestCase):
     def test_campos_dificeis_tem_interrogacao_com_exemplo(self):
         service, _, _ = _service()
-        page = _config_page(service)
+        page = _fluxo_page(service) + _config_page(service)
         self.assertGreaterEqual(page.count("<details class='help'>"), 12)
         self.assertGreaterEqual(page.count("aria-label='Ajuda:"), 12)
         for trecho in (

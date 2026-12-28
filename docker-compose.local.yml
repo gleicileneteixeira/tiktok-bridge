@@ -80,8 +80,8 @@ services:
       AUTO_MESSAGE_MIN_INTERVAL_SECONDS: ${AUTO_MESSAGE_MIN_INTERVAL_SECONDS:-20}
       AUTO_MESSAGE_TEXTS: ${AUTO_MESSAGE_TEXTS:-}
       AUTO_MESSAGE_MODE: ${AUTO_MESSAGE_MODE:-cada_mensagem}
-      # Comentários: preparada e desligada; COMMENTS_ENABLED continua
-      # false (só-DM) e é a trava geral da varredura.
+      # Comentários: desligados por padrão; ligar no painel liga a
+      # varredura mesmo com COMMENTS_ENABLED=false, sem ir ao ATTO.
       COMMENT_AUTO_ENABLED: ${COMMENT_AUTO_ENABLED:-false}
       COMMENT_AUTO_KEYWORDS: ${COMMENT_AUTO_KEYWORDS:-}
       COMMENT_AUTO_TEXTS: ${COMMENT_AUTO_TEXTS:-}

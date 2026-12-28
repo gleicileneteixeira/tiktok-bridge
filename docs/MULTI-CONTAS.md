@@ -18,7 +18,8 @@ quebrar a conta atual.
   - **Banquinho próprio** (`contas/<sessão>/bridge.db` no mesmo
     volume): IDs, conversas, configurações e automática separados;
   - **Escuta + vigia próprios** (SSE e vigia de 60s por conta;
-    comentários só se a trava geral estiver ligada);
+    comentários automáticos ligados no painel de cada conta,
+    respondendo direto no TikTok, sem ir para o ATTO);
   - **Painel próprio**: seletor de conta no topo das abas
     (`?conta=<id>`), QR/login, DMs, configurações, eventos e botão
     ligar/desligar daquela conta.

@@ -94,10 +94,12 @@ class TestCaixinhaUnificada(unittest.TestCase):
             self.assertIn("Oi", page)
             self.assertIn("1 · Principal", page)
             self.assertIn("2 · DMs", page)
-            self.assertIn("3 · Configurações", page)
-            self.assertIn("4 · Comentários", page)
+            self.assertIn("3 · Fluxo/Automação", page)
+            self.assertIn("4 · Configurações", page)
+            self.assertIn("5 · Comentários", page)
+            self.assertIn("user-menu", page)
             status, _, body = http.request(
-                "GET", "/caixinha?aba=configuracoes",
+                "GET", "/caixinha?aba=fluxo",
                 headers={"Cookie": cookie})
             page = body.decode()
             self.assertEqual(status, 200)
@@ -107,11 +109,11 @@ class TestCaixinhaUnificada(unittest.TestCase):
                 "GET", "/caixinha?aba=comentarios",
                 headers={"Cookie": cookie})
             self.assertEqual(status, 200)
-            self.assertIn("Comentários desligados", body.decode())
+            self.assertIn("Comentários automáticos desligados", body.decode())
             status, _, body = http.request(
                 "GET", "/caixinha/comentarios", headers={"Cookie": cookie})
             self.assertEqual(status, 403)
-            self.assertIn("só em DM", body.decode())
+            self.assertIn("Fluxo/Automação", body.decode())
             tiktok.notifications.assert_not_called()
             tiktok.user_posts.assert_not_called()
             tiktok.post_comments.assert_not_called()

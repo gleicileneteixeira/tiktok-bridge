@@ -1,8 +1,8 @@
-"""DM-only (decisão da Gleice, 2026-12-24): comentários desligados.
+"""Comentários automáticos desligados por padrão (2026-12-28).
 
-Sem rede: mocks provam que nenhuma varredura de comentários/vídeos/
-notificações é chamada por padrão e que DM receber/responder segue
-intacta. Religar só com COMMENTS_ENABLED=true.
+Sem rede: mocks provam que nenhuma varredura é chamada por padrão,
+que DM segue intacta e que ligar no painel (ou COMMENTS_ENABLED=true)
+liga a varredura sem mandar comentário para o ATTO.
 """
 import os
 import sys
@@ -41,7 +41,6 @@ class TestDmOnly(unittest.TestCase):
     def test_nenhuma_varredura_comentario_video_notificacao(self):
         service, tiktok, _ = _service()
         service._my_username = "gleicy.cnh"
-        service.comment_loop()  # retorna na hora, sem fio de varredura
         service.poll_comments()
         service._deliver_post_comments("123", None, set())
         tiktok.notifications.assert_not_called()
@@ -88,11 +87,11 @@ class TestDmOnly(unittest.TestCase):
         self.assertEqual(service.counters["enviada"], 0)
         self.assertEqual(service.counters["erro"], 1)
         chatwoot.create_message.assert_called_once()
-        self.assertIn("só em DM", chatwoot.create_message.call_args[0][2])
+        self.assertIn("desligados no painel", chatwoot.create_message.call_args[0][2])
         events = [e["event"] for e in service.guard.events]
         self.assertIn("envio_falhou", events)
 
-    def test_religar_so_com_env_true(self):
+    def test_env_true_tambem_liga(self):
         service, tiktok, _ = _service(COMMENTS_ENABLED="true")
         self.assertTrue(service.comments_enabled)
         tiktok.notifications.return_value = []

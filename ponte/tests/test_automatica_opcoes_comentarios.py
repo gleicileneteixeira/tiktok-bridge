@@ -1,7 +1,7 @@
 """Automática DM (primeira/cada mensagem) e comentários por palavra-chave.
 
-Sem rede. Comentários: opção preparada, varredura só-DM continua sendo
-a trava geral — ligar a automática na tela não varre nem responde.
+Sem rede. Comentários: ligar a automática no painel liga a varredura
+mesmo com COMMENTS_ENABLED=false e responde direto, sem ATTO.
 """
 import os
 import sys
@@ -150,17 +150,26 @@ class TestAutomaticaComentarios(unittest.TestCase):
             comment_auto_text="Oi! Me chama no WhatsApp 31 99177-7947.")
         return service, tiktok
 
-    def test_preparada_mas_varredura_desligada_nao_responde(self):
+    def test_painel_liga_mesmo_com_flag_env_false(self):
         service, tiktok = self._comment_service(comments_enabled=False)
         settings = service.caixinha_settings()
         self.assertTrue(settings["comment_auto_enabled"])
-        self.assertFalse(settings["comments_enabled"])
+        # Flag do ambiente continua false, mas o painel manda.
+        self.assertFalse(service.config.comments_enabled)
+        self.assertTrue(settings["comments_enabled"])
+        self.assertTrue(service.comments_enabled)
         service.handle_comment(
             {"id": "cm1", "author": "maria", "text": "quero o kit"},
             "post1", None)
-        tiktok.reply_comment.assert_not_called()
-        tiktok.notifications.assert_not_called()
-        tiktok.post_comments.assert_not_called()
+        tiktok.reply_comment.assert_called_once()
+        service.chatwoot.ensure_contact.assert_not_called()
+        service.chatwoot.ensure_conversation.assert_not_called()
+        service.chatwoot.create_message.assert_not_called()
+        # Desligar no painel desliga a varredura de novo.
+        service.update_caixinha_settings(
+            True, False, "", comment_auto_enabled=False,
+            comment_auto_keywords="kit", comment_auto_text="Oi")
+        self.assertFalse(service.comments_enabled)
         service.stop()
 
     def test_com_varredura_ligada_responde_uma_vez_por_pessoa_video(self):

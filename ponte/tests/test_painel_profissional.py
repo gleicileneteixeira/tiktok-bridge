@@ -49,8 +49,8 @@ class TestPainelProfissional(unittest.TestCase):
         for marker in ("brand-mark", "class='tabs'", ".tab.active",
                        "card-head", "--grad"):
             self.assertIn(marker, page)
-        for label in ("1 · Principal", "2 · DMs", "3 · Configurações",
-                      "4 · Comentários"):
+        for label in ("1 · Principal", "2 · DMs", "3 · Fluxo/Automação",
+                      "4 · Configurações", "5 · Comentários"):
             self.assertIn(label, page)
         self.assertIn(f"tab active' aria-current='page' href=", page)
         self.assertIn(active_label, page)
@@ -85,21 +85,35 @@ class TestPainelProfissional(unittest.TestCase):
                      "Enter envia", "Ativar avisos", "Atualizar"):
             self.assertIn(text, page)
 
-    def test_configuracoes_profissional_e_funcoes(self):
-        page = cx.render_caixinha_page({"aba": ["configuracoes"]},
+    def test_fluxo_profissional_e_funcoes(self):
+        page = cx.render_caixinha_page({"aba": ["fluxo"]},
                                        self.service, self.ui)
-        self._assert_designed(page, "3 · Configurações")
-        for text in ("flow-step", "Salvar configurações",
+        self._assert_designed(page, "3 · Fluxo/Automação")
+        for text in ("flow-step", "Salvar fluxo/automação",
                      "Enviar com Enter", "Automática no DM",
                      "Automática nos comentários",
                      "action='/caixinha/configuracoes'"):
             self.assertIn(text, page)
+        # Fluxo/Automação é botão separado: sem contas, sem senha.
+        self.assertNotIn("Contas do TikTok (multi-contas)", page)
+        self.assertEqual(page.count("name='nova_senha'"), 1)
+
+    def test_configuracoes_contas_sem_senha_nem_fluxo(self):
+        page = cx.render_caixinha_page({"aba": ["configuracoes"]},
+                                       self.service, self.ui)
+        self._assert_designed(page, "4 · Configurações")
+        self.assertIn("Contas do TikTok (multi-contas)", page)
+        self.assertIn("bonequinho de usuário no topo", page)
+        # Senha só no bonequinho do topo, nunca no cartão.
+        self.assertEqual(page.count("name='nova_senha'"), 1)
+        self.assertNotIn("Acesso ao painel (usuário e senha)", page)
+        self.assertNotIn("name='auto_message_text'", page)
 
     def test_comentarios_profissional_e_desligado(self):
         page = cx.render_caixinha_page({"aba": ["comentarios"]},
                                        self.service, self.ui)
-        self._assert_designed(page, "4 · Comentários")
-        self.assertIn("Comentários desligados — a ponte está só em DM.",
+        self._assert_designed(page, "5 · Comentários")
+        self.assertIn("Comentários automáticos desligados. Ligue em",
                       page)
         self.assertIn("empty-icon", page)
 

@@ -286,7 +286,7 @@ class BridgeHTTPServer:
                 self.end_headers()
 
             def _handle_panel_password(self):
-                """Trocar usuário/senha do painel em Configurações.
+                """Trocar usuário/senha pelo bonequinho de usuário no topo.
 
                 Vale na hora, sem mexer na stack: hash guardado no
                 banquinho do robô, cookies antigos derrubados e o
@@ -299,7 +299,10 @@ class BridgeHTTPServer:
                 form = parse_qs(
                     self._read_body().decode("utf-8", "replace"),
                     keep_blank_values=True)
-                voltar = "/caixinha?aba=configuracoes"
+                # Senha mora no bonequinho do topo: volta para a
+                # tela onde a pessoa estava (só caminho interno).
+                voltar = panel_auth.safe_next(
+                    (form.get("voltar") or ["/"])[0])
                 current = (form.get("senha_atual") or [""])[0]
                 new_user = (form.get("novo_usuario") or [""])[0].strip()
                 new_password = (form.get("nova_senha") or [""])[0]
@@ -310,20 +313,20 @@ class BridgeHTTPServer:
                 if not panel_auth.check_credentials(
                         effective_user, current, self._panel_values(),
                         stored_user, stored_hash):
-                    self._redirect(voltar + "&" + urlencode(
+                    self._redirect(voltar + ("&" if "?" in voltar else "?") + urlencode(
                         {"erro": "Senha atual não confere; nada foi "
                                  "trocado."}))
                     return
                 new_user = new_user or effective_user
                 if new_password != confirm:
-                    self._redirect(voltar + "&" + urlencode(
+                    self._redirect(voltar + ("&" if "?" in voltar else "?") + urlencode(
                         {"erro": "A nova senha e a confirmação não são "
                                  "iguais; nada foi trocado."}))
                     return
                 error = panel_auth.validate_new_password(
                     new_user, new_password)
                 if error:
-                    self._redirect(voltar + "&" + urlencode(
+                    self._redirect(voltar + ("&" if "?" in voltar else "?") + urlencode(
                         {"erro": error + " Nada foi trocado."}))
                     return
                 store = default_service.store
@@ -332,7 +335,7 @@ class BridgeHTTPServer:
                     "panel_password_hash",
                     panel_auth.hash_password(new_password))
                 self.send_response(303)
-                self.send_header("Location", voltar + "&" + urlencode(
+                self.send_header("Location", voltar + ("&" if "?" in voltar else "?") + urlencode(
                     {"aviso": "Senha do painel trocada e já valendo. "
                               "Outros aparelhos vão pedir login de novo."}))
                 self._send_auth_cookies()
@@ -843,7 +846,11 @@ class BridgeHTTPServer:
             def _handle_documentation_page(self):
                 if not self._caixinha_auth_or_401():
                     return
-                self._send(200, render_documentation_page(_current()))
+                query = parse_qs(urlparse(self.path).query)
+                self._send(200, render_documentation_page(
+                    _current(),
+                    aviso=(query.get("aviso") or [""])[0][:300],
+                    erro=(query.get("erro") or [""])[0][:300]))
 
             def _handle_create_account(self):
                 """Adicionar conta no mesmo robô/painel.
@@ -907,7 +914,7 @@ class BridgeHTTPServer:
                 if not self._caixinha_auth_or_401():
                     return
                 if not service.comments_enabled:
-                    # Só-DM: nenhuma varredura de comentários/vídeos.
+                    # Desligado no painel: nenhuma varredura de comentários.
                     self._send(
                         403,
                         "<!DOCTYPE html><html lang='pt-BR'><head>"
@@ -919,10 +926,11 @@ class BridgeHTTPServer:
                         "<header>" + _brand_html(
                             "Comentários desligados",
                             "Motor TikTok · painel do robô")
-                        + _top_links_html() + "</header>"
+                        + _top_links_html("/caixinha?aba=comentarios")
+                        + "</header>"
                         "<main>" + _tabs_html("comentarios")
                         + "<section class='card'>"
-                        + _empty_html("A ponte está só em DM.")
+                        + _empty_html("Ligue os comentários automáticos em Fluxo/Automação.")
                         + "<p><a class='btn-link btn-primary' href='/caixinha'>"
                         "Voltar para a Caixinha</a></p></section>"
                         "</main></body></html>",
@@ -1020,13 +1028,16 @@ class BridgeHTTPServer:
                         auto_ignore_list=(form.get("auto_ignore_list") or [None])[0],
                     )
                 except ValueError as exc:
-                    self._redirect(
-                        "/caixinha/?" + urlencode({"erro": str(exc)})
-                    )
+                    self._redirect("/caixinha?" + urlencode(
+                        {"aba": "fluxo", "erro": str(exc)}))
                     return
-                self._redirect(
-                    "/caixinha/?" + urlencode({"aviso": "Configurações salvas"})
-                )
+                query = {"aba": "fluxo",
+                         "aviso": "Fluxo/automação salvo"}
+                conta = (parse_qs(urlparse(self.path).query)
+                         .get("conta") or [None])[0]
+                if conta:
+                    query["conta"] = conta
+                self._redirect("/caixinha?" + urlencode(query))
 
             def _handle_caixinha_reply_comment(self):
                 if not self._caixinha_auth_or_401():
@@ -1796,6 +1807,7 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
   // sendo digitado, verificando ou com sucesso/erro na tela.
   setInterval(function () {
     if (busy || puzzleBusy || puzzleDragging) return;
+    if (document.querySelector('.user-menu[open]')) return;
     // Com quebra-cabeça na tela, nunca recarregar sozinha: a foto
     // mudaria no meio do arraste. O aviso de sucesso pede Atualizar.
     if (puzzleImg) return;
@@ -1820,7 +1832,7 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 <style>{PANEL_STYLE}</style>
 </head>
 <body>
-<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, f"/?conta={account_id}" if account_id else "/")}{_update_button_html(f"/?conta={account_id}" if account_id else "/")}{_top_links_html()}</header>
+<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, f"/?conta={account_id}" if account_id else "/")}{_update_button_html(f"/?conta={account_id}" if account_id else "/")}{_top_links_html(f"/?conta={account_id}" if account_id else "/")}</header>
 <main>
 {_account_selector_html(accounts or [], account_id, "principal")}
 {_tabs_html("principal", account_id)}

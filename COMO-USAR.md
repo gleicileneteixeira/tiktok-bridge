@@ -3,7 +3,9 @@
 ## O que é
 
 As DMs do TikTok chegam no Chatwoot, na caixa **TikTok**, e você
-responde lá, igual ao WhatsApp. Comentários estão desligados (só DM).
+responde lá, igual ao WhatsApp. Comentários automáticos você liga
+no painel do robô, em **Fluxo/Automação**: ele responde direto no
+TikTok (ex.: comentou `quero` ou `kit`) e **não aparece no Chatwoot**.
 
 ## Criar a caixa (cadastro automático)
 
@@ -18,7 +20,7 @@ responde lá, igual ao WhatsApp. Comentários estão desligados (só DM).
 ## Primeiro login (só uma vez)
 
 1. Abra o painel do robô e entre com usuário e senha (padrão
-   `admin` / `adminadmin`; troque em Configurações → Acesso ao painel).
+   `admin` / `adminadmin`; troque no bonequinho de usuário no topo do painel).
 2. Escaneie o QR com o TikTok no celular: **Perfil → ícone de escanear**.
 3. Se pedir código por SMS ou e-mail, digite o código na página.
 4. Quando a página disser **"Conectado"**, está pronto.
@@ -46,8 +48,9 @@ aparecem depois, quando reconectar.
   envia e a ponte avisa na conversa. Resuma e mande de novo.
 - **Quem nunca falou com a conta:** só recebe 1 mensagem até aceitar.
 - **Demora:** DM chega em até ~25 segundos; comentário em até ~5 minutos.
-- **Comentário vira uma conversa separada** no Chatwoot, com o link do
-  vídeo na primeira mensagem.
+- **Comentário não vira conversa** no Chatwoot: com a automática
+  ligada, a resposta vai direto no comentário do TikTok. A primeira
+  leitura ignora comentários antigos; depois confere a cada ~5 min.
 
 ## Riscos — leia com calma
 

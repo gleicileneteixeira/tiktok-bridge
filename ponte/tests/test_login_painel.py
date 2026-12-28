@@ -2,8 +2,9 @@
 
 Sem procurar token: abre o painel, cai em /entrar, padrão
 admin/adminadmin na stack e no local, trocável na stack/.env
-(BRIDGE_PANEL_USER/BRIDGE_PANEL_PASSWORD) e em Configurações ->
-Acesso ao painel (vale na hora, hash no banquinho, cookies antigos
+(BRIDGE_PANEL_USER/BRIDGE_PANEL_PASSWORD) e no bonequinho de
+usuário no topo do painel — não em Configurações, e Fluxo/Automação
+é aba separada (vale na hora, hash no banquinho, cookies antigos
 derrubados). Token não entra mais por URL. Sem rede, sem segredo real.
 """
 import http.client
@@ -19,7 +20,8 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import panel_auth  # noqa: E402
-from app.caixinha import auth_cookie_headers, auth_cookie_ok  # noqa: E402
+from app.caixinha import (_user_menu_html, auth_cookie_headers,  # noqa: E402
+                          auth_cookie_ok, render_documentation_page)
 from app.config import Config  # noqa: E402
 from app.server import BridgeHTTPServer  # noqa: E402
 from app.service import BridgeService  # noqa: E402
@@ -88,6 +90,18 @@ class TestCredenciais(unittest.TestCase):
         self.assertEqual(panel_auth.safe_next("https://evil.example/"), "/")
         self.assertEqual(panel_auth.safe_next("//evil.example/"), "/")
         self.assertEqual(panel_auth.safe_next("/?token=segredo"), "/")
+
+    def test_login_so_esqueceu_sua_senha_sem_stack_env(self):
+        page = panel_auth.render_login_page("/")
+        self.assertIn("Esqueceu sua senha?", page)
+        self.assertNotIn("stack", page.lower())
+        self.assertNotIn(".env", page)
+        self.assertNotIn("BRIDGE_PANEL_PASSWORD", page)
+        erro = panel_auth.password_config_error(
+            {"BRIDGE_PANEL_PASSWORD": "curta"})
+        self.assertNotIn("stack", erro.lower())
+        self.assertNotIn(".env", erro)
+        self.assertNotIn("BRIDGE_PANEL_PASSWORD", erro)
 
     def test_trava_tentativas(self):
         limiter = panel_auth.LoginRateLimiter()
@@ -188,16 +202,51 @@ class TestLoginHttp(unittest.TestCase):
         self.assertNotIn("token-maquina-teste",
                          dict(headers)["Location"])
 
-    def test_trocar_senha_configuracoes_vale_na_hora(self):
+    def test_bonequinho_topo_e_fluxo_separado(self):
         _, headers, _ = self._login()
         cookie = self._cookie(headers)
-        status, _, body = self._req(
+        for path in ("/", "/caixinha?aba=dms", "/caixinha?aba=fluxo",
+                     "/caixinha?aba=configuracoes",
+                     "/caixinha?aba=comentarios",
+                     "/caixinha/documentacao"):
+            status, _, body = self._req(
+                "GET", path, {"Cookie": cookie})
+            self.assertEqual(status, 200, path)
+            page = body.decode()
+            self.assertIn("class='user-menu'", page, path)
+            self.assertIn(
+                "aria-label='Usuário do painel: trocar senha ou sair'",
+                page, path)
+            self.assertIn("Trocar senha do painel", page, path)
+            self.assertIn("Sair do painel", page, path)
+            # Senha só no bonequinho: um formulário por página.
+            self.assertEqual(page.count("name='nova_senha'"), 1, path)
+            self.assertIn("3 · Fluxo/Automação", page, path)
+            self.assertIn("4 · Configurações", page, path)
+        # Configurações: contas, sem fluxo/automação nem cartão senha.
+        _, _, body = self._req(
             "GET", "/caixinha?aba=configuracoes", {"Cookie": cookie})
-        self.assertEqual(status, 200)
         page = body.decode()
-        self.assertIn("Acesso ao painel", page)
-        self.assertIn("Trocar senha do painel", page)
+        self.assertIn("Contas do TikTok (multi-contas)", page)
+        self.assertNotIn("name='auto_message_text'", page)
+        self.assertNotIn("Acesso ao painel (usuário e senha)", page)
+        # Fluxo/Automação separado: automação, sem contas.
+        _, _, body = self._req(
+            "GET", "/caixinha?aba=fluxo", {"Cookie": cookie})
+        page = body.decode()
+        self.assertIn("name='auto_message_text'", page)
+        self.assertNotIn("Contas do TikTok (multi-contas)", page)
+        # Caixinha avulsa: menu só sai, sem formulário quebrado.
+        avulsa = _user_menu_html("/", allow_change=False)
+        self.assertIn("Sair do painel", avulsa)
+        self.assertNotIn("nova_senha", avulsa)
+        self.assertIn("bonequinho", render_documentation_page())
+
+    def test_trocar_senha_bonequinho_vale_na_hora_e_volta(self):
+        _, headers, _ = self._login()
+        cookie = self._cookie(headers)
         form = urllib.parse.urlencode({
+            "voltar": "/caixinha?aba=fluxo",
             "novo_usuario": "admin", "senha_atual": "adminadmin",
             "nova_senha": "minha-senha-nova",
             "confirmar_senha": "minha-senha-nova"})
@@ -207,7 +256,9 @@ class TestLoginHttp(unittest.TestCase):
              "Content-Type": "application/x-www-form-urlencoded"},
             form.encode())
         self.assertEqual(status, 303)
-        self.assertIn("aviso=", dict(headers)["Location"])
+        location = dict(headers)["Location"]
+        self.assertIn("aba=fluxo", location)
+        self.assertIn("aviso=", location)
         # Hash guardado, nunca a senha em texto.
         stored = self.service.store.get_state("panel_password_hash")
         self.assertTrue(stored.startswith("pbkdf2$"))

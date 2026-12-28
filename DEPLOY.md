@@ -148,7 +148,7 @@ GitHub nem no chat — só nas variáveis da stack, no passo 5.
 1. Abra o painel `https://tiktok-ponte.bigcreditos.com.br/` e entre
    com usuário/senha (padrão `admin` / `adminadmin`, trocável com
    `BRIDGE_PANEL_USER`/`BRIDGE_PANEL_PASSWORD` na stack ou em
-   Configurações → Acesso ao painel).
+   bonequinho de usuário no topo do painel).
 2. A página mostra o QR. No celular, abra o TikTok → **Perfil** → toque
    no ícone de escanear (canto superior) → escaneie o QR.
 3. Se o TikTok pedir código por SMS/e-mail, digite o código na página.
@@ -159,9 +159,10 @@ GitHub nem no chat — só nas variáveis da stack, no passo 5.
 1. De outra conta do TikTok, mande uma DM para a conta ligada.
 2. Em até ~25 s ela aparece no Chatwoot, na caixa TikTok.
 3. Responda no Chatwoot e confirme que a resposta chega no TikTok.
-4. Comente num vídeo da conta e confirme que o comentário vira uma
-   conversa no Chatwoot (até ~5 min).
-5. Responda o comentário com até 150 caracteres e confirme no TikTok.
+4. Ligue os comentários automáticos no painel (Fluxo/Automação),
+   comente `quero` ou `kit` num vídeo de outra conta e confirme a
+   resposta direto no TikTok em até ~5 min, sem conversa nova no
+   Chatwoot. A primeira leitura ignora comentários antigos.
 
 ## 9. Como funciona o cadastro automático (endpoint da ponte)
 

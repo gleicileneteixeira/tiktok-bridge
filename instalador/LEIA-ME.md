@@ -13,7 +13,8 @@ servidor) ainda estiver ligado na mesma conta, desligue ele antes de
 ligar o novo. Dois robôs na mesma conta derrubam um ao outro.
 
 O login é por QR code, igual televisão: **a senha nunca é guardada**.
-Comentários nascem desligados (só DM). Até 3 contas no mesmo robô
+Comentários automáticos nascem desligados; ligue no painel em
+Fluxo/Automação para responder direto no TikTok, sem ir ao ATTO. Até 3 contas no mesmo robô
 vai bem; mais que isso pesa na máquina.
 
 ## O que você precisa ter em mãos
@@ -131,7 +132,7 @@ Só depois disso dizemos que funcionou.
 ## Problemas comuns
 
 - **Tela de entrar no painel:** usuário `admin`, senha `adminadmin`
-  (padrão). Troque em **Configurações → Acesso ao painel** ou no
+  (padrão). Troque no **bonequinho de usuário no topo do painel** ou no
   `.env` (`BRIDGE_PANEL_USER`/`BRIDGE_PANEL_PASSWORD`) e reinicie.
   Esqueceu a senha trocada na tela? Ela fica guardada no robô;
   peça ajuda antes de apagar qualquer volume.

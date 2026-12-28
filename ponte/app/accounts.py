@@ -9,8 +9,8 @@ mesmo processo da ponte, um serviço separado por conta ativa:
 - banquinho próprio (data_dir/contas/<session>/bridge.db): IDs,
   conversas, configurações e automática de uma conta nunca misturam
   com os da outra;
-- escuta (SSE) + vigia de 60s próprios; comentários só se a trava
-  geral COMMENTS_ENABLED estiver ligada (padrão: só-DM).
+- escuta (SSE) + vigia de 60s próprios; comentários automáticos
+  por conta, ligados no painel dela, sem ir para o ATTO.
 
 A conta atual (padrão) entra pronta de fora e NÃO é tocada: mesmo
 serviço, mesma sessão, mesma caixa, mesmo banco de sempre. Conta
@@ -144,10 +144,9 @@ class AccountManager:
             threading.Thread(target=service.watchdog_loop,
                              name=f"conta-{session}-vigia",
                              daemon=True).start()
-            if getattr(service.config, "comments_enabled", False):
-                threading.Thread(target=service.comment_loop,
-                                 name=f"conta-{session}-comentarios",
-                                 daemon=True).start()
+            threading.Thread(target=service.comment_loop,
+                             name=f"conta-{session}-comentarios",
+                             daemon=True).start()
         return service
 
     def _build_service(self, account, secret=""):

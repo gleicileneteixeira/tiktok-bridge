@@ -134,7 +134,7 @@ a.badge:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
   border-bottom-left-radius:5px; }
 .msg .who { display:block; font-size:11px; font-weight:700; letter-spacing:.04em;
   text-transform:uppercase; opacity:.72; margin-bottom:3px; }
-textarea, input[type=text], input:not([type]) { width:100%;
+textarea, input[type=text], input[type=password], input:not([type]) { width:100%;
   background:rgba(7,10,20,.8); color:var(--text); border:1px solid #33436a;
   border-radius:12px; padding:11px 13px; font:inherit; }
 textarea { min-height:64px; resize:vertical; }
@@ -298,6 +298,33 @@ a.icon-link { display:inline-flex; align-items:center; gap:8px; min-height:40px;
   border:1px solid var(--line); font-size:13px; font-weight:650; }
 a.icon-link:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
 a.icon-link svg { width:19px; height:19px; flex:0 0 19px; fill:currentColor; }
+/* Bonequinho de usuário no topo: senha/trocar/sair moram aqui,
+   não na aba Configurações. <details> nativo, sem JavaScript. */
+.user-menu { position:relative; margin-left:auto; }
+.user-menu > summary { list-style:none; cursor:pointer; display:inline-flex;
+  align-items:center; gap:8px; min-height:40px; padding:8px 13px;
+  border-radius:999px; background:#182238; color:#c3d2ec;
+  border:1px solid var(--line); font-size:13px; font-weight:650;
+  user-select:none; }
+.user-menu > summary::-webkit-details-marker { display:none; }
+.user-menu > summary:hover, .user-menu[open] > summary {
+  border-color:var(--blue); color:#fff; }
+.user-menu > summary:focus-visible { outline:3px solid var(--cyan);
+  outline-offset:2px; }
+.user-menu > summary svg { width:19px; height:19px; flex:0 0 19px;
+  fill:currentColor; }
+.user-panel { position:absolute; right:0; top:calc(100% + 8px); z-index:120;
+  width:min(340px,calc(100vw - 24px)); padding:16px; border-radius:16px;
+  background:linear-gradient(165deg,#16203a,#0d1326);
+  border:1px solid var(--violet);
+  box-shadow:0 16px 44px rgba(0,0,0,.6), 0 0 0 1px rgba(37,244,238,.18); }
+.user-panel h3 { margin:0 0 6px; font-size:15.5px; color:#dbe7ff; }
+.user-panel p { margin:0 0 10px; color:var(--muted); font-size:13px; }
+.user-panel label { display:block; margin:10px 0; font-size:14px; }
+.user-panel input { margin-top:6px; }
+.user-panel button { width:100%; }
+.user-panel .logout-btn { background:#2a1626; color:#ffb3b8;
+  border:1px solid rgba(251,113,133,.55); box-shadow:none; }
 /* Ajuda clicável (?) ao lado dos campos difíceis. */
 .help { display:inline-block; vertical-align:middle; margin-left:7px; }
 .help > summary { list-style:none; cursor:pointer; width:24px; height:24px;
@@ -441,8 +468,61 @@ def _docs_link_html():
     )
 
 
-def _top_links_html():
-    return _github_link_html() + _docs_link_html()
+def _user_menu_html(voltar="/", allow_change=True):
+    """Bonequinho de usuário no topo: trocar senha e sair.
+
+    É aqui que a senha mora (configurações do usuário), não na aba
+    Configurações. Clica abre, clica de novo fecha (<details> nativo,
+    sem JavaScript). Trocar vale na hora pelo mesmo POST de antes;
+    ``voltar`` traz de volta para a tela onde a pessoa estava.
+    Na Caixinha avulsa antiga não há onde guardar a troca (serviço
+    separado, sem o banquinho): lá o menu só sai e explica.
+    """
+    if allow_change:
+        change = (
+            "<p>É com esse usuário e senha que você entra no painel, "
+            "sem link com token. Trocou aqui, já vale na hora e os "
+            "outros aparelhos pedem login de novo.</p>"
+            "<form method='post' action='/caixinha/senha-painel'>"
+            f"<input type='hidden' name='voltar' value='{_esc(voltar)}'>"
+            "<label>Usuário "
+            "<input type='text' name='novo_usuario' "
+            "placeholder='admin' autocomplete='username'></label>"
+            "<label>Senha atual "
+            "<input type='password' name='senha_atual' required "
+            "autocomplete='current-password'></label>"
+            "<label>Nova senha "
+            "<input type='password' name='nova_senha' required "
+            "minlength='8' autocomplete='new-password'></label>"
+            "<label>Confirmar nova senha "
+            "<input type='password' name='confirmar_senha' required "
+            "minlength='8' autocomplete='new-password'></label>"
+            "<button type='submit'>Trocar senha do painel</button>"
+            "</form>")
+    else:
+        change = (
+            "<p>Nesta Caixinha avulsa a senha é a da stack/.env. "
+            "Para trocar na tela, use o bonequinho no painel "
+            "unificado do robô.</p>")
+    return (
+        "<details class='user-menu'>"
+        "<summary title='Usuário do painel: trocar senha ou sair' "
+        "aria-label='Usuário do painel: trocar senha ou sair'>"
+        "<svg viewBox='0 0 24 24' aria-hidden='true' focusable='false'>"
+        "<path d='M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-3.31 0-10 "
+        "1.67-10 5v3h20v-3c0-3.33-6.69-5-10-5z'/></svg>"
+        "Usuário</summary>"
+        "<div class='user-panel'><h3>Usuário do painel</h3>"
+        + change
+        + "<form method='post' action='/sair' style='margin-top:8px'>"
+          "<button class='logout-btn' type='submit'>"
+          "Sair do painel</button></form>"
+          "</div></details>")
+
+
+def _top_links_html(voltar="/", allow_change=True):
+    return (_github_link_html() + _docs_link_html()
+            + _user_menu_html(voltar, allow_change=allow_change))
 
 
 def _help_html(title, body_html):
@@ -939,7 +1019,7 @@ def _render_page(params):
         f"<a class='badge' href='{_esc(_status_url())}' target='_blank' rel='noopener'>"
         "Login / QR</a>"
     )
-    parts.append(_top_links_html())
+    parts.append(_top_links_html("/", allow_change=False))
     parts.append("</header><main>")
     if aviso:
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
@@ -1017,7 +1097,7 @@ def _render_page(params):
         "var editing=a&&(a.tagName==='TEXTAREA'||a.tagName==='INPUT');"
         "var hasText=false;"
         "document.querySelectorAll('textarea,input[type=text]').forEach(function(el){if(el.value.trim())hasText=true;});"
-        "if(!editing&&!hasText&&!document.querySelector('.popup')){location.reload();}else{setTimeout(checkReload,15000);}"
+        "if(!editing&&!hasText&&!document.querySelector('.popup')&&!document.querySelector('.user-menu[open]')){location.reload();}else{setTimeout(checkReload,15000);}"
         "}"
         "setTimeout(checkReload,15000);"
         "</script>"
@@ -1051,7 +1131,7 @@ def _render_comments_page(params):
     parts.append("<a class='badge' href='/'>← Voltar para DMs</a>")
     parts.append("<a class='badge' href='/comentarios?force=1&posts=" + str(limit_posts) + "'>Atualizar agora</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
-    parts.append(_top_links_html())
+    parts.append(_top_links_html("/comentarios", allow_change=False))
     parts.append("</header><main>")
     if aviso:
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
@@ -1169,9 +1249,11 @@ def _tabs_html(active, conta=None):
         ("principal", "1 · Principal",
          f"/?conta={conta}" if conta else "/"),
         ("dms", "2 · DMs", f"/caixinha?aba=dms{suffix}"),
-        ("configuracoes", "3 · Configurações",
+        ("fluxo", "3 · Fluxo/Automação",
+         f"/caixinha?aba=fluxo{suffix}"),
+        ("configuracoes", "4 · Configurações",
          f"/caixinha?aba=configuracoes{suffix}"),
-        ("comentarios", "4 · Comentários",
+        ("comentarios", "5 · Comentários",
          f"/caixinha?aba=comentarios{suffix}"),
     ]
     parts = ["<nav class='tabs' aria-label='Abas do painel'>"]
@@ -1222,7 +1304,7 @@ def _enter_script(enter_to_send):
 
 
 
-def render_documentation_page(service=None):
+def render_documentation_page(service=None, aviso="", erro=""):
     """Página própria de documentação do robô (mesmo desenho do painel)."""
     robot_enabled = True
     account = ""
@@ -1242,18 +1324,24 @@ def render_documentation_page(service=None):
          "cai na caixa do ATTO com nome, foto e @ da pessoa, cada pessoa "
          "na sua conversa. Você responde pelo ATTO (ou pela aba DMs "
          "daqui) e a resposta chega na mesma pessoa no TikTok.</p>"
-         "<p>Hoje ele trabalha <strong>só com DM</strong>. Comentários "
-         "ficam desligados até você mandar religar; a automática de "
-         "comentários já está preparada nas Configurações.</p>"),
+         "<p>Comentários automáticos você liga em "
+         "<strong>Fluxo/Automação</strong>: ele responde direto no "
+         "TikTok e <strong>não aparece no ATTO</strong>.</p>"),
         ("abas", "As abas do painel",
          "<ul><li><strong>1 · Principal:</strong> conexão, números "
          "clicáveis (recebidas/enviadas, respondidas/não respondidas) e "
          "últimos eventos com filtro de 10/100/1000.</li>"
          "<li><strong>2 · DMs:</strong> conversas e resposta direta.</li>"
-         "<li><strong>3 · Configurações:</strong> fluxos e automáticas, "
+         "<li><strong>3 · Fluxo/Automação:</strong> fluxos e automáticas, "
          "com exemplos já preenchidos e <strong>?</strong> de ajuda em "
          "cada campo difícil.</li>"
-         "<li><strong>4 · Comentários:</strong> desligado no só-DM.</li></ul>"),
+         "<li><strong>4 · Configurações:</strong> contas do TikTok "
+         "(multi-contas).</li>"
+         "<li><strong>5 · Comentários:</strong> leitura/resposta manual "
+         "quando a automática está ligada.</li></ul>"
+         "<p>A <strong>senha do painel</strong> não fica em "
+         "Configurações: ela mora no <strong>bonequinho de usuário "
+         "no topo</strong> — clique nele para trocar a senha ou sair.</p>"),
         ("ligar-desligar", "Botão desligar/ligar o robô",
          "<p>O botão no topo para a escuta, a varredura, a automática e "
          "os envios, <strong>sem apagar a sessão</strong>. Ligar de novo "
@@ -1269,7 +1357,7 @@ def render_documentation_page(service=None):
          "estar ligado: desligou o computador, o robô pausa até ligar "
          "de novo.</p>"),
         ("automatica", "Mensagem automática (fluxos)",
-         "<p>Nas Configurações, os campos já vêm com <strong>exemplos "
+         "<p>Em Fluxo/Automação, os campos já vêm com <strong>exemplos "
          "editáveis</strong>: é só ajustar o texto e ligar. Exemplo "
          "preenchido não envia nada enquanto estiver desligado, e só "
          "passa a valer quando você salvar.</p>"
@@ -1289,11 +1377,14 @@ def render_documentation_page(service=None):
          "mensagens curtas e atraso de digitação ficam em Tempo e "
          "comportamento.</li></ul>"),
         ("comentarios", "Comentários automáticos",
-         "<p>Preparados por palavras-chave (exemplo: <code>kit, preço, "
-         "valor, quero</code>), respondendo direto no TikTok, sem criar "
-         "conversa no ATTO. <code>{usuario}</code> vira o @ da pessoa. "
-         "Salvar aqui <strong>não religa</strong> a varredura de "
-         "comentários: isso só acontece quando você mandar.</p>"),
+         "<p>Por palavras-chave (exemplo: <code>kit, preço, valor, "
+         "quero</code>): comentou uma delas, ele responde direto no "
+         "TikTok, <strong>sem criar conversa no ATTO</strong>. "
+         "<code>{usuario}</code> vira o @ da pessoa. Ligar e salvar em "
+         "Fluxo/Automação <strong>liga a varredura na hora</strong>; a "
+         "primeira leitura só marca os comentários antigos como vistos "
+         "(não responde comentário velho) e depois confere a cada "
+         "5 minutos.</p>"),
         ("repetidas", "Mensagem antiga não volta como nova",
          "<p>Cada mensagem tem um ID guardado para sempre num banquinho "
          "interno do robô (sem precisar de outro banco). Se o TikTok "
@@ -1348,9 +1439,11 @@ def render_documentation_page(service=None):
             "Documentação do robô", "Motor TikTok · como funciona")
         + f"<span class='badge {'ok' if robot_enabled else 'err'}'>"
         + _esc(badge) + "</span>"
-        + _top_links_html()
+        + _top_links_html("/caixinha/documentacao")
         + "</header><main>"
         + _tabs_html("")
+        + (f"<div class='banner ok'>{_esc(aviso)}</div>" if aviso else "")
+        + (f"<div class='banner err'>{_esc(erro)}</div>" if erro else "")
         + "<section class='card doc'><h2>Guia rápido</h2>"
         "<p>Tudo do robô explicado em linguagem simples, na mesma tela "
         "do painel. Toque num assunto para ir direto.</p>"
@@ -1401,7 +1494,7 @@ def render_caixinha_page(params, service=None, ui=None):
     comments_enabled = bool(settings.get("comments_enabled"))
     robot_enabled = bool(settings.get("robot_enabled", True))
     aba = (params.get("aba") or ["dms"])[0]
-    if aba not in ("dms", "configuracoes", "comentarios"):
+    if aba not in ("dms", "fluxo", "configuracoes", "comentarios"):
         aba = "dms"
     aviso = (params.get("aviso") or [""])[0]
     erro = (params.get("erro") or [""])[0]
@@ -1450,7 +1543,7 @@ def render_caixinha_page(params, service=None, ui=None):
         f"<a class='badge' href='/caixinha?aba={aba}{_conta_qs}'>"
         "Atualizar</a>")
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
-    parts.append(_top_links_html())
+    parts.append(_top_links_html(f"/caixinha?aba={aba}{_conta_qs}"))
     parts.append("</header><main>")
     parts.append(_account_selector_html(
         settings.get("accounts") or [], _conta, aba))
@@ -1467,501 +1560,483 @@ def render_caixinha_page(params, service=None, ui=None):
         parts.append(f"<div class='banner err'>{_esc(erro or login_error)}</div>")
     parts.append(_update_banner_html())
 
-    if aba == "configuracoes":
+    if aba in ("fluxo", "configuracoes"):
         auto_text = _esc(settings.get("auto_message_display_text")
                          or settings.get("auto_message_text") or "")
         _example_note = (
             "<div class='example-note'>Exemplo já preenchido para você "
             "editar: só passa a valer quando salvar, e nada envia "
             "enquanto a automática estiver desligada.</div>")
-        parts.append("<div class='card'>" + _card_head(
-            "Configurações",
-            "Fluxos, gatilhos e mensagens automáticas do robô."))
-        # Acesso ao painel: trocar usuário/senha aqui vale na hora,
-        # sem caçar token nem mexer na stack. Padrão admin/adminadmin.
-        parts.append(
-            "<h3>Acesso ao painel (usuário e senha)</h3>"
-            "<div class='counter'>É com esse usuário e senha que você "
-            "entra no painel — sem link com token. Trocou aqui, já "
-            "vale na hora e os outros aparelhos pedem login de novo. "
-            "A senha inicial também pode vir da stack/.env "
-            "(BRIDGE_PANEL_USER / BRIDGE_PANEL_PASSWORD).</div>"
-            f"<form method='post' action='{base_path}/senha-painel'>"
-            "<label>Usuário "
-            "<input type='text' name='novo_usuario' "
-            "placeholder='admin' autocomplete='username'></label> "
-            "<label>Senha atual "
-            "<input type='password' name='senha_atual' required "
-            "autocomplete='current-password'></label> "
-            "<label>Nova senha "
-            "<input type='password' name='nova_senha' required "
-            "minlength='8' autocomplete='new-password'></label> "
-            "<label>Confirmar nova senha "
-            "<input type='password' name='confirmar_senha' required "
-            "minlength='8' autocomplete='new-password'></label> "
-            "<button type='submit'>Trocar senha do painel</button>"
-            "</form>"
-            f"<form method='post' action='/sair' style='margin-top:8px'>"
-            "<button type='submit'>Sair do painel</button></form>")
-        _trig_labels = {
-            "todas": "qualquer mensagem", "contem": "palavra contida",
-            "igual": "palavra igual", "comeca": "começa com a palavra",
-            "termina": "termina com a palavra", "regex": "regex"}
-        _dm_on = bool(settings.get("auto_message_enabled"))
-        _cm_on = bool(settings.get("comment_auto_enabled"))
-        def _step(n, title, desc, on, pill):
-            return (
-                f"<div class='flow-step{'' if on else ' off'}'>"
-                f"<span class='n'>{n}</span><b>{title}</b>"
-                f"<span>{desc}</span>"
-                f"<span class='pill{'' if on else ' off'}'>{pill}</span></div>")
-        parts.append(
-            "<div class='flow'>"
-            + _step(1, "Mensagem chega",
-                    "DM nova no TikTok cai no ATTO com nome e @.", True,
-                    "sempre")
-            + "<div class='flow-arrow'>→</div>"
-            + _step(2, "Gatilho do DM",
-                    "Aciona com: " + _esc(_trig_labels.get(
-                        settings.get("auto_trigger_type") or "todas",
-                        "qualquer mensagem")) + ".", _dm_on,
-                    "ligado" if _dm_on else "desligado")
-            + "<div class='flow-arrow'>→</div>"
-            + _step(3, "Espera",
-                    f"{_esc(settings.get('auto_message_delay_minutes', 5))} min "
-                    "sem resposta humana; se você responder antes, cancela.",
-                    _dm_on, "aguardando "
-                    f"{settings.get('auto_message_pending_count', 0)}")
-            + "<div class='flow-arrow'>→</div>"
-            + _step(4, "Resposta automática",
-                    "Sorteia uma versão chamando para o WhatsApp.", _dm_on,
-                    "só na primeira" if settings.get(
-                        "auto_message_mode") == "primeira"
-                    else "a cada mensagem")
-            + "<div class='flow-arrow'>→</div>"
-            + _step(5, "Comentários",
-                    "Responde direto no TikTok, sem criar conversa no ATTO.",
-                    _cm_on and comments_enabled,
-                    "ligado" if _cm_on and comments_enabled else
-                    "preparado, varredura desligada" if _cm_on
-                    else "desligado")
-            + "</div>")
-        # Multi-contas: cada conta separada; nova entra preparada e
-        # desligada, sem login/worker e sem mexer na atual.
-        parts.append("<h3>Contas do TikTok (multi-contas)"
-                     + _help_html(
-                         "Multi-contas",
-                         "Cada conta tem sessão, caixa do ATTO, "
-                         "configurações, automáticas, IDs e conversas "
-                         "separados, no mesmo robô e no mesmo painel "
-                         "(seletor de conta no topo). Com o "
-                         "identificador e o segredo da caixa dela, ela "
-                         "nasce ativa e você lê o QR dela na Principal "
-                         "dela. Sem os dois, nasce só preparada e "
-                         "desligada. Até 3 contas vai bem; mais pesa, "
-                         "porque cada uma abre um navegador escondido. "
-                         "O limite é 3 no painel (liberável no código "
-                         "com BRIDGE_MAX_ACCOUNTS).")
-                     + "</h3>")
-        _accounts = settings.get("accounts") or []
-        if _accounts:
-            _cards = ""
-            for _acc in _accounts:
-                _current = bool(_acc.get("is_default"))
-                _selected = _acc.get("id") == settings.get("account_id")
-                _label = _acc.get("name") or "Conta"
-                if _acc.get("username"):
-                    _label += f" (@{_acc['username']})"
-                if _current:
-                    _status = "conta atual, atendendo agora"
-                    _pill = "atual"
-                elif _acc.get("status") == "active":
-                    _status = ("ativa, com sessão e caixa próprias"
-                               + (" — você está no painel dela"
-                                  if _selected else ""))
-                    _pill = "ativa"
-                else:
-                    _status = "preparada e desligada, sem login"
-                    _pill = "preparada"
-                _cards += (
-                    f"<div class='account-card{' current' if _selected else ''}'>"
-                    f"<b>{_esc(_label)}</b>"
-                    f"<span>sessão separada: {_esc(_acc.get('session_name') or '')}</span>"
-                    f"<span>{_status}</span>"
-                    f"<span class='pill{'' if _pill in ('atual', 'ativa') else ' off'}'>{_pill}</span>"
-                    + (f"<span><a href='/caixinha?aba=configuracoes"
-                       f"&conta={_acc['id']}'>Abrir painel dela</a> · "
-                       f"<a href='/?conta={_acc['id']}'>QR/login dela</a>"
-                       "</span>"
-                       if _pill in ("atual", "ativa") and not _selected
-                       else "")
-                    + "</div>")
-            parts.append(f"<div class='accounts'>{_cards}</div>")
-        _max_accounts = int(settings.get("max_accounts") or 0)
-        _at_limit = bool(_max_accounts) and len(_accounts) >= _max_accounts
-        if _at_limit:
-            parts.append(
-                "<div class='banner err'>Limite de "
-                f"{_max_accounts} contas no painel atingido: até "
-                f"{_max_accounts} vai bem, mais pesa (cada conta abre "
-                "um navegador escondido). Para liberar mais, "
-                "BRIDGE_MAX_ACCOUNTS no .env.</div>")
+        if aba == "fluxo":
+            parts.append("<div class='card'>" + _card_head(
+                "Fluxo/Automação",
+                "Fluxos, gatilhos e mensagens automáticas do robô."))
         else:
+            parts.append("<div class='card'>" + _card_head(
+                "Configurações",
+                "Contas do TikTok. A senha do painel fica no "
+                "bonequinho de usuário no topo, e o fluxo/automação "
+                "tem aba própria."))
+        if aba == "fluxo":
+            _trig_labels = {
+                "todas": "qualquer mensagem", "contem": "palavra contida",
+                "igual": "palavra igual", "comeca": "começa com a palavra",
+                "termina": "termina com a palavra", "regex": "regex"}
+            _dm_on = bool(settings.get("auto_message_enabled"))
+            _cm_on = bool(settings.get("comment_auto_enabled"))
+            def _step(n, title, desc, on, pill):
+                return (
+                    f"<div class='flow-step{'' if on else ' off'}'>"
+                    f"<span class='n'>{n}</span><b>{title}</b>"
+                    f"<span>{desc}</span>"
+                    f"<span class='pill{'' if on else ' off'}'>{pill}</span></div>")
             parts.append(
-                "<div class='counter'>Até 3 contas vai bem; mais pesa "
-                "(cada conta abre um navegador escondido).</div>")
-        parts.append(
-            f"<form method='post' action='{base_path}/contas'>"
-            "<label>Nome da conta nova "
-            "<input type='text' name='account_name' "
-            "placeholder='Exemplo: Loja 2'></label> "
-            "<label>@ do TikTok (opcional) "
-            "<input type='text' name='account_username' "
-            "placeholder='@exemplo'></label>"
-            "<label>Identificador da caixa dela no ATTO "
-            "<input type='text' name='account_inbox_identifier' "
-            "placeholder='cole o identificador da caixa dela' "
-            "autocomplete='off'></label>"
-            "<label>Segredo do webhook dela "
-            "<input type='password' name='account_webhook_secret' "
-            "placeholder='cole o segredo do webhook da caixa dela' "
-            "autocomplete='off'></label>"
-            "<button type='submit'"
-            + (" disabled" if _at_limit else "")
-            + ">Adicionar conta</button>"
-            "<div class='counter'>com identificador+segredo ela nasce "
-            "ativa, com sessão e caixa próprias, e você lê o QR dela "
-            "na Principal dela; sem os dois, nasce só preparada e "
-            "desligada. A conta atual não é mexida.</div></form>")
-        parts.append(
-            f"<form method='post' action='{base_path}/configuracoes"
-            f"{_conta_suffix(settings)}'>")
-        parts.append(
-            "<label><input type='checkbox' name='enter_to_send' value='1'"
-            + (" checked" if enter_to_send else "")
-            + "> Enviar com Enter (Shift+Enter quebra linha)</label><br><br>"
-        )
-        parts.append("<h3>Automática no DM" + _help_html(
-            "Automática no DM",
-            "Se a pessoa mandar DM e ninguém responder dentro do prazo, "
-            "o robô sorteia uma das versões abaixo e envia. Exemplo: "
-            "prazo de <code>5</code> minutos = ela espera 5 minutos; se "
-            "você responder antes, cancela. Desligada, nada envia.")
-            + "</h3>")
-        if settings.get("auto_message_env_locked_off"):
+                "<div class='flow'>"
+                + _step(1, "Mensagem chega",
+                        "DM nova no TikTok cai no ATTO com nome e @.", True,
+                        "sempre")
+                + "<div class='flow-arrow'>→</div>"
+                + _step(2, "Gatilho do DM",
+                        "Aciona com: " + _esc(_trig_labels.get(
+                            settings.get("auto_trigger_type") or "todas",
+                            "qualquer mensagem")) + ".", _dm_on,
+                        "ligado" if _dm_on else "desligado")
+                + "<div class='flow-arrow'>→</div>"
+                + _step(3, "Espera",
+                        f"{_esc(settings.get('auto_message_delay_minutes', 5))} min "
+                        "sem resposta humana; se você responder antes, cancela.",
+                        _dm_on, "aguardando "
+                        f"{settings.get('auto_message_pending_count', 0)}")
+                + "<div class='flow-arrow'>→</div>"
+                + _step(4, "Resposta automática",
+                        "Sorteia uma versão chamando para o WhatsApp.", _dm_on,
+                        "só na primeira" if settings.get(
+                            "auto_message_mode") == "primeira"
+                        else "a cada mensagem")
+                + "<div class='flow-arrow'>→</div>"
+                + _step(5, "Comentários",
+                        "Responde direto no TikTok, sem criar conversa no ATTO.",
+                        _cm_on,
+                        "ligado, sem ATTO" if _cm_on else "desligado")
+                + "</div>")
+        if aba == "configuracoes":
+            # Multi-contas: cada conta separada; nova entra preparada e
+            # desligada, sem login/worker e sem mexer na atual.
+            parts.append("<h3>Contas do TikTok (multi-contas)"
+                         + _help_html(
+                             "Multi-contas",
+                             "Cada conta tem sessão, caixa do ATTO, "
+                             "configurações, automáticas, IDs e conversas "
+                             "separados, no mesmo robô e no mesmo painel "
+                             "(seletor de conta no topo). Com o "
+                             "identificador e o segredo da caixa dela, ela "
+                             "nasce ativa e você lê o QR dela na Principal "
+                             "dela. Sem os dois, nasce só preparada e "
+                             "desligada. Até 3 contas vai bem; mais pesa, "
+                             "porque cada uma abre um navegador escondido. "
+                             "O limite é 3 no painel (liberável no código "
+                             "com BRIDGE_MAX_ACCOUNTS).")
+                         + "</h3>")
+            _accounts = settings.get("accounts") or []
+            if _accounts:
+                _cards = ""
+                for _acc in _accounts:
+                    _current = bool(_acc.get("is_default"))
+                    _selected = _acc.get("id") == settings.get("account_id")
+                    _label = _acc.get("name") or "Conta"
+                    if _acc.get("username"):
+                        _label += f" (@{_acc['username']})"
+                    if _current:
+                        _status = "conta atual, atendendo agora"
+                        _pill = "atual"
+                    elif _acc.get("status") == "active":
+                        _status = ("ativa, com sessão e caixa próprias"
+                                   + (" — você está no painel dela"
+                                      if _selected else ""))
+                        _pill = "ativa"
+                    else:
+                        _status = "preparada e desligada, sem login"
+                        _pill = "preparada"
+                    _cards += (
+                        f"<div class='account-card{' current' if _selected else ''}'>"
+                        f"<b>{_esc(_label)}</b>"
+                        f"<span>sessão separada: {_esc(_acc.get('session_name') or '')}</span>"
+                        f"<span>{_status}</span>"
+                        f"<span class='pill{'' if _pill in ('atual', 'ativa') else ' off'}'>{_pill}</span>"
+                        + (f"<span><a href='/caixinha?aba=configuracoes"
+                           f"&conta={_acc['id']}'>Abrir painel dela</a> · "
+                           f"<a href='/?conta={_acc['id']}'>QR/login dela</a>"
+                           "</span>"
+                           if _pill in ("atual", "ativa") and not _selected
+                           else "")
+                        + "</div>")
+                parts.append(f"<div class='accounts'>{_cards}</div>")
+            _max_accounts = int(settings.get("max_accounts") or 0)
+            _at_limit = bool(_max_accounts) and len(_accounts) >= _max_accounts
+            if _at_limit:
+                parts.append(
+                    "<div class='banner err'>Limite de "
+                    f"{_max_accounts} contas no painel atingido: até "
+                    f"{_max_accounts} vai bem, mais pesa (cada conta abre "
+                    "um navegador escondido). Para liberar mais, "
+                    "BRIDGE_MAX_ACCOUNTS no .env.</div>")
+            else:
+                parts.append(
+                    "<div class='counter'>Até 3 contas vai bem; mais pesa "
+                    "(cada conta abre um navegador escondido).</div>")
             parts.append(
-                "<div class='banner err'>Automática travada desligada no "
-                ".env (AUTO_MESSAGE_ENABLED=false): ela não agenda nem "
-                "envia até tirar a trava. Deixe vazio no .env para a "
-                "tela mandar.</div>")
-        parts.append(
-            "<label><input type='checkbox' name='auto_message_enabled' value='1'"
-            + (" checked" if settings.get("auto_message_enabled") else "")
-            + "> Mensagem automática se ninguém responder dentro do prazo "
-            "(inclui quem já está aguardando; cancela se responder antes)</label>"
-        )
-        mode = settings.get("auto_message_mode") or "cada_mensagem"
-        parts.append(
-            "<div>Quando enviar:<br>"
-            "<label><input type='radio' name='auto_message_mode' "
-            "value='primeira'" + (" checked" if mode == "primeira" else "")
-            + "> Só na primeira mensagem da conversa</label><br>"
-            "<label><input type='radio' name='auto_message_mode' "
-            "value='cada_mensagem'"
-            + (" checked" if mode != "primeira" else "")
-            + "> A cada mensagem recebida (novo episódio sem resposta; "
-            "várias seguidas viram uma só)</label>"
-            + _help_html(
-                "Só na primeira ou a cada mensagem",
-                "<code>Só na primeira</code>: uma automática por conversa, "
-                "nunca mais. <code>A cada mensagem</code>: cada vez que a "
-                "pessoa escrever de novo e ficar sem resposta, agenda de "
-                "novo (respeitando o tempo de não repetir). Exemplo: ela "
-                "escreveu hoje e amanhã de novo = duas automáticas.")
-            + "</div>"
-        )
-        if settings.get("auto_message_enabled"):
+                f"<form method='post' action='{base_path}/contas'>"
+                "<label>Nome da conta nova "
+                "<input type='text' name='account_name' "
+                "placeholder='Exemplo: Loja 2'></label> "
+                "<label>@ do TikTok (opcional) "
+                "<input type='text' name='account_username' "
+                "placeholder='@exemplo'></label>"
+                "<label>Identificador da caixa dela no ATTO "
+                "<input type='text' name='account_inbox_identifier' "
+                "placeholder='cole o identificador da caixa dela' "
+                "autocomplete='off'></label>"
+                "<label>Segredo do webhook dela "
+                "<input type='password' name='account_webhook_secret' "
+                "placeholder='cole o segredo do webhook da caixa dela' "
+                "autocomplete='off'></label>"
+                "<button type='submit'"
+                + (" disabled" if _at_limit else "")
+                + ">Adicionar conta</button>"
+                "<div class='counter'>com identificador+segredo ela nasce "
+                "ativa, com sessão e caixa próprias, e você lê o QR dela "
+                "na Principal dela; sem os dois, nasce só preparada e "
+                "desligada. A conta atual não é mexida.</div></form>")
+        if aba == "fluxo":
             parts.append(
-                "<div class='counter'>Automática ligada · aguardando "
-                f"agora: {settings.get('auto_message_pending_count', 0)} "
-                "conversa(s)</div>")
-        delay = settings.get("auto_message_delay_minutes", 5)
-        cooldown = settings.get("auto_message_cooldown_minutes", 60)
-        parts.append(
-            "<label>Esperar (minutos) <input type='number' min='1' max='1440' "
-            f"name='auto_message_delay_minutes' value='{_esc(delay)}'></label> "
-            "<label>Não repetir na mesma conversa por (minutos) "
-            "<input type='number' min='0' max='10080' "
-            f"name='auto_message_cooldown_minutes' value='{_esc(cooldown)}'></label>"
-            + _help_html(
-                "Esperar e não repetir",
-                "<code>Esperar</code> é o prazo sem resposta humana antes "
-                "de enviar (exemplo: <code>5</code>). <code>Não repetir</code> "
-                "é o descanso na mesma conversa depois de uma automática "
-                "(exemplo: <code>60</code> = no máximo uma por hora; "
-                "<code>0</code> = pode repetir a cada novo episódio).")
-        )
-        parts.append(
-            "<textarea name='auto_message_text' rows='8' "
-            "placeholder='Uma versão por linha (só texto, até "
-            f"{COMMENT_MAX_CHARS} caracteres cada)...'>{auto_text}</textarea>"
-        )
-        parts.append(
-            f"<div class='counter'>uma versão por linha · sorteia uma a cada envio · "
-            f"máximo {COMMENT_MAX_CHARS} caracteres por versão · só texto</div>"
-            + (_example_note if not settings.get("auto_message_text")
-               else "")
-        )
-        parts.append("<h3>Automática nos comentários (palavras-chave)"
-                     + _help_html(
-                         "Automática nos comentários",
-                         "Quando a varredura de comentários estiver ligada, "
-                         "comentário com uma das palavras-chave recebe uma "
-                         "resposta direto no TikTok, sem criar conversa no "
-                         "ATTO. Exemplo: palavras <code>kit, preço</code> = "
-                         "quem comentar <code>quero o kit</code> recebe a "
-                         "resposta. Uma automática por pessoa em cada vídeo.")
-                     + "</h3>")
-        if not comments_enabled:
+                f"<form method='post' action='{base_path}/configuracoes"
+                f"{_conta_suffix(settings)}'>")
             parts.append(
-                "<div class='banner err'>Preparada, mas desligada na "
-                "prática: a varredura de comentários está desligada "
-                "(só-DM). Salvar aqui não religa a varredura nem envia "
-                "nada; só passa a responder quando os comentários forem "
-                "religados de propósito.</div>")
-        parts.append(
-            "<label><input type='checkbox' name='comment_auto_enabled' "
-            "value='1'"
-            + (" checked" if settings.get("comment_auto_enabled") else "")
-            + "> Responder comentário que tiver uma das palavras-chave "
-            "(uma automática por pessoa em cada vídeo)</label>"
-        )
-        parts.append(
-            "<label>Palavras-chave (uma por linha ou separadas por "
-            "vírgula)<textarea name='comment_auto_keywords' rows='4' "
-            "placeholder='kit&#10;preço&#10;valor&#10;quero'>"
-            f"{_esc(settings.get('comment_auto_keywords_display_text') or settings.get('comment_auto_keywords_text') or '')}"
-            "</textarea></label>"
-            + _help_html(
-                "Palavras-chave dos comentários",
-                "Uma por linha ou separadas por vírgula. Não diferencia "
-                "maiúscula nem acento: <code>preço</code> casa "
-                "<code>PRECO</code>. Exemplo: <code>kit</code> numa linha, "
-                "<code>valor</code> na outra.")
-            + (_example_note
-               if not settings.get("comment_auto_keywords_text") else "")
-        )
-        parts.append(
-            "<label>Resposta no comentário (uma versão por linha, até "
-            f"{COMMENT_MAX_CHARS} caracteres; {{usuario}} vira o @ da pessoa)"
-            "<textarea name='comment_auto_text' rows='4' "
-            "placeholder='Oi! Me chama no WhatsApp 31 99177-7947 que te "
-            "explico melhor.'>"
-            f"{_esc(settings.get('comment_auto_display_text') or settings.get('comment_auto_text') or '')}"
-            "</textarea></label>"
-            + _help_html(
-                "Resposta no comentário",
-                "Uma versão por linha; sorteia uma a cada resposta. "
-                "<code>{usuario}</code> vira o @ da pessoa. Exemplo: "
-                "<code>Oi, {usuario}! Me chama no WhatsApp...</code> sai "
-                "como <code>Oi, @maria! Me chama no WhatsApp...</code>")
-            + (_example_note if not settings.get("comment_auto_text")
-               else "")
-        )
-        def _trigger_select(name, current):
-            options = (
-                ("todas", "Todas — qualquer mensagem aciona"),
-                ("contem", "Palavra-chave contém — em qualquer lugar da frase"),
-                ("igual", "Palavra-chave igual — mensagem exatamente igual"),
-                ("comeca", "Palavra-chave começa com"),
-                ("termina", "Palavra-chave termina com"),
-                ("regex", "Regex — expressão regular (ex.: (?i)(oi|olá|menu))"),
+                "<label><input type='checkbox' name='enter_to_send' value='1'"
+                + (" checked" if enter_to_send else "")
+                + "> Enviar com Enter (Shift+Enter quebra linha)</label><br><br>"
             )
-            html = f"<select name='{name}'>"
-            for value, label in options:
-                html += (f"<option value='{value}'"
-                         + (" selected" if current == value else "")
-                         + f">{label}</option>")
-            return html + "</select>"
-        parts.append("<h3>Gatilho do DM" + _help_html(
-            "Gatilho do DM",
-            "É a regra que decide se a mensagem da pessoa aciona a "
-            "automática. <code>Todas</code> = qualquer mensagem. "
-            "<code>Contém</code> = a palavra em qualquer lugar "
-            "(<code>quero um orçamento</code> casa <code>orçamento</code>). "
-            "<code>Igual</code> = mensagem exatamente igual à palavra. "
-            "<code>Começa/termina com</code> = a frase começa ou termina "
-            "com a palavra. <code>Regex</code> = regra avançada, veja o "
-            "? do campo Regex.")
-            + "</h3>")
-        parts.append(
-            "<label>Acionar a automática do DM quando: "
-            + _trigger_select(
-                "auto_trigger_type",
-                settings.get("auto_trigger_type") or "todas")
-            + "</label>")
-        parts.append(
-            "<label>Palavras-chave do DM (uma por linha ou separadas "
-            "por vírgula)<textarea name='auto_trigger_keywords' rows='3' "
-            "placeholder='kit&#10;preço&#10;quero orçamento'>"
-            f"{_esc(settings.get('auto_trigger_keywords_text') or '')}"
-            "</textarea></label>"
-            + _help_html(
-                "Palavras-chave do DM",
-                "Usadas quando o gatilho não é <code>Todas</code> nem "
-                "<code>Regex</code>. Uma por linha ou separadas por "
-                "vírgula, sem diferenciar maiúscula/acento. Exemplo: "
-                "<code>kit</code>, <code>preço</code>, "
-                "<code>quero orçamento</code>.")
-            )
-        parts.append(
-            "<label>Regex do DM (só se o gatilho for Regex)"
-            "<input type='text' name='auto_trigger_regex' "
-            f"value='{_esc(settings.get('auto_trigger_regex') or '')}' "
-            "placeholder='(?i)(oi|olá|menu)'></label>"
-            + _help_html(
-                "Regex do DM",
-                "Só vale se o gatilho for <code>Regex</code>. É uma regra "
-                "que combina várias palavras: <code>(?i)(oi|olá|menu)</code> "
-                "aciona se a mensagem tiver <code>oi</code>, <code>olá</code> "
-                "ou <code>menu</code>, maiúscula ou minúscula. Outro "
-                "exemplo: <code>(?i)(kit|preço|valor)</code>. Se a regex "
-                "estiver errada, salvar mostra o erro e não salva.")
-            )
-        parts.append("<h3>Gatilho dos comentários" + _help_html(
-            "Gatilho dos comentários",
-            "Mesma ideia do gatilho do DM, mas para comentários e usando "
-            "as palavras-chave dos comentários acima. Exemplo: "
-            "<code>Contém</code> + <code>kit</code> responde quem comentar "
-            "<code>quero o kit</code>.")
-            + "</h3>")
-        parts.append(
-            "<label>Acionar a automática dos comentários quando: "
-            + _trigger_select(
-                "comment_trigger_type",
-                settings.get("comment_trigger_type") or "contem")
-            + "</label><div class='counter'>as palavras-chave dos "
-            "comentários são as do campo acima; a resposta vai direto "
-            "no TikTok, sem criar conversa no ATTO</div>")
-        parts.append(
-            "<label>Regex dos comentários (só se o gatilho for Regex)"
-            "<input type='text' name='comment_trigger_regex' "
-            f"value='{_esc(settings.get('comment_trigger_regex') or '')}' "
-            "placeholder='(?i)(kit|preço|valor)'></label>"
-            + _help_html(
-                "Regex dos comentários",
-                "Só vale se o gatilho dos comentários for <code>Regex</code>. "
-                "Exemplo: <code>(?i)(kit|preço|valor|quero)</code> aciona "
-                "se o comentário tiver qualquer uma dessas palavras.")
-            )
-        parts.append("<h3>Tempo e comportamento (DM e comentários)"
-                     + _help_html(
-                         "Tempo e comportamento",
-                         "Ajustes finos da automática. Se não souber, deixe "
-                         "como está: os padrões já funcionam. Toque no ? de "
-                         "cada campo para ver exemplo.")
-                     + "</h3>")
-        parts.append(
-            "<label>Expirar a sessão após (minutos sem atividade; "
-            "0 = nunca) <input type='number' min='0' max='10080' "
-            "name='auto_expire_minutes' "
-            f"value='{_esc(settings.get('auto_expire_minutes', 0))}'></label> "
-            "<label>Esperar para juntar mensagens curtas (segundos) "
-            "<input type='number' min='0' max='3600' "
-            "name='auto_debounce_seconds' "
-            f"value='{_esc(settings.get('auto_debounce_seconds', 0))}'></label> "
-            "<label>Atraso simulando digitação (milissegundos) "
-            "<input type='number' min='0' max='10000' "
-            "name='auto_typing_delay_ms' "
-            f"value='{_esc(settings.get('auto_typing_delay_ms', 0))}'></label>"
-            + _help_html(
-                "Expirar, juntar mensagens e digitação",
-                "<code>Expirar a sessão</code>: minutos sem atividade para "
-                "o robô esquecer a conversa e recomeçar do zero "
-                "(<code>0</code> = nunca; exemplo <code>1440</code> = 24h). "
-                "<code>Juntar mensagens curtas</code>: segundos esperando "
-                "a pessoa terminar de digitar para responder uma vez só "
-                "(exemplo <code>10</code>). <code>Atraso de digitação</code>: "
-                "milissegundos fingindo digitar antes de enviar "
-                "(exemplo <code>1500</code> = 1,5 segundo).")
-            )
-        parts.append(
-            "<label>Mensagem quando não entender (gatilho de palavra/"
-            "regex não casou; uma versão por linha, vazio = não responde)"
-            "<textarea name='auto_unknown_text' rows='3' "
-            "placeholder='Não entendi. Me chama no WhatsApp 31 99177-7947.'>"
-            f"{_esc(settings.get('auto_unknown_display_text') or settings.get('auto_unknown_text') or '')}"
-            "</textarea></label>"
-            + _help_html(
-                "Mensagem quando não entender",
-                "Só entra com gatilho de palavra ou regex: se a mensagem "
-                "não casar com nenhuma palavra, o robô responde isto em "
-                "vez de ficar calado. Exemplo: gatilho <code>menu</code> e "
-                "a pessoa escreve <code>blablabla</code> = recebe o "
-                "<code>não entendi</code>. Apague o campo e salve se não "
-                "quiser responder nada nesses casos.")
-            + (_example_note if not settings.get("auto_unknown_text")
-               else "")
-            )
-        parts.append(
-            "<label>Palavra de saída (pausa o robô na conversa; uma por "
-            "linha)<textarea name='auto_finish_keywords' rows='2' "
-            "placeholder='#sair&#10;#parar&#10;atendente'>"
-            f"{_esc(settings.get('auto_finish_keywords_text') or '')}"
-            "</textarea></label>"
-            + _help_html(
-                "Palavra de saída",
-                "Se a pessoa escrever uma dessas palavras, o robô pausa "
-                "naquela conversa até a sessão expirar. Exemplo: "
-                "<code>#sair</code>, <code>#parar</code> ou "
-                "<code>atendente</code> = ela pediu humano, robô para.")
-            )
-        for field, label in (
-                ("auto_listening_from_me",
-                 "Escutar também as minhas mensagens (elas podem acionar/pausar o robô)"),
-                ("auto_stop_bot_from_me",
-                 "Parar o robô quando eu responder (cancela a automática pendente)"),
-                ("auto_keep_open",
-                 "Manter a conversa aberta após a automática (desligado encerra a sessão do robô até expirar)")):
-            _helps = {
-                "auto_listening_from_me": _help_html(
-                    "Escutar as minhas mensagens",
-                    "Ligado: o que você mesma escrever (celular ou ATTO) "
-                    "também pode acionar ou pausar o robô. Exemplo: você "
-                    "escreve <code>#parar</code> na conversa e o robô pausa "
-                    "ali. Desligado: só mensagem da pessoa conta."),
-                "auto_stop_bot_from_me": _help_html(
-                    "Parar o robô quando eu responder",
-                    "Ligado (recomendado): você respondeu, a automática "
-                    "pendente é cancelada. Exemplo: automática ia sair em "
-                    "5 minutos, você respondeu em 2 = ela não sai."),
-                "auto_keep_open": _help_html(
-                    "Manter a conversa aberta",
-                    "Ligado: depois da automática, o robô continua podendo "
-                    "responder de novo. Desligado: encerra a sessão do robô "
-                    "naquela conversa até expirar, como um fluxo que chegou "
-                    "ao fim."),
-            }
+            parts.append("<h3>Automática no DM" + _help_html(
+                "Automática no DM",
+                "Se a pessoa mandar DM e ninguém responder dentro do prazo, "
+                "o robô sorteia uma das versões abaixo e envia. Exemplo: "
+                "prazo de <code>5</code> minutos = ela espera 5 minutos; se "
+                "você responder antes, cancela. Desligada, nada envia.")
+                + "</h3>")
+            if settings.get("auto_message_env_locked_off"):
+                parts.append(
+                    "<div class='banner err'>Automática travada desligada no "
+                    ".env (AUTO_MESSAGE_ENABLED=false): ela não agenda nem "
+                    "envia até tirar a trava. Deixe vazio no .env para a "
+                    "tela mandar.</div>")
             parts.append(
-                f"<label><input type='checkbox' name='{field}' value='1'"
-                + (" checked" if settings.get(field) else "")
-                + f"> {label}</label>" + _helps[field] + "<br>")
-        parts.append(
-            "<label>Ignorar estes IDs ou @ (um por linha; o robô não "
-            "responde)<textarea name='auto_ignore_list' rows='3' "
-            "placeholder='@exemplo&#10;123456789'>"
-            f"{_esc(settings.get('auto_ignore_list_text') or '')}"
-            "</textarea></label>"
-            + _help_html(
-                "Ignorar IDs ou @",
-                "Um por linha: o robô nunca responde automática para "
-                "essas pessoas/conversas. Exemplo: <code>@concorrente</code> "
-                "ou o ID da conversa. Você continua atendendo manual "
-                "normalmente.")
+                "<label><input type='checkbox' name='auto_message_enabled' value='1'"
+                + (" checked" if settings.get("auto_message_enabled") else "")
+                + "> Mensagem automática se ninguém responder dentro do prazo "
+                "(inclui quem já está aguardando; cancela se responder antes)</label>"
             )
-        parts.append("<div class='save-bar'><button type='submit'>"
-                     "Salvar configurações</button></div>")
-        parts.append("</form></div>")
+            mode = settings.get("auto_message_mode") or "cada_mensagem"
+            parts.append(
+                "<div>Quando enviar:<br>"
+                "<label><input type='radio' name='auto_message_mode' "
+                "value='primeira'" + (" checked" if mode == "primeira" else "")
+                + "> Só na primeira mensagem da conversa</label><br>"
+                "<label><input type='radio' name='auto_message_mode' "
+                "value='cada_mensagem'"
+                + (" checked" if mode != "primeira" else "")
+                + "> A cada mensagem recebida (novo episódio sem resposta; "
+                "várias seguidas viram uma só)</label>"
+                + _help_html(
+                    "Só na primeira ou a cada mensagem",
+                    "<code>Só na primeira</code>: uma automática por conversa, "
+                    "nunca mais. <code>A cada mensagem</code>: cada vez que a "
+                    "pessoa escrever de novo e ficar sem resposta, agenda de "
+                    "novo (respeitando o tempo de não repetir). Exemplo: ela "
+                    "escreveu hoje e amanhã de novo = duas automáticas.")
+                + "</div>"
+            )
+            if settings.get("auto_message_enabled"):
+                parts.append(
+                    "<div class='counter'>Automática ligada · aguardando "
+                    f"agora: {settings.get('auto_message_pending_count', 0)} "
+                    "conversa(s)</div>")
+            delay = settings.get("auto_message_delay_minutes", 5)
+            cooldown = settings.get("auto_message_cooldown_minutes", 60)
+            parts.append(
+                "<label>Esperar (minutos) <input type='number' min='1' max='1440' "
+                f"name='auto_message_delay_minutes' value='{_esc(delay)}'></label> "
+                "<label>Não repetir na mesma conversa por (minutos) "
+                "<input type='number' min='0' max='10080' "
+                f"name='auto_message_cooldown_minutes' value='{_esc(cooldown)}'></label>"
+                + _help_html(
+                    "Esperar e não repetir",
+                    "<code>Esperar</code> é o prazo sem resposta humana antes "
+                    "de enviar (exemplo: <code>5</code>). <code>Não repetir</code> "
+                    "é o descanso na mesma conversa depois de uma automática "
+                    "(exemplo: <code>60</code> = no máximo uma por hora; "
+                    "<code>0</code> = pode repetir a cada novo episódio).")
+            )
+            parts.append(
+                "<textarea name='auto_message_text' rows='8' "
+                "placeholder='Uma versão por linha (só texto, até "
+                f"{COMMENT_MAX_CHARS} caracteres cada)...'>{auto_text}</textarea>"
+            )
+            parts.append(
+                f"<div class='counter'>uma versão por linha · sorteia uma a cada envio · "
+                f"máximo {COMMENT_MAX_CHARS} caracteres por versão · só texto</div>"
+                + (_example_note if not settings.get("auto_message_text")
+                   else "")
+            )
+            parts.append("<h3>Automática nos comentários (palavras-chave)"
+                         + _help_html(
+                             "Automática nos comentários",
+                             "Ligar e salvar aqui liga a varredura: comentário "
+                             "com uma das palavras-chave recebe resposta direto "
+                             "no TikTok, sem criar conversa no ATTO. Exemplo: "
+                             "palavras <code>kit, quero</code> = quem comentar "
+                             "<code>quero</code> ou <code>kit</code> recebe a "
+                             "resposta. Uma automática por pessoa em cada vídeo. "
+                             "A primeira leitura ignora comentários antigos.")
+                         + "</h3>")
+            if settings.get("comment_auto_enabled"):
+                parts.append(
+                    "<div class='banner ok'>Automática de comentários "
+                    "ligada: responde direto no TikTok e não aparece no "
+                    "ATTO. Confere comentários novos a cada 5 minutos.</div>")
+            parts.append(
+                "<label><input type='checkbox' name='comment_auto_enabled' "
+                "value='1'"
+                + (" checked" if settings.get("comment_auto_enabled") else "")
+                + "> Responder comentário que tiver uma das palavras-chave "
+                "(uma automática por pessoa em cada vídeo)</label>"
+            )
+            parts.append(
+                "<label>Palavras-chave (uma por linha ou separadas por "
+                "vírgula)<textarea name='comment_auto_keywords' rows='4' "
+                "placeholder='kit&#10;preço&#10;valor&#10;quero'>"
+                f"{_esc(settings.get('comment_auto_keywords_display_text') or settings.get('comment_auto_keywords_text') or '')}"
+                "</textarea></label>"
+                + _help_html(
+                    "Palavras-chave dos comentários",
+                    "Uma por linha ou separadas por vírgula. Não diferencia "
+                    "maiúscula nem acento: <code>preço</code> casa "
+                    "<code>PRECO</code>. Exemplo: <code>kit</code> numa linha, "
+                    "<code>valor</code> na outra.")
+                + (_example_note
+                   if not settings.get("comment_auto_keywords_text") else "")
+            )
+            parts.append(
+                "<label>Resposta no comentário (uma versão por linha, até "
+                f"{COMMENT_MAX_CHARS} caracteres; {{usuario}} vira o @ da pessoa)"
+                "<textarea name='comment_auto_text' rows='4' "
+                "placeholder='Oi! Me chama no WhatsApp 31 99177-7947 que te "
+                "explico melhor.'>"
+                f"{_esc(settings.get('comment_auto_display_text') or settings.get('comment_auto_text') or '')}"
+                "</textarea></label>"
+                + _help_html(
+                    "Resposta no comentário",
+                    "Uma versão por linha; sorteia uma a cada resposta. "
+                    "<code>{usuario}</code> vira o @ da pessoa. Exemplo: "
+                    "<code>Oi, {usuario}! Me chama no WhatsApp...</code> sai "
+                    "como <code>Oi, @maria! Me chama no WhatsApp...</code>")
+                + (_example_note if not settings.get("comment_auto_text")
+                   else "")
+            )
+            def _trigger_select(name, current):
+                options = (
+                    ("todas", "Todas — qualquer mensagem aciona"),
+                    ("contem", "Palavra-chave contém — em qualquer lugar da frase"),
+                    ("igual", "Palavra-chave igual — mensagem exatamente igual"),
+                    ("comeca", "Palavra-chave começa com"),
+                    ("termina", "Palavra-chave termina com"),
+                    ("regex", "Regex — expressão regular (ex.: (?i)(oi|olá|menu))"),
+                )
+                html = f"<select name='{name}'>"
+                for value, label in options:
+                    html += (f"<option value='{value}'"
+                             + (" selected" if current == value else "")
+                             + f">{label}</option>")
+                return html + "</select>"
+            parts.append("<h3>Gatilho do DM" + _help_html(
+                "Gatilho do DM",
+                "É a regra que decide se a mensagem da pessoa aciona a "
+                "automática. <code>Todas</code> = qualquer mensagem. "
+                "<code>Contém</code> = a palavra em qualquer lugar "
+                "(<code>quero um orçamento</code> casa <code>orçamento</code>). "
+                "<code>Igual</code> = mensagem exatamente igual à palavra. "
+                "<code>Começa/termina com</code> = a frase começa ou termina "
+                "com a palavra. <code>Regex</code> = regra avançada, veja o "
+                "? do campo Regex.")
+                + "</h3>")
+            parts.append(
+                "<label>Acionar a automática do DM quando: "
+                + _trigger_select(
+                    "auto_trigger_type",
+                    settings.get("auto_trigger_type") or "todas")
+                + "</label>")
+            parts.append(
+                "<label>Palavras-chave do DM (uma por linha ou separadas "
+                "por vírgula)<textarea name='auto_trigger_keywords' rows='3' "
+                "placeholder='kit&#10;preço&#10;quero orçamento'>"
+                f"{_esc(settings.get('auto_trigger_keywords_text') or '')}"
+                "</textarea></label>"
+                + _help_html(
+                    "Palavras-chave do DM",
+                    "Usadas quando o gatilho não é <code>Todas</code> nem "
+                    "<code>Regex</code>. Uma por linha ou separadas por "
+                    "vírgula, sem diferenciar maiúscula/acento. Exemplo: "
+                    "<code>kit</code>, <code>preço</code>, "
+                    "<code>quero orçamento</code>.")
+                )
+            parts.append(
+                "<label>Regex do DM (só se o gatilho for Regex)"
+                "<input type='text' name='auto_trigger_regex' "
+                f"value='{_esc(settings.get('auto_trigger_regex') or '')}' "
+                "placeholder='(?i)(oi|olá|menu)'></label>"
+                + _help_html(
+                    "Regex do DM",
+                    "Só vale se o gatilho for <code>Regex</code>. É uma regra "
+                    "que combina várias palavras: <code>(?i)(oi|olá|menu)</code> "
+                    "aciona se a mensagem tiver <code>oi</code>, <code>olá</code> "
+                    "ou <code>menu</code>, maiúscula ou minúscula. Outro "
+                    "exemplo: <code>(?i)(kit|preço|valor)</code>. Se a regex "
+                    "estiver errada, salvar mostra o erro e não salva.")
+                )
+            parts.append("<h3>Gatilho dos comentários" + _help_html(
+                "Gatilho dos comentários",
+                "Mesma ideia do gatilho do DM, mas para comentários e usando "
+                "as palavras-chave dos comentários acima. Exemplo: "
+                "<code>Contém</code> + <code>kit</code> responde quem comentar "
+                "<code>quero o kit</code>.")
+                + "</h3>")
+            parts.append(
+                "<label>Acionar a automática dos comentários quando: "
+                + _trigger_select(
+                    "comment_trigger_type",
+                    settings.get("comment_trigger_type") or "contem")
+                + "</label><div class='counter'>as palavras-chave dos "
+                "comentários são as do campo acima; a resposta vai direto "
+                "no TikTok, sem criar conversa no ATTO</div>")
+            parts.append(
+                "<label>Regex dos comentários (só se o gatilho for Regex)"
+                "<input type='text' name='comment_trigger_regex' "
+                f"value='{_esc(settings.get('comment_trigger_regex') or '')}' "
+                "placeholder='(?i)(kit|preço|valor)'></label>"
+                + _help_html(
+                    "Regex dos comentários",
+                    "Só vale se o gatilho dos comentários for <code>Regex</code>. "
+                    "Exemplo: <code>(?i)(kit|preço|valor|quero)</code> aciona "
+                    "se o comentário tiver qualquer uma dessas palavras.")
+                )
+            parts.append("<h3>Tempo e comportamento (DM e comentários)"
+                         + _help_html(
+                             "Tempo e comportamento",
+                             "Ajustes finos da automática. Se não souber, deixe "
+                             "como está: os padrões já funcionam. Toque no ? de "
+                             "cada campo para ver exemplo.")
+                         + "</h3>")
+            parts.append(
+                "<label>Expirar a sessão após (minutos sem atividade; "
+                "0 = nunca) <input type='number' min='0' max='10080' "
+                "name='auto_expire_minutes' "
+                f"value='{_esc(settings.get('auto_expire_minutes', 0))}'></label> "
+                "<label>Esperar para juntar mensagens curtas (segundos) "
+                "<input type='number' min='0' max='3600' "
+                "name='auto_debounce_seconds' "
+                f"value='{_esc(settings.get('auto_debounce_seconds', 0))}'></label> "
+                "<label>Atraso simulando digitação (milissegundos) "
+                "<input type='number' min='0' max='10000' "
+                "name='auto_typing_delay_ms' "
+                f"value='{_esc(settings.get('auto_typing_delay_ms', 0))}'></label>"
+                + _help_html(
+                    "Expirar, juntar mensagens e digitação",
+                    "<code>Expirar a sessão</code>: minutos sem atividade para "
+                    "o robô esquecer a conversa e recomeçar do zero "
+                    "(<code>0</code> = nunca; exemplo <code>1440</code> = 24h). "
+                    "<code>Juntar mensagens curtas</code>: segundos esperando "
+                    "a pessoa terminar de digitar para responder uma vez só "
+                    "(exemplo <code>10</code>). <code>Atraso de digitação</code>: "
+                    "milissegundos fingindo digitar antes de enviar "
+                    "(exemplo <code>1500</code> = 1,5 segundo).")
+                )
+            parts.append(
+                "<label>Mensagem quando não entender (gatilho de palavra/"
+                "regex não casou; uma versão por linha, vazio = não responde)"
+                "<textarea name='auto_unknown_text' rows='3' "
+                "placeholder='Não entendi. Me chama no WhatsApp 31 99177-7947.'>"
+                f"{_esc(settings.get('auto_unknown_display_text') or settings.get('auto_unknown_text') or '')}"
+                "</textarea></label>"
+                + _help_html(
+                    "Mensagem quando não entender",
+                    "Só entra com gatilho de palavra ou regex: se a mensagem "
+                    "não casar com nenhuma palavra, o robô responde isto em "
+                    "vez de ficar calado. Exemplo: gatilho <code>menu</code> e "
+                    "a pessoa escreve <code>blablabla</code> = recebe o "
+                    "<code>não entendi</code>. Apague o campo e salve se não "
+                    "quiser responder nada nesses casos.")
+                + (_example_note if not settings.get("auto_unknown_text")
+                   else "")
+                )
+            parts.append(
+                "<label>Palavra de saída (pausa o robô na conversa; uma por "
+                "linha)<textarea name='auto_finish_keywords' rows='2' "
+                "placeholder='#sair&#10;#parar&#10;atendente'>"
+                f"{_esc(settings.get('auto_finish_keywords_text') or '')}"
+                "</textarea></label>"
+                + _help_html(
+                    "Palavra de saída",
+                    "Se a pessoa escrever uma dessas palavras, o robô pausa "
+                    "naquela conversa até a sessão expirar. Exemplo: "
+                    "<code>#sair</code>, <code>#parar</code> ou "
+                    "<code>atendente</code> = ela pediu humano, robô para.")
+                )
+            for field, label in (
+                    ("auto_listening_from_me",
+                     "Escutar também as minhas mensagens (elas podem acionar/pausar o robô)"),
+                    ("auto_stop_bot_from_me",
+                     "Parar o robô quando eu responder (cancela a automática pendente)"),
+                    ("auto_keep_open",
+                     "Manter a conversa aberta após a automática (desligado encerra a sessão do robô até expirar)")):
+                _helps = {
+                    "auto_listening_from_me": _help_html(
+                        "Escutar as minhas mensagens",
+                        "Ligado: o que você mesma escrever (celular ou ATTO) "
+                        "também pode acionar ou pausar o robô. Exemplo: você "
+                        "escreve <code>#parar</code> na conversa e o robô pausa "
+                        "ali. Desligado: só mensagem da pessoa conta."),
+                    "auto_stop_bot_from_me": _help_html(
+                        "Parar o robô quando eu responder",
+                        "Ligado (recomendado): você respondeu, a automática "
+                        "pendente é cancelada. Exemplo: automática ia sair em "
+                        "5 minutos, você respondeu em 2 = ela não sai."),
+                    "auto_keep_open": _help_html(
+                        "Manter a conversa aberta",
+                        "Ligado: depois da automática, o robô continua podendo "
+                        "responder de novo. Desligado: encerra a sessão do robô "
+                        "naquela conversa até expirar, como um fluxo que chegou "
+                        "ao fim."),
+                }
+                parts.append(
+                    f"<label><input type='checkbox' name='{field}' value='1'"
+                    + (" checked" if settings.get(field) else "")
+                    + f"> {label}</label>" + _helps[field] + "<br>")
+            parts.append(
+                "<label>Ignorar estes IDs ou @ (um por linha; o robô não "
+                "responde)<textarea name='auto_ignore_list' rows='3' "
+                "placeholder='@exemplo&#10;123456789'>"
+                f"{_esc(settings.get('auto_ignore_list_text') or '')}"
+                "</textarea></label>"
+                + _help_html(
+                    "Ignorar IDs ou @",
+                    "Um por linha: o robô nunca responde automática para "
+                    "essas pessoas/conversas. Exemplo: <code>@concorrente</code> "
+                    "ou o ID da conversa. Você continua atendendo manual "
+                    "normalmente.")
+                )
+            parts.append("<div class='save-bar'><button type='submit'>"
+                         "Salvar fluxo/automação</button></div>")
+            parts.append("</form>")
+        parts.append("</div>")
     elif aba == "comentarios":
         parts.append("<div class='card'>" + _card_head(
             "Comentários", "Respostas automáticas e manuais nos vídeos."))
@@ -1977,7 +2052,9 @@ def render_caixinha_page(params, service=None, ui=None):
             )
         else:
             parts.append(_empty_html(
-                "Comentários desligados — a ponte está só em DM."))
+                "Comentários automáticos desligados. Ligue em "
+                "Fluxo/Automação para ele ver e responder direto no "
+                "TikTok, sem aparecer no ATTO."))
         parts.append("</div>")
     else:
         selected_chat = (params.get("chat") or [""])[0]

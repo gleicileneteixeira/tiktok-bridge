@@ -29,7 +29,7 @@ DEFAULT_AUTO_MESSAGE_TEXTS = (
 # Exemplos editáveis dos fluxos (2026-12-26, pedido dela): já vêm
 # preenchidos na tela para ela ver como funciona e só editar. Exemplo
 # preenchido NÃO liga nada: DM/comentários continuam desligados até
-# ela ligar na tela (e comentários ainda dependem da varredura).
+# ela ligar na tela (ligar comentários na tela liga a varredura).
 DEFAULT_COMMENT_AUTO_KEYWORDS = ("kit", "preço", "valor", "quero")
 DEFAULT_COMMENT_AUTO_TEXTS = (
     "Oi, {usuario}! Me chama no WhatsApp 31 99177-7947 que te explico melhor por lá.",
@@ -107,9 +107,11 @@ class Config:
         except (TypeError, ValueError):
             self.max_accounts = 3
         self.data_dir = values.get("BRIDGE_DATA_DIR", "/data")
-        # DM-only por padrão (decisão da Gleice, 2026-12-24): nenhuma
-        # varredura de comentários/vídeos/notificações. Só religar com
-        # COMMENTS_ENABLED=true por ordem explícita dela.
+        # Varredura de comentários: COMMENTS_ENABLED=true liga a
+        # leitura, mas quem manda é o painel — automática de
+        # comentários ligada em Fluxo/Automação varre e responde
+        # direto no TikTok mesmo com esta flag false (2026-12-28).
+        # Comentário nunca cria conversa no ATTO.
         self.comments_enabled = str(
             values.get("COMMENTS_ENABLED", "false")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")
@@ -155,10 +157,9 @@ class Config:
         # resposta pode disparar de novo, com espera/cooldown).
         self.auto_message_mode = normalize_auto_message_mode(
             values.get("AUTO_MESSAGE_MODE", "cada_mensagem"))
-        # Automática de comentários por palavras-chave: PREPARADA,
-        # desligada por padrão. Ligar isto NÃO religa a varredura de
-        # comentários: COMMENTS_ENABLED continua sendo a trava geral
-        # do só-DM e só muda por ordem explícita, após prova do DM.
+        # Automática de comentários por palavras-chave: desligada por
+        # padrão; ligar no painel liga a varredura e responde direto
+        # no TikTok, sem aparecer no ATTO.
         self.comment_auto_enabled = str(
             values.get("COMMENT_AUTO_ENABLED", "false")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")

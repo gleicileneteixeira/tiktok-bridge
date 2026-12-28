@@ -3,17 +3,17 @@
 Fluxos:
 - DM chegando: SSE messages.upsert -> contato + conversa + mensagem no
   Chatwoot (API pública). Imagem recebida vai como anexo.
-- Comentário chegando: DESLIGADO por padrão (DM-only, decisão da Gleice
-  em 2026-12-24). Só com COMMENTS_ENABLED=true o poll de 5 min varre
-  notificações e vídeos recentes; cada comentário vira uma conversa
-  própria, com o link do vídeo na primeira mensagem.
+- Comentário chegando: automática ligada no painel (Fluxo/Automação)
+  ou COMMENTS_ENABLED=true faz o poll de 5 min varrer notificações e
+  vídeos recentes e responder direto no TikTok. Comentário NUNCA cria
+  contato/conversa/mensagem no ATTO (decisão dela, 2026-12-28).
 - Resposta saindo: webhook message_created do Chatwoot -> envia no TikTok.
   DM só aceita texto; resposta de comentário só aceita até 150 caracteres.
 
 Regras de segurança do fluxo:
 - mensagem só é marcada como entregue depois que o Chatwoot confirma;
 - na primeira varredura, comentários antigos são marcados como vistos sem
-  criar conversa (senão a primeira ligada inundaria o Chatwoot);
+  responder (senão a primeira ligada responderia comentário velho);
 - a ponte nunca envia nada que a agente não tenha digitado, e nunca toca
   em curtir/seguir/postar.
 """
@@ -123,6 +123,9 @@ class BridgeService:
         self._comments_bootstrapped = (
             self.store.get_state("comments_bootstrapped") == "1"
         )
+        # Acorda a varredura de comentários na hora em que ela liga a
+        # automática no painel, sem esperar o próximo ciclo/reiniciar.
+        self._comment_wake = threading.Event()
         # Trava de status real: "Conectado" só após leitura autenticada
         # recente; logged_out para consultas e avisa uma vez (ordem da
         # Gleice, 2026-12-24). Aviso único vai para a equipe no Chatwoot.
@@ -361,8 +364,8 @@ class BridgeService:
             "auto_message_env_locked_off": bool(getattr(
                 self.config, "auto_message_env_locked_off", False)),
             "auto_message_pending_count": len(self._auto_timers),
-            # Preparada, mas a varredura continua sendo a trava geral:
-            # comment_auto_enabled sozinho nunca varre nem responde.
+            # Ligar no painel liga a varredura de verdade (2026-12-28):
+            # COMMENTS_ENABLED=false no ambiente não trava mais.
             "comment_auto_enabled": (
                 bool(getattr(self.config, "comment_auto_enabled", False))
                 if comment_auto_enabled is None
@@ -587,6 +590,8 @@ class BridgeService:
             self.store.set_state("auto_example_comment_saved", "1")
         if trigger_options.get("auto_unknown_text") is not None:
             self.store.set_state("auto_example_unknown_saved", "1")
+        # Ligou/desligou comentários no painel: acorda a varredura já.
+        self._comment_wake.set()
         if not auto_enabled:
             self._cancel_all_auto_messages()
         else:
@@ -598,8 +603,7 @@ class BridgeService:
             f"(enter={'sim' if enter_to_send else 'não'}, "
             f"automática={'ligada' if auto_enabled else 'desligada'}, "
             f"espera={delay:g} min, versões={len(texts)}, modo={mode}, "
-            f"comentários-chave={'preparada' if comment_enabled else 'desligada'}"
-            f"{'' if self.comments_enabled else ' (varredura de comentários desligada)'})"
+            f"comentários-chave={'ligada no painel, sem ATTO' if comment_enabled else 'desligada'})"
         )
         return self.caixinha_settings()
 
@@ -1574,56 +1578,54 @@ class BridgeService:
         if not text and not attachments:
             return False
         if not self.has_inbox():
-            # Sem caixa cadastrada (nem env, nem endpoint): aguarda. Não
-            # marca como entregue — tenta de novo na próxima sincronização.
+            # Sem caixa cadastrada: aguarda, sem marcar como entregue.
             self.note(f"DM {msg_id} aguardando: nenhuma caixa cadastrada ainda")
             return False
+        # Reserva atômica: SSE + resync concorrentes não entregam a
+        # mesma DM duas vezes; falha na entrega libera para tentar de novo.
         if not self.store.claim_delivered(
                 "dm", check_ids, ids + fingerprints):
             return False
-        peer = chat.get("name") or "TikTok"
+        name = str(chat.get("name") or message.get("author_nickname")
+                   or "TikTok").strip() or "TikTok"
+        username = str(chat.get("username") or chat.get("author")
+                       or message.get("author") or "").strip().lstrip("@")
         source_id = f"tiktok-chat-{chat_id}"
         try:
             self.chatwoot.ensure_contact(
-                source_id,
-                str(peer),
+                source_id, name,
                 avatar_url=chat.get("avatar") or None,
-                custom_attributes={
-                    "tiktok_chat_id": chat_id,
-                    "tiktok_username": str(chat.get("name") or ""),
-                },
-            )
+                custom_attributes=(
+                    {"tiktok_username": username} if username else None))
             display_id = self.store.get_conversation(chat_id)
             if not display_id:
                 display_id = self.chatwoot.ensure_conversation(
-                    source_id, {"tiktok_tipo": "dm", "tiktok_chat_id": chat_id}
-                )
+                    source_id,
+                    {"tiktok_tipo": "dm", "tiktok_chat_id": chat_id,
+                     "tiktok_username": username})
                 if display_id:
-                    self.store.save_conversation(chat_id, source_id, display_id)
+                    self.store.save_conversation(
+                        chat_id, source_id, display_id)
             if not display_id:
-                self.store.release_delivered("dm", ids + fingerprints)
-                self.note(f"Não consegui abrir a conversa no Chatwoot (chat {chat_id})")
-                return False
+                raise RuntimeError("Chatwoot não devolveu a conversa")
             created = self.chatwoot.create_message(
-                source_id,
-                display_id,
-                text,
+                source_id, display_id, text,
                 echo_id=f"tiktok-dm-{msg_id}",
-                attachments=attachments or None,
-            )
+                attachments=attachments or None)
             chatwoot_id = created.get("id") if isinstance(created, dict) else None
-            self.store.confirm_delivered("dm", ids + fingerprints, chatwoot_id)
-            self.counters["dm_recebida"] += 1
-            self.record_message("recebida",chat_id,text,peer)
-            self.last_dm_at = self._now()
-            self.note(f"DM entregue no Chatwoot (chat {chat_id}, msg {msg_id})")
-            return True
-        except Exception as exc:  # noqa: BLE001 - tenta de novo na próxima sincronização
-            self.store.release_delivered("dm", ids + fingerprints)
+            self.store.confirm_delivered(
+                "dm", ids + fingerprints, chatwoot_id)
+        except Exception as exc:  # noqa: BLE001 - tenta de novo depois
+            self.store.release_delivered("dm", check_ids)
             self.counters["erro"] += 1
             self.last_error = str(exc)
             self.note(f"Falha ao entregar DM {msg_id}: {exc}")
             return False
+        self.counters["dm_recebida"] += 1
+        self.last_dm_at = self._now()
+        self.record_message("recebida", chat_id, text, name)
+        self.note(f"DM entregue no Chatwoot ({msg_id})")
+        return True
 
     def _download_image(self, url):
         try:
@@ -1632,7 +1634,7 @@ class BridgeService:
             self.note(f"Não consegui baixar a imagem da DM ({url}): {exc}")
             return None
 
-    # -- prioridade do envio sobre varreduras -----------------------------
+    # -- prioridade de envio ---------------------------------------------
 
     def _send_begin(self):
         with self._send_priority:
@@ -1657,22 +1659,40 @@ class BridgeService:
             )
         return not self._stop.is_set()
 
-    # -- comentários (poll de 5 min, desligado por padrão) ----------------
+    # -- comentários automáticos (painel liga; nunca vão ao ATTO) ---------
+
+    def _comment_auto_panel_enabled(self):
+        stored = self.store.get_state("comment_auto_enabled")
+        if stored is not None:
+            return stored == "1"
+        return bool(getattr(self.config, "comment_auto_enabled", False))
 
     @property
     def comments_enabled(self):
-        return bool(getattr(self.config, "comments_enabled", False))
+        # Painel manda: automática de comentários ligada em
+        # Fluxo/Automação liga a varredura mesmo com
+        # COMMENTS_ENABLED=false no ambiente/stack. A flag do
+        # ambiente continua podendo ligar a leitura manual.
+        return bool(getattr(self.config, "comments_enabled", False)
+                    or self._comment_auto_panel_enabled())
 
     def comment_loop(self):
-        if not self.comments_enabled:
-            self.note("Comentários desligados (DM-only): nenhuma varredura de comentários/vídeos")
-            return
+        # Thread sempre viva (barata): desligada, só espera ser
+        # acordada pelo painel; ligada, varre já e depois a cada
+        # COMMENT_POLL_SECONDS (padrão 300 = 5 min).
         while not self._stop.is_set():
+            if not self.comments_enabled:
+                self._comment_wake.wait(5)
+                self._comment_wake.clear()
+                continue
             try:
                 self.poll_comments()
             except Exception as exc:  # noqa: BLE001
                 self.note(f"Falha no poll de comentários: {exc}")
-            self._stop.wait(self.config.comment_poll_seconds)
+            self._comment_wake.wait(
+                max(5, int(getattr(self.config,
+                                   "comment_poll_seconds", 300) or 300)))
+            self._comment_wake.clear()
 
     def poll_comments(self):
         if not self.comments_enabled or not self.robot_enabled():
@@ -1809,12 +1829,11 @@ class BridgeService:
     def _comment_auto_plan(self, comment, post_id):
         """Plano da automática de comentário, ou None.
 
-        PREPARADA, não religada: só existe se a varredura estiver
-        ligada (COMMENTS_ENABLED=true, trava geral do só-DM) E a opção
-        estiver ligada na tela. Quando há plano, a resposta vai DIRETO
-        no TikTok e nenhuma conversa é criada no ATTO (decisão dela,
-        2026-12-26). Sem plano (sem gatilho, ignorado, palavra de
-        saída, já respondido), o comentário segue o caminho normal.
+        Só existe com a automática ligada no painel (que também liga
+        a varredura). A resposta vai DIRETO no TikTok e nenhuma
+        conversa é criada no ATTO. Sem plano (sem gatilho, ignorado,
+        palavra de saída, já respondido), o comentário é só marcado
+        como visto — nunca vai para o ATTO.
         """
         if not self.comments_enabled:
             return None
@@ -1836,8 +1855,6 @@ class BridgeService:
                        and username.lower()
                        == str(self._my_username).lower()))
         if own:
-            # Meu comentário: só escuta se a opção estiver ligada;
-            # parar o robô ao responder (padrão) nunca auto-responde.
             if not settings.get("auto_listening_from_me"):
                 return None
             if self._auto_finish_match(text, settings):
@@ -1848,8 +1865,6 @@ class BridgeService:
             if settings.get("auto_stop_bot_from_me", True):
                 return None
         elif self._auto_finish_match(text, settings):
-            # Palavra de saída da pessoa: robô pausa para ela; o
-            # comentário em si segue para o ATTO normalmente.
             self.store.set_state(
                 f"comment_auto_closed:{username.lower() or comment_id}",
                 str(time.time()))
@@ -1920,8 +1935,7 @@ class BridgeService:
 
     def _send_comment_auto(self, plan):
         settings = plan["settings"]
-        # Reserva antes de enviar: poll repetido/reinício não duplica,
-        # mesmo com debounce/atraso de digitação agendados.
+        # Reserva antes de enviar: poll repetido/reinício não duplica.
         self.store.set_state(plan["claim_key"], str(time.time()))
         self.store.set_state(plan["person_key"], str(time.time()))
         wait = float(settings.get("auto_debounce_seconds") or 0) + min(
@@ -1976,7 +1990,8 @@ class BridgeService:
         if not text:
             return
         if not self._comments_bootstrapped:
-            # Primeira varredura: marca como visto sem criar conversa.
+            # Primeira varredura: marca como visto sem responder
+            # comentário antigo.
             self.store.mark_delivered("comment", comment_id, None)
             return
         if self._is_blocked(text):
@@ -1986,60 +2001,21 @@ class BridgeService:
         plan = self._comment_auto_plan(comment, post_id)
         if plan:
             # Automática responde DIRETO no TikTok, sem criar conversa
-            # no ATTO (nem contato). Marca como visto para o poll não
-            # reprocessar; a reserva da automática já evita duplicar.
+            # no ATTO (nem contato).
             self.store.mark_delivered("comment", comment_id, None)
             self.counters["comentario_recebido"] += 1
             self.last_comment_at = self._now()
             self._send_comment_auto(plan)
             return
-        if not self.has_inbox():
-            # Sem caixa cadastrada: aguarda, sem marcar como entregue.
-            self.note(f"Comentário {comment_id} aguardando: nenhuma caixa cadastrada ainda")
-            return
-        username = (comment.get("author") or "").strip()
-        nickname = (comment.get("author_nickname") or "").strip()
-        display_name = f"@{username}" if username else (nickname or "TikTok")
-        source_id = f"tiktok-user-{username}" if username else "tiktok-user-desconhecido"
-        try:
-            self.chatwoot.ensure_contact(
-                source_id,
-                display_name,
-                custom_attributes={
-                    "tiktok_username": username,
-                    "tiktok_user_id": username,
-                },
-            )
-            display_id = self.store.get_comment_conversation(comment_id)
-            if not display_id:
-                display_id = self.chatwoot.ensure_conversation(
-                    source_id,
-                    {
-                        "tiktok_tipo": "comentario",
-                        "tiktok_post_id": str(post_id),
-                        "tiktok_post_url": post_url or "",
-                        "tiktok_comment_id": comment_id,
-                    },
-                )
-                if display_id:
-                    self.store.save_comment_conversation(comment_id, display_id, post_id)
-                    self.store.save_display_map(display_id, source_id)
-            if not display_id:
-                self.note(f"Não consegui abrir a conversa do comentário {comment_id}")
-                return
-            content = f"{text}\n\nVídeo: {post_url}" if post_url else text
-            created = self.chatwoot.create_message(
-                source_id, display_id, content, echo_id=f"tiktok-comment-{comment_id}"
-            )
-            chatwoot_id = created.get("id") if isinstance(created, dict) else None
-            self.store.mark_delivered("comment", comment_id, chatwoot_id)
-            self.counters["comentario_recebido"] += 1
-            self.last_comment_at = self._now()
-            self.note(f"Comentário entregue no Chatwoot ({comment_id})")
-        except Exception as exc:  # noqa: BLE001 - tenta de novo no próximo poll
-            self.counters["erro"] += 1
-            self.last_error = str(exc)
-            self.note(f"Falha ao entregar comentário {comment_id}: {exc}")
+        # Sem gatilho/ignorado/já respondido: marca como visto e
+        # pronto. Comentário não aparece no ATTO/Chatwoot (decisão
+        # dela, 2026-12-28) — nem contato, nem conversa, nem mensagem.
+        self.store.mark_delivered("comment", comment_id, None)
+        self.counters["comentario_recebido"] += 1
+        self.last_comment_at = self._now()
+        self.note(
+            f"Comentário {comment_id} visto sem automática "
+            "(sem gatilho; não foi para o ATTO)")
 
     # -- resposta saindo (webhook do Chatwoot) -----------------------------
 
@@ -2403,15 +2379,15 @@ class BridgeService:
     def _reply_comment(self, display_id, post_id, comment_id, content, message_id):
         if not self.comments_enabled:
             self.counters["erro"] += 1
-            self.last_error = "comentários desligados (DM-only)"
+            self.last_error = "comentários automáticos desligados no painel"
             self.guard.log_outbound(
                 "envio_falhou", motivo="comentarios_desligados",
                 message_id=message_id)
-            self.note("Resposta de comentário NÃO enviada: comentários desligados (DM-only)")
+            self.note("Resposta de comentário NÃO enviada: comentários automáticos desligados no painel")
             self._notify_agent(
                 display_id,
                 "Não consegui enviar no TikTok: os comentários estão "
-                "desligados e a ponte está só em DM.")
+                "desligados no painel (Fluxo/Automação).")
             return
         if not post_id or not comment_id:
             self.counters["erro"] += 1

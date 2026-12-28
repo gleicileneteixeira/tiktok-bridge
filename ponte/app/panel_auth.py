@@ -70,11 +70,11 @@ def password_config_error(values=None):
     user = panel_user(values)
     password = panel_password(values)
     if len(password) < MIN_PASSWORD:
-        return (f"BRIDGE_PANEL_PASSWORD curta demais: use pelo menos "
-                f"{MIN_PASSWORD} caracteres na stack/.env e reinicie.")
+        return (f"A senha do painel está curta demais: use pelo menos "
+                f"{MIN_PASSWORD} caracteres e reinicie o robô.")
     if password.lower() == user.lower() or password.lower() in _WEAK:
-        return ("BRIDGE_PANEL_PASSWORD fraca demais (conhecida ou igual "
-                "ao usuário): escolha outra na stack/.env e reinicie.")
+        return ("A senha do painel está fraca demais (conhecida ou "
+                "igual ao usuário): escolha outra e reinicie o robô.")
     return None
 
 
@@ -238,7 +238,11 @@ font-size:17px;font-weight:700;color:#fff;cursor:pointer;
 background:linear-gradient(90deg,#2563eb,#7c3aed,#db2777)}}
 .erro{{background:#450a0a;border:1px solid #dc2626;color:#fecaca;
 padding:12px;border-radius:12px}}
-.dica{{color:#a78bfa;font-size:14px;margin:16px 0 0}}
+.dica{{color:#a78bfa;font-size:14px;margin:16px 0 0;text-align:center}}
+.dica summary{{cursor:pointer;list-style:none}}
+.dica summary::-webkit-details-marker{{display:none}}
+.dica summary:hover{{color:#ddd6fe;text-decoration:underline}}
+.dica p{{margin:8px 0 0}}
 </style></head><body>
 <main class="card">
 <div class="logo" aria-hidden="true">♪</div>
@@ -255,6 +259,7 @@ padding:12px;border-radius:12px}}
  autocomplete="current-password" required>
 <button type="submit">Entrar</button>
 </form>
-<p class="dica">Esqueceu? A senha fica na stack/.env
-(BRIDGE_PANEL_PASSWORD); sem ela, vale a padrão combinada.</p>
+<details class="dica"><summary>Esqueceu sua senha?</summary>
+<p>Peça para quem instalou o robô redefinir a senha para você.</p>
+</details>
 </main></body></html>"""

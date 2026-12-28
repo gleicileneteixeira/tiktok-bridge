@@ -1,8 +1,9 @@
 # TikTok no Chatwoot — ponte (robô com login por QR)
 
 Ler e responder DMs do TikTok dentro do Chatwoot, igual ao WhatsApp.
-Comentários ficam desligados por padrão (DM-only, decisão da Gleice em
-2026-12-24); só religar com `COMMENTS_ENABLED=true` por ordem dela. Sem API oficial do TikTok, sem app de desenvolvedor, sem
+Comentários automáticos nascem desligados; ligar no painel
+(Fluxo/Automação) liga a varredura e responde direto no TikTok,
+sem criar conversa no Chatwoot (decisão da Gleice em 2026-12-28). Sem API oficial do TikTok, sem app de desenvolvedor, sem
 autorização de aplicativo. O robô entra na conta com QR code (a senha
 nunca é guardada em lugar nenhum) e a ponte leva as mensagens para o
 Chatwoot e traz as respostas de volta.
@@ -38,9 +39,10 @@ TikTok (site, conta dela)
 - **DM chegando:** o TikSocket verifica a caixa a cada 25 s. Cada mensagem
   nova vira uma mensagem numa conversa do Chatwoot com o contato do TikTok.
   Imagem recebida vai como anexo.
-- **Comentário chegando (desligado por padrão):** só com
-  `COMMENTS_ENABLED=true` a ponte varre notificações e vídeos recentes a
-  cada 5 min. Sem isso, nenhuma varredura de comentários/vídeos.
+- **Comentário chegando:** com a automática ligada no painel (ou
+  `COMMENTS_ENABLED=true`), a ponte varre notificações e vídeos recentes
+  a cada 5 min e responde direto no TikTok. Comentário nunca cria
+  contato/conversa/mensagem no Chatwoot.
 - **Resposta saindo:** a agente responde no Chatwoot e o webhook
   `message_created` da caixa API entrega a resposta na ponte, que envia
   pelo TikSocket.

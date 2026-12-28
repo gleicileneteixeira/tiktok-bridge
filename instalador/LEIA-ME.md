@@ -1,0 +1,142 @@
+# Autoinstalador do robô TikTok — máquina ou servidor
+
+Trocou de computador, formatou, ou quer subir num servidor novo?
+É só pegar esta pasta no Git e seguir daqui. **Nenhum segredo mora
+nesta pasta**: as chaves do robô são criadas na hora, na sua máquina,
+e ficam só no arquivo `.env` que o instalador gera. Nunca mande o
+`.env` para ninguém e nunca suba ele para o Git.
+
+## Antes de tudo — a regra de ouro
+
+**Um robô só logado por conta.** Se o robô antigo (computador ou
+servidor) ainda estiver ligado na mesma conta, desligue ele antes de
+ligar o novo. Dois robôs na mesma conta derrubam um ao outro.
+
+O login é por QR code, igual televisão: **a senha nunca é guardada**.
+Comentários nascem desligados (só DM). Até 3 contas no mesmo robô
+vai bem; mais que isso pesa na máquina.
+
+## O que você precisa ter em mãos
+
+1. O endereço do seu Chatwoot/ATTO (ex.: `https://atender.bigcreditos.com.br`).
+2. O **identificador** e o **segredo** da caixa TikTok Lite do ATTO
+   (Configurações → Caixas de entrada → sua caixa TikTok).
+3. **Só na máquina de casa:** o token do túnel Cloudflare, para o ATTO
+   conseguir chamar a ponte da sua casa sem abrir porta no roteador.
+   O túnel aponta para `http://ponte:8080`.
+4. **Só no servidor:** um domínio apontando para o servidor
+   (ex.: `tiktok-ponte.seudominio.com.br`), para o HTTPS automático.
+
+Os itens 2 e 3 são os únicos valores que você cola. O resto o
+instalador cria sozinho.
+
+---
+
+## Jeito 1 — No seu computador (Windows)
+
+1. Baixe esta pasta do Git (botão **Code → Download ZIP** no GitHub,
+   ou `git clone`) e descompacte num lugar fixo, por exemplo
+   **Documentos**. Não deixe dentro de Downloads.
+2. Abra a pasta `instalador/windows` e clique em **`1-INSTALAR.bat`**.
+   - Se ele disser que falta o Docker, ele abre a página: instale o
+     **Docker Desktop**, abra, espere ficar verdinho e clique no
+     `1-INSTALAR.bat` de novo.
+   - Ele cria o atalho **Robo TikTok** na área de trabalho, pergunta
+     se quer ligar sozinho ao ligar o computador e cria o `.env`
+     com as chaves novas.
+   - Se já existir `.env`, ele **não apaga nada** — instalação de novo
+     por cima preserva a configuração.
+3. Abra o arquivo `.env` no Bloco de Notas e cole os 3 valores onde
+   está `COLE_AQUI`: identificador da caixa, segredo da caixa e token
+   do túnel. Salve.
+4. Desligue o robô antigo da mesma conta (regra de ouro, acima).
+5. Clique em **`2-LIGAR.bat`**. A primeira vez demora alguns minutos
+   baixando as peças. Não feche a janela preta até terminar.
+6. Clique em **`4-ABRIR-PAINEL.bat`**, toque em **Pedir QR** e leia
+   com o TikTok do celular (Perfil → ícone de escanear).
+
+Para desligar: **`3-DESLIGAR.bat`** (não apaga nada, a sessão fica
+guardada). Ligar sozinho ao ligar o computador:
+**`5-LIGAR-AUTOMATICO.bat`** liga, **`6-NAO-LIGAR-AUTOMATICO.bat`**
+desliga. Seu computador precisa ficar ligado para o robô atender;
+desligou, ele pausa até ligar de novo.
+
+## Jeito 2 — No seu computador (Linux) ou num servidor
+
+Precisa de Docker com o plugin Compose instalados. Um comando só:
+
+```bash
+# Na máquina de casa (painel em http://localhost:8080, com túnel):
+./instalador/instalar.sh --modo maquina
+
+# Num servidor (HTTPS automático pelo Caddy, sem túnel):
+./instalador/instalar.sh --modo servidor --dominio tiktok-ponte.seudominio.com.br
+```
+
+O que ele faz, nesta ordem:
+
+1. Confere se o Docker está presente (se faltar, ele avisa e para —
+   não instala nada escondido).
+2. Copia o compose certo para a pasta de destino
+   (`~/robo-tiktok` por padrão; troque com `--pasta /caminho`).
+3. Se ainda não houver `.env`, cria um com chaves novas geradas na
+   hora (permissão `600`, só você lê). Se já houver, **preserva**.
+4. Sobe os contêineres e mostra o próximo passo.
+
+Depois, edite o `.env` da pasta de destino, cole os valores
+`COLE_AQUI` (identificador e segredo da caixa; no modo máquina,
+também o token do túnel) e rode o mesmo comando de novo para ligar
+com tudo preenchido. Para só preparar sem subir nada (conferir
+antes), use `--sem-subir`.
+
+No servidor, o webhook da caixa no ATTO aponta para
+`https://<seu-dominio>/webhook/chatwoot`. Na máquina de casa, aponta
+para o endereço do túnel + `/webhook/chatwoot`.
+
+## Trocou de computador / formatou — e agora?
+
+1. Pegue esta pasta no Git de novo e instale como acima.
+2. Se você guardou uma cópia do `.env` antigo num lugar seguro,
+   coloque ele na pasta nova **antes** de ligar: as chaves e a
+   sessão criptografada continuam as mesmas.
+3. Se não guardou, sem problema: o instalador cria chaves novas,
+   você cola identificador/segredo/túnel de novo e lê o QR outra
+   vez. A sessão antiga no TikTok pode pedir confirmação — é normal.
+4. Os volumes do Docker guardam a sessão e o banquinho de IDs das
+   mensagens. **Não apague os volumes** numa atualização: sem eles,
+   mensagem antiga pode voltar a parecer nova. Atualizar a imagem
+   não apaga volume.
+
+## Como saber que funcionou de verdade
+
+"Conectado" na tela não é prova. A prova é:
+
+1. Mandar uma DM nova de **outra conta** para a conta do robô.
+2. Ela cair no ATTO com **nome e @** da pessoa.
+3. Responder pelo ATTO e a resposta **chegar na pessoa**.
+
+Só depois disso dizemos que funcionou.
+
+## Problemas comuns
+
+- **"Não autorizado" no painel:** abra o painel pelo
+  `4-ABRIR-PAINEL.bat` (Windows) ou pelo link com o token do `.env`
+  uma vez; o navegador guarda a autorização.
+- **Sessão caiu / pediu QR de novo:** normal de tempos em tempos.
+  Abra o painel, peça QR novo e leia. Não fique lendo QR em loop se
+  o TikTok avisar risco na conta — pare e avalie.
+- **Mensagem não chega no ATTO:** confira se o webhook da caixa
+  aponta para o endereço certo (túnel na máquina, domínio no
+  servidor) e se o segredo colado é o **Segredo do Webhook** da
+  caixa, não outro token da mesma tela.
+- **Dois robôs brigando:** desligue o outro (regra de ouro).
+
+## Arquivos desta pasta
+
+| Arquivo | O que é |
+|---|---|
+| `windows/1-INSTALAR.bat` … `6-NAO-LIGAR-AUTOMATICO.bat` | Instalador Windows, um clique por passo |
+| `windows/docker-compose.yml` | Robô + ponte + túnel na máquina de casa |
+| `instalar.sh` | Instalador Linux: `--modo maquina` ou `--modo servidor` |
+| `docker-compose.maquina.yml` | Robô + ponte + túnel (Linux, casa) |
+| `docker-compose.servidor.yml` + `Caddyfile` | Robô + ponte + HTTPS (servidor) |

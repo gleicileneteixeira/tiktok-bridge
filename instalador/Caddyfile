@@ -1,0 +1,3 @@
+{$BRIDGE_HOSTNAME} {
+	reverse_proxy ponte:8080
+}

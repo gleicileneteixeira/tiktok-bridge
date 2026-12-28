@@ -1,0 +1,69 @@
+# Robô TikTok na máquina de casa (Linux) — só DM.
+# TikSocket (robô) + ponte (painel com abas) + túnel Cloudflare.
+# Portas só em 127.0.0.1: nada fica aberto para a internet;
+# quem chama a ponte é o ATTO, pelo túnel (rota http://ponte:8080).
+# Valores vêm do .env ao lado deste arquivo. Sem segredo aqui dentro.
+services:
+  tiksocket:
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-tiksocket:${IMAGE_TAG:-fix-status-conexao-real}
+    restart: unless-stopped
+    environment:
+      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
+      TIKSOCKET_KEY: ${TIKSOCKET_KEY}
+      TIKSOCKET_TZ: ${TIKSOCKET_TZ:-America/Sao_Paulo}
+    volumes:
+      - tiktok-data:/data
+    ports:
+      - "127.0.0.1:8787:8787"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+  ponte:
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-fix-status-conexao-real}
+    restart: unless-stopped
+    environment:
+      TIKSOCKET_URL: http://tiksocket:8787
+      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
+      TIKTOK_ACCOUNT: ${TIKTOK_ACCOUNT:-default}
+      CHATWOOT_URL: ${CHATWOOT_URL}
+      CHATWOOT_INBOX_IDENTIFIER: ${CHATWOOT_INBOX_IDENTIFIER:-}
+      CHATWOOT_WEBHOOK_SECRET: ${CHATWOOT_WEBHOOK_SECRET:-}
+      BRIDGE_HOST: 0.0.0.0
+      BRIDGE_PORT: 8080
+      BRIDGE_STATUS_TOKEN: ${BRIDGE_STATUS_TOKEN}
+      BRIDGE_MASTER_KEY: ${BRIDGE_MASTER_KEY:-}
+      # Multi-contas: até 3 vai bem, mais pesa. Liberar: 5 (0=sem limite).
+      BRIDGE_MAX_ACCOUNTS: ${BRIDGE_MAX_ACCOUNTS:-3}
+      BRIDGE_DATA_DIR: /data
+      # Só DM: comentários desligados até ordem explícita.
+      COMMENTS_ENABLED: "false"
+      # Vazio = a tela do painel manda na automática.
+      AUTO_MESSAGE_ENABLED: ${AUTO_MESSAGE_ENABLED:-}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      # Banquinho interno (IDs das mensagens para sempre).
+      # NÃO apagar este volume: mensagem antiga voltaria como nova.
+      - ponte-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      tiksocket:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+  tunel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - ponte
+volumes:
+  tiktok-data:
+  ponte-data:

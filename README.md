@@ -55,6 +55,15 @@ TikTok (site, conta dela)
 - Se a sessão cair ou aparecer captcha, alguém precisa relogar pelo QR
   (a ponte avisa numa conversa "TikTok — status" dentro do Chatwoot).
 
+## Autoinstalador (trocou de computador, formatou, servidor novo)
+
+Pasta [`instalador/`](instalador/LEIA-ME.md): um clique no Windows
+(`instalador/windows/1-INSTALAR.bat`) ou um comando no Linux
+(`./instalador/instalar.sh --modo maquina|servidor`). As chaves são
+geradas na hora, na máquina — nenhum segredo mora no Git. O
+passo a passo explicativo, para máquina ou servidor, está no
+[`instalador/LEIA-ME.md`](instalador/LEIA-ME.md).
+
 ## Deploy
 
 Três jeitos de subir, um arquivo para cada cenário — a ponte é a mesma,

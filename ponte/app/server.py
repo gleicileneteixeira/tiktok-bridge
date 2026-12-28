@@ -43,7 +43,8 @@ from urllib.parse import parse_qs, urlencode, urlparse
 from .caixinha import (FAVICON_LINK, PANEL_STYLE, LocalUI,
                        _account_selector_html, _brand_html,
                        _card_head, _empty_html, _robot_button_html,
-                       _tabs_html, _top_links_html, auth_cookie_headers,
+                       _tabs_html, _top_links_html, _update_banner_html,
+                       _update_button_html, auth_cookie_headers,
                        auth_cookie_ok, render_caixinha_page,
                        render_comments_page, render_documentation_page)
 
@@ -291,6 +292,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/robo":
                     self._handle_robo()
                     return
+                if parsed.path == "/atualizar":
+                    self._handle_atualizar()
+                    return
                 if parsed.path in ("/login/code", "/login/tap", "/login/press", "/login/qr", "/login/email"):
                     self._handle_login_action(parsed.path)
                     return
@@ -351,6 +355,31 @@ class BridgeHTTPServer:
                 sep = "&" if "?" in voltar else "?"
                 self._redirect(voltar + sep + urlencode({"aviso": aviso}))
 
+            def _handle_atualizar(self):
+                """POST /atualizar: botão Atualizar versão do painel.
+
+                A ponte não tem acesso ao Docker: pede ao serviço
+                atualizador (rede interna, token próprio), que baixa
+                a imagem nova do repositório e recria robô+ponte
+                preservando .env, volumes e sessão. Falha volta
+                visível no banner, nunca só botão girando.
+                """
+                if not self._caixinha_auth_or_401():
+                    return
+                from . import updater as _updater
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                voltar = (form.get("voltar") or ["/"])[0]
+                if voltar != "/" and not voltar.startswith("/caixinha"):
+                    voltar = "/"
+                try:
+                    _updater.start_update()
+                    query = {"aviso": "Atualização iniciada: buscando "
+                                      "a versão nova no repositório…"}
+                except _updater.UpdateError as exc:
+                    query = {"erro": f"Não consegui atualizar: {exc}"}
+                sep = "&" if "?" in voltar else "?"
+                self._redirect(voltar + sep + urlencode(query))
+
             def _handle_status_page(self):
                 query = parse_qs(urlparse(self.path).query)
                 token = self.config_status_token
@@ -377,6 +406,10 @@ class BridgeHTTPServer:
                         "✓ Código enviado. Aguarde a confirmação do TikTok "
                         "e atualize a página se o estado não mudar."
                     )
+                elif (query.get("aviso") or [""])[0]:
+                    notice = (query.get("aviso") or [""])[0][:300]
+                elif (query.get("erro") or [""])[0]:
+                    notice = "⚠ " + (query.get("erro") or [""])[0][:300]
                 elif (query.get("puzzle_sent") or [""])[0] == "1":
                     notice = (
                         "✓ Arraste do quebra-cabeça enviado. Aguarde a "
@@ -1668,10 +1701,11 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 <style>{PANEL_STYLE}</style>
 </head>
 <body>
-<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, f"/?conta={account_id}" if account_id else "/")}{_top_links_html()}</header>
+<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, f"/?conta={account_id}" if account_id else "/")}{_update_button_html(f"/?conta={account_id}" if account_id else "/")}{_top_links_html()}</header>
 <main>
 {_account_selector_html(accounts or [], account_id, "principal")}
 {_tabs_html("principal", account_id)}
+{_update_banner_html()}
 <section class="card">
 {_card_head("Conexão", "Estado do robô e login da conta do TikTok.")}
 <p class="status-line {status_css}"><strong>{state_text}</strong>{f" ({status})" if status else ""}</p>

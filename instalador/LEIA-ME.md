@@ -107,6 +107,17 @@ para o endereço do túnel + `/webhook/chatwoot`.
    mensagem antiga pode voltar a parecer nova. Atualizar a imagem
    não apaga volume.
 
+## Atualizar a versão (botão no painel)
+
+No topo do painel tem o botão **⬆ Atualizar versão**. Ele busca a
+imagem nova no repositório e atualiza nesta máquina sozinho:
+sessão, `.env` e dados ficam como estão (só troca a imagem do robô
+e da ponte). Se já estiver na versão mais nova, ele avisa. Se
+falhar, o erro aparece na tela e ele tenta voltar para a versão
+anterior. Instalação antiga, ainda sem o serviço atualizador:
+faça a primeira atualização pelo `2-LIGAR.bat`; depois o botão
+funciona sozinho.
+
 ## Como saber que funcionou de verdade
 
 "Conectado" na tela não é prova. A prova é:

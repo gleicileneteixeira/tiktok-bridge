@@ -152,6 +152,9 @@ button.robot-toggle.off { background:linear-gradient(120deg,#059669,#34d399);
   box-shadow:0 8px 22px rgba(52,211,153,.35); }
 button.robot-toggle.on { background:#2a1626; color:#ffb3b8;
   border:1px solid rgba(251,113,133,.55); box-shadow:none; }
+button.update-toggle { margin:0; min-height:40px; padding:9px 16px;
+  border-radius:999px; background:#101c33; color:#bcd6ff;
+  border:1px solid rgba(47,125,246,.6); box-shadow:none; }
 .muted { color:var(--muted); font-size:13.5px; }
 .empty { text-align:center; padding:26px 16px; color:var(--muted);
   border:1px dashed #33436a; border-radius:14px; background:rgba(7,10,20,.45); }
@@ -477,6 +480,54 @@ def _robot_button_html(enabled, voltar):
         "title='Desligar não apaga a sessão: só para a escuta e os envios "
         f"até ligar de novo'>{label}</button></form>"
     )
+
+
+def _update_button_html(voltar, status=None):
+    """Botão Atualizar versão: busca imagem nova e atualiza local.
+
+    Preserva .env, volumes e sessão (só troca a imagem dos
+    contêineres). Enquanto atualiza, o botão desabilita e o estado
+    aparece no banner (_update_banner_html) — falha nunca é só
+    botão girando.
+    """
+    from . import updater as _updater
+    if status is None:
+        status = _updater.update_status()
+    running = (status or {}).get("phase") in _updater.RUNNING_PHASES
+    label = "Atualizando…" if running else "⬆ Atualizar versão"
+    disabled = " disabled" if running else ""
+    confirm = (
+        "return confirm('Atualizar para a versão nova? O robô "
+        "reinicia rapidinho; sessão, .env e dados ficam como estão.')"
+    )
+    return (
+        "<form class='robot-form' method='post' action='/atualizar' "
+        f"onsubmit=\"{confirm}\">"
+        f"<input type='hidden' name='voltar' value='{_esc(voltar)}'>"
+        f"<button class='update-toggle' type='submit'{disabled} "
+        "title='Busca a imagem nova no repositório e atualiza nesta "
+        "máquina, preservando sessão, .env e dados'>"
+        f"{label}</button></form>"
+    )
+
+
+def _update_banner_html(status=None):
+    """Estado da atualização na tela: andamento, pronto ou erro."""
+    from . import updater as _updater
+    if status is None:
+        status = _updater.update_status()
+    phase = (status or {}).get("phase") or "idle"
+    message = (status or {}).get("message") or ""
+    if phase in _updater.RUNNING_PHASES:
+        return (f"<div class='banner ok'>⬆ Atualizando versão: "
+                f"{_esc(message)} Não desligue o computador; a tela "
+                "se atualiza sozinha.</div>")
+    if phase == "error" and message:
+        return (f"<div class='banner err'>Atualização falhou: "
+                f"{_esc(message)}</div>")
+    if phase in ("done", "uptodate") and message:
+        return f"<div class='banner ok'>⬆ {_esc(message)}</div>"
+    return ""
 
 
 def _empty_html(text):
@@ -847,6 +898,7 @@ def _render_page(params):
         badge_text += f" (@{profile})"
     parts.append(f"<span class='badge {badge_class}'>{_esc(badge_text)}</span>")
     parts.append("<a class='badge' href='/'>Atualizar</a>")
+    parts.append(_update_button_html("/"))
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
     parts.append(
         f"<a class='badge' href='{_esc(_status_url())}' target='_blank' rel='noopener'>"
@@ -1358,6 +1410,7 @@ def render_caixinha_page(params, service=None, ui=None):
     _conta_qs = f"&conta={_conta}" if _conta else ""
     parts.append(_robot_button_html(
         robot_enabled, f"/caixinha?aba={aba}{_conta_qs}"))
+    parts.append(_update_button_html(f"/caixinha?aba={aba}{_conta_qs}"))
     parts.append(
         f"<a class='badge' href='/caixinha?aba={aba}{_conta_qs}'>"
         "Atualizar</a>")
@@ -1377,6 +1430,7 @@ def render_caixinha_page(params, service=None, ui=None):
         parts.append(f"<div class='banner ok'>{_esc(aviso)}</div>")
     if erro or login_error:
         parts.append(f"<div class='banner err'>{_esc(erro or login_error)}</div>")
+    parts.append(_update_banner_html())
 
     if aba == "configuracoes":
         auto_text = _esc(settings.get("auto_message_display_text")
@@ -2124,6 +2178,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": False, "erro": _friendly_error(exc)})
             return
         form = self._read_form()
+        if parsed.path == "/atualizar":
+            from . import updater as _updater
+            voltar = (form.get("voltar") or ["/"])[0]
+            if voltar != "/" and not voltar.startswith("/caixinha"):
+                voltar = "/"
+            try:
+                _updater.start_update()
+                query = {"aviso": "Atualização iniciada: buscando a "
+                                  "versão nova no repositório…"}
+            except _updater.UpdateError as exc:
+                query = {"erro": f"Não consegui atualizar: {exc}"}
+            sep = "&" if "?" in voltar else "?"
+            self._redirect(voltar + sep + urllib.parse.urlencode(query))
+            return
         if parsed.path == "/enviar-dm":
             chat_id = (form.get("chat_id") or [""])[0].strip()
             text = (form.get("text") or [""])[0].strip()

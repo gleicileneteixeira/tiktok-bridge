@@ -67,6 +67,8 @@ services:
       COMMENT_BLOCK_WORDS: ${COMMENT_BLOCK_WORDS:-}
       COMMENTS_ENABLED: ${COMMENTS_ENABLED:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      UPDATER_URL: http://atualizador:8090
+      UPDATER_TOKEN: ${BRIDGE_STATUS_TOKEN}
       CAIXINHA_ENTER_TO_SEND: ${CAIXINHA_ENTER_TO_SEND:-true}
       AUTO_MESSAGE_ENABLED: ${AUTO_MESSAGE_ENABLED:-}
       AUTO_MESSAGE_DELAY_MINUTES: ${AUTO_MESSAGE_DELAY_MINUTES:-5}
@@ -107,9 +109,25 @@ services:
       start_period: 10s
       retries: 3
 
+  # Botão "Atualizar versão" do painel: único serviço com acesso ao
+  # Docker, sem porta publicada (só rede interna). Baixa a imagem
+  # nova do repositório e recria robô+ponte preservando .env,
+  # volumes e sessão. A ponte só pede por HTTP interno com token.
+  atualizador:
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-fix-status-conexao-real}
+    restart: unless-stopped
+    command: ["python", "-m", "app.updater"]
+    environment:
+      IMAGE_TAG: ${IMAGE_TAG:-fix-status-conexao-real}
+      UPDATER_TOKEN: ${BRIDGE_STATUS_TOKEN}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - atualizador-state:/state
+
 volumes:
   tiktok-bridge-tiktok-data:
   # Banquinho interno SQLite (bridge.db): IDs das mensagens para
   # sempre, sem Postgres. NÃO apagar este volume — sem ele, mensagem
   # antiga volta a parecer nova. Atualizar imagem não apaga volume.
   tiktok-bridge-ponte-data:
+  atualizador-state:

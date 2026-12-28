@@ -43,6 +43,8 @@ services:
       # Vazio = a tela do painel manda na automática.
       AUTO_MESSAGE_ENABLED: ${AUTO_MESSAGE_ENABLED:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      UPDATER_URL: http://atualizador:8090
+      UPDATER_TOKEN: ${BRIDGE_STATUS_TOKEN}
     volumes:
       # Banquinho interno (IDs das mensagens para sempre).
       # NÃO apagar este volume: mensagem antiga voltaria como nova.
@@ -64,6 +66,22 @@ services:
     command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
     depends_on:
       - ponte
+  # Botão "Atualizar versão" do painel: único serviço com acesso ao
+  # Docker, sem porta publicada (só rede interna). Baixa a imagem
+  # nova do repositório e recria robô+ponte preservando .env,
+  # volumes e sessão. A ponte só pede por HTTP interno com token.
+  atualizador:
+    image: ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-fix-status-conexao-real}
+    restart: unless-stopped
+    command: ["python", "-m", "app.updater"]
+    environment:
+      IMAGE_TAG: ${IMAGE_TAG:-fix-status-conexao-real}
+      UPDATER_TOKEN: ${BRIDGE_STATUS_TOKEN}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - atualizador-state:/state
+
 volumes:
   tiktok-data:
   ponte-data:
+  atualizador-state:

@@ -171,12 +171,13 @@ class TestBotaoNoPainel(unittest.TestCase):
                 service, {"state": "open",
                           "profile": {"username": "gleicy.cnh"}}, "")
             self.assertIn("Atualizar versão", principal)
-            self.assertIn("action='/atualizar'", principal)
+            self.assertEqual(principal.count("action='/atualizar'"), 1)
             self.assertIn("Atualização falhou: sem internet", principal)
             ui = cx.LocalUI(tiktok)
             for aba in ("dms", "configuracoes", "comentarios"):
                 page = cx.render_caixinha_page({"aba": [aba]}, service, ui)
                 self.assertIn("Atualizar versão", page, aba)
+                self.assertEqual(page.count("action='/atualizar'"), 1, aba)
                 self.assertIn("Atualização falhou", page, aba)
 
     def test_sem_atualizador_erro_visivel_explica_primeira_vez(self):

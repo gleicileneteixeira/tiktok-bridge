@@ -4,7 +4,7 @@ Sem rede, sem push. Regras provadas:
 - exemplo pré-preenchido é só exibição: efetivo vazio, nada dispara
   sozinho; salvar na tela torna efetivo, apagar não ressuscita;
 - cada campo difícil tem (?) clicável com exemplo de uso;
-- topo tem ícone do GitHub (repositório) e página de documentação;
+- GitHub, atualização e documentação ficam dentro do bonequinho;
 - conta nova nasce preparada/desligada e separada, conta atual intacta.
 """
 import os
@@ -160,13 +160,24 @@ class TestAjudaClicavel(unittest.TestCase):
 
 
 class TestGithubEDocumentacao(unittest.TestCase):
-    def test_topo_tem_github_e_documentacao(self):
+    def test_git_atualizacao_e_documentacao_dentro_do_bonequinho(self):
         service, _, _ = _service()
         page = _config_page(service)
-        self.assertIn(GITHUB_REPO_URL, page)
-        self.assertIn("aria-label='GitHub: repositório do robô'", page)
-        self.assertIn("target='_blank'", page)
-        self.assertIn("href='/caixinha/documentacao'", page)
+        before_menu, menu = page.split("class='user-menu'", 1)
+        # Nada dos três espalhado no topo, fora do bonequinho.
+        self.assertNotIn(GITHUB_REPO_URL, before_menu)
+        self.assertNotIn("href='/caixinha/documentacao'", before_menu)
+        self.assertNotIn("⬆ Atualizar versão", before_menu)
+        # Dentro do menu, nesta ordem: Git, atualização, documentação.
+        self.assertIn(GITHUB_REPO_URL, menu)
+        self.assertIn("aria-label='GitHub: repositório do robô'", menu)
+        self.assertIn("target='_blank'", menu)
+        self.assertIn("href='/caixinha/documentacao'", menu)
+        self.assertLess(menu.index(GITHUB_REPO_URL),
+                        menu.index("⬆ Atualizar versão"))
+        self.assertLess(menu.index("⬆ Atualizar versão"),
+                        menu.index("href='/caixinha/documentacao'"))
+        self.assertEqual(page.count("⬆ Atualizar versão"), 1)
         service.stop()
 
     def test_pagina_documentacao_propria(self):

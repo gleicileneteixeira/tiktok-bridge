@@ -215,15 +215,24 @@ class TestLoginHttp(unittest.TestCase):
             page = body.decode()
             self.assertIn("class='user-menu'", page, path)
             self.assertIn(
-                "aria-label='Usuário do painel: versão atual, "
-                "atualizar, trocar senha ou sair'",
+                "aria-label='Usuário do painel: GitHub, versão atual, "
+                "atualizar, documentação, trocar senha ou sair'",
                 page, path)
-            # Versão atual dentro do bonequinho, Atualizar logo abaixo
-            # dela (o botão do topo da página continua existindo).
-            menu = page[page.index("class='user-menu'"):]
+            # Git, versão/atualização e documentação dentro do
+            # bonequinho; nada dos três espalhado fora dele.
+            before_menu, menu = page.split("class='user-menu'", 1)
+            self.assertNotIn("github.com/gleicileneteixeira/tiktok-bridge",
+                             before_menu, path)
+            self.assertNotIn("href='/caixinha/documentacao'",
+                             before_menu, path)
+            self.assertNotIn("⬆ Atualizar versão", before_menu, path)
+            self.assertIn("github.com/gleicileneteixeira/tiktok-bridge",
+                          menu, path)
+            self.assertIn("href='/caixinha/documentacao'", menu, path)
             self.assertIn("Versão atual:", menu, path)
             self.assertLess(menu.index("Versão atual:"),
                             menu.index("⬆ Atualizar versão"), path)
+            self.assertEqual(page.count("action='/atualizar'"), 1, path)
             self.assertIn("Trocar senha do painel", page, path)
             self.assertIn("Sair do painel", page, path)
             # Senha só no bonequinho: um formulário por página.

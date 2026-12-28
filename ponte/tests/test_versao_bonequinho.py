@@ -1,5 +1,5 @@
-"""Versão atual dentro do bonequinho de usuário, com o botão
-Atualizar versão logo abaixo dela. Sem rede/Docker."""
+"""Git, versão/atualização e documentação dentro do bonequinho de
+usuário, com Atualizar versão logo abaixo da versão. Sem rede."""
 import os
 import sys
 import unittest
@@ -58,6 +58,14 @@ class TestBonequinho(unittest.TestCase):
                         menu.index("Trocar senha do painel"))
         self.assertIn("action='/atualizar'", menu)
         self.assertIn("value='/caixinha?aba=fluxo'", menu)
+        # Git antes da atualização e documentação depois dela,
+        # tudo dentro do mesmo bonequinho.
+        self.assertIn(cx.GITHUB_REPO_URL, menu)
+        self.assertIn("href='/caixinha/documentacao'", menu)
+        self.assertLess(menu.index(cx.GITHUB_REPO_URL),
+                        menu.index("⬆ Atualizar versão"))
+        self.assertLess(menu.index("⬆ Atualizar versão"),
+                        menu.index("href='/caixinha/documentacao'"))
 
     def test_sem_versao_diz_que_nao_sabe_e_ainda_atualiza(self):
         menu = self._menu({})
@@ -70,7 +78,9 @@ class TestBonequinho(unittest.TestCase):
         menu = self._menu({"BRIDGE_VERSION": "sha-754fa68"},
                           allow_change=False)
         self.assertIn("sha-754fa68", menu)
+        self.assertIn(cx.GITHUB_REPO_URL, menu)
         self.assertIn("⬆ Atualizar versão", menu)
+        self.assertIn("href='/caixinha/documentacao'", menu)
         self.assertIn("Sair do painel", menu)
 
 

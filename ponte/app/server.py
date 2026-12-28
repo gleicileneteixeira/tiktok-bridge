@@ -45,7 +45,7 @@ from .caixinha import (FAVICON_LINK, PANEL_STYLE, LocalUI,
                        _account_selector_html, _brand_html,
                        _card_head, _empty_html, _robot_button_html,
                        _tabs_html, _top_links_html, _update_banner_html,
-                       _update_button_html, auth_cookie_headers,
+                       auth_cookie_headers,
                        auth_cookie_ok, clear_cookie_headers, render_caixinha_page,
                        render_comments_page, render_documentation_page)
 
@@ -1834,7 +1834,7 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
 <style>{PANEL_STYLE}</style>
 </head>
 <body>
-<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, f"/?conta={account_id}" if account_id else "/")}{_update_button_html(f"/?conta={account_id}" if account_id else "/")}{_top_links_html(f"/?conta={account_id}" if account_id else "/")}</header>
+<header>{_brand_html("TikTok — ponte para o Chatwoot", "Motor TikTok · painel do robô")}{_robot_button_html(robot_enabled, f"/?conta={account_id}" if account_id else "/")}{_top_links_html(f"/?conta={account_id}" if account_id else "/")}</header>
 <main>
 {_account_selector_html(accounts or [], account_id, "principal")}
 {_tabs_html("principal", account_id)}

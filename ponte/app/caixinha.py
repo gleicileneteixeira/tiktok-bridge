@@ -293,12 +293,15 @@ form textarea, form input[type=text] { margin-top:6px; }
 .save-bar button { width:100%; padding:15px; font-size:16px; border-radius:13px; }
 @media (max-width:640px) { .flow-arrow { display:none; }
   .flow-step { flex-basis:100%; } }
-/* Topo: GitHub + documentação. */
+/* GitHub + documentação: dentro do bonequinho de usuário. */
 a.icon-link { display:inline-flex; align-items:center; gap:8px; min-height:40px;
   padding:8px 13px; border-radius:999px; background:#182238; color:#c3d2ec;
   border:1px solid var(--line); font-size:13px; font-weight:650; }
 a.icon-link:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
 a.icon-link svg { width:19px; height:19px; flex:0 0 19px; fill:currentColor; }
+.user-links { display:grid; gap:8px; margin:0 0 14px; }
+.user-links a.icon-link { width:100%; justify-content:flex-start;
+  border-radius:12px; padding:10px 13px; }
 /* Bonequinho de usuário no topo: senha/trocar/sair moram aqui,
    não na aba Configurações. <details> nativo, sem JavaScript. */
 .user-menu { position:relative; margin-left:auto; }
@@ -455,7 +458,7 @@ _GITHUB_PATH = (
 
 
 def _github_link_html():
-    """Ícone do GitHub no topo: abre o repositório do robô."""
+    """GitHub dentro do bonequinho: abre o repositório do robô."""
     return (
         f"<a class='icon-link' href='{GITHUB_REPO_URL}' target='_blank' "
         "rel='noopener noreferrer' title='Abrir o repositório do robô "
@@ -466,6 +469,7 @@ def _github_link_html():
 
 
 def _docs_link_html():
+    """Documentação dentro do bonequinho de usuário."""
     return (
         "<a class='icon-link' href='/caixinha/documentacao' "
         "title='Documentação do robô' aria-label='Documentação do robô'>"
@@ -525,11 +529,11 @@ def _version_block_html(voltar):
 
 
 def _user_menu_html(voltar="/", allow_change=True):
-    """Bonequinho de usuário no topo: versão, atualizar, senha e sair.
+    """Bonequinho de usuário no topo: Git, atualização, docs e senha.
 
-    No topo do menu vai a versão atual com o botão Atualizar versão
-    logo abaixo dela, para conferir se já está atualizada sem sair
-    dali (o botão do topo da página continua existindo também).
+    Dentro do menu ficam GitHub, versão atual com o botão Atualizar
+    versão logo abaixo dela e Documentação — nada disso espalhado no
+    topo da página.
 
     É aqui que a senha mora (configurações do usuário), não na aba
     Configurações. Clica abre, clica de novo fecha (<details> nativo,
@@ -566,16 +570,22 @@ def _user_menu_html(voltar="/", allow_change=True):
             "unificado do robô.</p>")
     return (
         "<details class='user-menu'>"
-        "<summary title='Usuário do painel: versão atual, atualizar, "
-        "trocar senha ou sair' "
-        "aria-label='Usuário do painel: versão atual, atualizar, "
-        "trocar senha ou sair'>"
+        "<summary title='Usuário do painel: GitHub, versão atual, "
+        "atualizar, documentação, trocar senha ou sair' "
+        "aria-label='Usuário do painel: GitHub, versão atual, "
+        "atualizar, documentação, trocar senha ou sair'>"
         "<svg viewBox='0 0 24 24' aria-hidden='true' focusable='false'>"
         "<path d='M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-3.31 0-10 "
         "1.67-10 5v3h20v-3c0-3.33-6.69-5-10-5z'/></svg>"
         "Usuário</summary>"
         "<div class='user-panel'><h3>Usuário do painel</h3>"
+        "<nav class='user-links' aria-label='GitHub do robô'>"
+        + _github_link_html()
+        + "</nav>"
         + _version_block_html(voltar)
+        + "<nav class='user-links' aria-label='Documentação do robô'>"
+        + _docs_link_html()
+        + "</nav>"
         + change
         + "<form method='post' action='/sair' style='margin-top:8px'>"
           "<button class='logout-btn' type='submit'>"
@@ -584,8 +594,8 @@ def _user_menu_html(voltar="/", allow_change=True):
 
 
 def _top_links_html(voltar="/", allow_change=True):
-    return (_github_link_html() + _docs_link_html()
-            + _user_menu_html(voltar, allow_change=allow_change))
+    """Topo limpo: só o bonequinho; Git/atualização/docs ficam nele."""
+    return _user_menu_html(voltar, allow_change=allow_change)
 
 
 def _help_html(title, body_html):
@@ -1101,7 +1111,6 @@ def _render_page(params):
         badge_text += f" (@{profile})"
     parts.append(f"<span class='badge {badge_class}'>{_esc(badge_text)}</span>")
     parts.append("<a class='badge' href='/'>Atualizar</a>")
-    parts.append(_update_button_html("/"))
     parts.append("<a class='badge' href='#' id='btn-notif'>Ativar avisos</a>")
     parts.append(
         f"<a class='badge' href='{_esc(_status_url())}' target='_blank' rel='noopener'>"
@@ -1486,9 +1495,11 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "<p>A <strong>senha do painel</strong> não fica em "
          "Configurações: ela mora no <strong>bonequinho de usuário "
          "no topo</strong> — clique nele para trocar a senha ou sair. "
-         "Lá dentro também aparece a <strong>versão atual</strong> "
-         "do robô, com o botão <strong>⬆ Atualizar versão</strong> "
-         "logo abaixo dela: se já estiver na mais nova, ele avisa.</p>"),
+         "Lá dentro também ficam o <strong>GitHub</strong>, a "
+         "<strong>versão atual</strong> do robô com o botão "
+         "<strong>⬆ Atualizar versão</strong> logo abaixo dela e a "
+         "<strong>Documentação</strong>: se já estiver na mais nova, "
+         "ele avisa.</p>"),
         ("ligar-desligar", "Botão desligar/ligar o robô",
          "<p>O botão no topo para a escuta, a varredura, a automática e "
          "os envios, <strong>sem apagar a sessão</strong>. Ligar de novo "
@@ -1565,8 +1576,8 @@ def render_documentation_page(service=None, aviso="", erro=""):
         ("codigo", "Código",
          f"<p>O código do robô mora no GitHub: <a href='{GITHUB_REPO_URL}' "
          "target='_blank' rel='noopener noreferrer'>"
-         "gleicileneteixeira/tiktok-bridge</a>. O ícone do GitHub no "
-         "topo do painel abre o repositório.</p>"),
+         "gleicileneteixeira/tiktok-bridge</a>. O GitHub dentro do "
+         "bonequinho de usuário abre o repositório.</p>"),
     ]
     toc = "".join(
         f"<a class='chip' href='#{anchor}'>{title}</a>"
@@ -1684,7 +1695,6 @@ def render_caixinha_page(params, service=None, ui=None):
     _conta_qs = f"&conta={_conta}" if _conta else ""
     parts.append(_robot_button_html(
         robot_enabled, f"/caixinha?aba={aba}{_conta_qs}"))
-    parts.append(_update_button_html(f"/caixinha?aba={aba}{_conta_qs}"))
     parts.append(
         f"<a class='badge' href='/caixinha?aba={aba}{_conta_qs}'>"
         "Atualizar</a>")

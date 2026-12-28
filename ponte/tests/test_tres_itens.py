@@ -69,7 +69,7 @@ class TestReload(unittest.TestCase):
         tiktok.reload_session.assert_not_called()
 
 
-class TestTokenForaDaUrl(unittest.TestCase):
+class TestLoginSemTokenNaUrl(unittest.TestCase):
     def _start(self):
         service, tiktok = _service()
         sock = socket.socket(); sock.bind(("127.0.0.1", 0))
@@ -87,22 +87,32 @@ class TestTokenForaDaUrl(unittest.TestCase):
         result = (resp.status, dict(resp.getheaders()), data); conn.close()
         return result
 
-    def test_token_url_troca_cookie_e_some(self):
+    def test_login_troca_cookie_e_token_some(self):
         _, port = self._start()
-        status, headers, _ = self._http(port, "GET", f"/?token={TOKEN}")
-        self.assertEqual(status, 303)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("POST", "/entrar",
+                     body=b"usuario=admin&senha=adminadmin&next=%2F",
+                     headers={"Content-Type":
+                              "application/x-www-form-urlencoded"})
+        resp = conn.getresponse(); resp.read()
+        headers = dict(resp.getheaders()); conn.close()
+        self.assertEqual(resp.status, 303)
         self.assertEqual(headers.get("Location"), "/")
         self.assertIn("HttpOnly", headers.get("Set-Cookie", ""))
-        cookie = headers["Set-Cookie"].split(";")[0]
+        cookie = headers.get("Set-Cookie", "").split(";", 1)[0]
         status, _, data = self._http(port, "GET", "/", {"Cookie": cookie})
         self.assertEqual(status, 200)
         self.assertNotIn(TOKEN.encode(), data)
         self.assertNotIn(b"token=", data)
 
-    def test_token_errado_e_sem_cookie_rejeitados(self):
+    def test_sem_login_cai_na_tela_de_entrar(self):
         _, port = self._start()
-        self.assertEqual(self._http(port, "GET", "/?token=errado")[0], 401)
-        self.assertEqual(self._http(port, "GET", "/")[0], 401)
+        status, headers, _ = self._http(port, "GET", "/?token=errado")
+        self.assertEqual(status, 303)
+        self.assertTrue(headers.get("Location", "").startswith("/entrar"))
+        status, headers, _ = self._http(port, "GET", "/")
+        self.assertEqual(status, 303)
+        self.assertTrue(headers.get("Location", "").startswith("/entrar"))
         self.assertEqual(self._http(port, "GET", f"/login?token={TOKEN}")[0], 401)
 
     def test_reload_endpoint_bearer_manual(self):

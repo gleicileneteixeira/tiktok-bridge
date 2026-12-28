@@ -69,8 +69,8 @@ class TestPainelProfissional(unittest.TestCase):
                      "Respostas enviadas: 1 — ver",
                      "Comentários recebidos:", "Erros: 0",
                      "Última DM:", "Últimos eventos", "Atualizar",
-                     'href="/?lista=recebidas&eventos=100"',
-                     'href="/?lista=enviadas&eventos=100"',
+                     'href="/?lista=recebidas&eventos=10"',
+                     'href="/?lista=enviadas&eventos=10"',
                      "chip active", "Não respondidas"):
             self.assertIn(text, page)
 

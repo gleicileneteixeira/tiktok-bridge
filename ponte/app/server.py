@@ -25,10 +25,10 @@ O webhook é autenticado pela assinatura HMAC do Chatwoot:
   X-Chatwoot-Timestamp: <unix>
 com tolerância de 5 minutos para o relógio. Sem assinatura válida, 401.
 
-A página de status é protegida por token quando BRIDGE_STATUS_TOKEN está
-definido. O token NAO fica na URL: abrir /?token=... uma vez troca o
-token por cookie HttpOnly e redireciona para / limpo; links e formularios
-internos vao sem token. APIs aceitam Authorization: Bearer ou o cookie.
+O painel é protegido por usuário/senha (padrão admin/adminadmin,
+trocável na stack/.env e em Configurações): sem login, cai em
+/entrar. Token não vai em URL; APIs de máquina aceitam Bearer ou
+cookie do login.
 """
 
 import hashlib
@@ -40,16 +40,14 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
 
+from . import panel_auth
 from .caixinha import (FAVICON_LINK, PANEL_STYLE, LocalUI,
                        _account_selector_html, _brand_html,
                        _card_head, _empty_html, _robot_button_html,
                        _tabs_html, _top_links_html, _update_banner_html,
                        _update_button_html, auth_cookie_headers,
-                       auth_cookie_ok, panel_login_cookie_header,
-                       panel_login_cookie_ok, panel_login_valid,
-                       panel_logout_cookie_headers, render_caixinha_page,
-                       render_comments_page, render_documentation_page,
-                       render_login_page, safe_next_path)
+                       auth_cookie_ok, clear_cookie_headers, render_caixinha_page,
+                       render_comments_page, render_documentation_page)
 
 _SIGNATURE_TOLERANCE_SECONDS = 300
 
@@ -180,61 +178,166 @@ class BridgeHTTPServer:
                 length = int(self.headers.get("Content-Length") or 0)
                 return self.rfile.read(length) if length else b""
 
-            def _cookie_value(self):
-                token = self.config_status_token
-                return hmac.new(
-                    token.encode("utf-8"), b"ponte-status-v1", hashlib.sha256
-                ).hexdigest()
+            def _panel_values(self):
+                return {"BRIDGE_PANEL_USER": config.panel_user,
+                        "BRIDGE_PANEL_PASSWORD": config.panel_password}
 
-            def _panel_credentials(self):
-                """Usuário/senha atuais do painel (o que foi trocado na tela
-                vale mais que o .env; padrão admin/adminadmin)."""
+            def _stored_panel(self):
+                """Usuário/hash trocados na tela, guardados no robô."""
                 try:
-                    return default_service.panel_login_credentials()
-                except Exception:  # noqa: BLE001
-                    return (self.config_panel_login_user,
-                            self.config_panel_login_password)
+                    store = default_service.store
+                    return (store.get_state("panel_user") or None,
+                            store.get_state("panel_password_hash") or None)
+                except Exception:  # noqa: BLE001 - sem banquinho, vale env
+                    return None, None
 
-            def _token_matches(self, given):
-                """Token longo ou a senha atual do painel (que também é
-                aceita como token no link ?token=)."""
-                token = self.config_status_token
-                if not token or not given:
-                    return False
-                if hmac.compare_digest(given, token):
-                    return True
-                _user, password = self._panel_credentials()
-                return bool(password) and hmac.compare_digest(given, password)
+            def _cookie_secret(self):
+                _user, stored_hash = self._stored_panel()
+                return panel_auth.cookie_secret(
+                    self.config_status_token, self._panel_values(),
+                    stored_hash)
 
             def _status_token_ok(self):
                 token = self.config_status_token
                 if not token:
                     return True
                 auth = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
-                if auth and self._token_matches(auth):
+                if auth and hmac.compare_digest(auth, token):
                     return True
-                # Aceita também o cookie da Caixinha avulsa
-                # (caixinha_auth, Domain compartilhado entre
-                # subdomínios): entrar pelo link privado em
-                # caixinha.<domínio> e clicar Login/QR para cá não
-                # pode cair em "Não autorizado" de novo. E aceita a
-                # sessão do login por usuário/senha (ponte_login).
-                cookie = self.headers.get("Cookie", "")
-                user, password = self._panel_credentials()
-                return (
-                    auth_cookie_ok(cookie, token)
-                    or panel_login_cookie_ok(cookie, token, user, password)
-                )
+                # Cookie do login usuário/senha (os dois nomes, Domain
+                # compartilhado): entrar num subdomínio vale no outro,
+                # o QR não pede login de novo ao trocar de endereço.
+                return auth_cookie_ok(
+                    self.headers.get("Cookie", ""), self._cookie_secret())
 
             def _send_auth_cookies(self):
-                # Os dois cookies (ponte + caixinha), Path=/ e Domain
-                # compartilhado entre subdomínios: o QR não pede o link
-                # privado de novo ao trocar de subdomínio.
                 for cookie in auth_cookie_headers(
-                        self.config_status_token,
+                        self._cookie_secret(),
                         self.headers.get("Host", ""),
                         self.headers.get("X-Forwarded-Proto", "")):
                     self.send_header("Set-Cookie", cookie)
+
+            def _redirect_login(self, next_path):
+                self._redirect("/entrar?" + urlencode(
+                    {"next": panel_auth.safe_next(next_path)}))
+
+            def _handle_panel_login_page(self):
+                query = parse_qs(urlparse(self.path).query)
+                next_path = panel_auth.safe_next(
+                    (query.get("next") or ["/"])[0])
+                if self._status_token_ok():
+                    self._redirect(next_path)
+                    return
+                _user, stored_hash = self._stored_panel()
+                error = (None if stored_hash else
+                         panel_auth.password_config_error(
+                             self._panel_values()))
+                self._send(200, panel_auth.render_login_page(
+                    next_path, error=error))
+
+            def _handle_panel_login_submit(self):
+                form = parse_qs(
+                    self._read_body().decode("utf-8", "replace"))
+                next_path = panel_auth.safe_next(
+                    (form.get("next") or ["/"])[0])
+                user = (form.get("usuario") or [""])[0]
+                password = (form.get("senha") or [""])[0]
+                key = panel_auth.client_key(
+                    self.headers, self.client_address[0])
+                wait = panel_auth.LIMITER.retry_after(key)
+                if wait:
+                    self._send(429, panel_auth.render_login_page(
+                        next_path, user=user,
+                        error=f"Muitas tentativas erradas. Espere {wait} "
+                              "segundos e tente de novo."))
+                    return
+                stored_user, stored_hash = self._stored_panel()
+                if not stored_hash:
+                    config_error = panel_auth.password_config_error(
+                        self._panel_values())
+                    if config_error:
+                        self._send(500, panel_auth.render_login_page(
+                            next_path, user=user, error=config_error))
+                        return
+                if not panel_auth.check_credentials(
+                        user, password, self._panel_values(),
+                        stored_user, stored_hash):
+                    panel_auth.LIMITER.record_failure(key)
+                    self._send(401, panel_auth.render_login_page(
+                        next_path, user=user,
+                        error="Usuário ou senha não conferem. Confira "
+                              "e tente de novo."))
+                    return
+                panel_auth.LIMITER.record_success(key)
+                self.send_response(303)
+                self.send_header("Location", next_path)
+                self._send_auth_cookies()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _handle_panel_logout(self):
+                self.send_response(303)
+                self.send_header("Location", "/entrar")
+                for cookie in clear_cookie_headers(
+                        self.headers.get("Host", ""),
+                        self.headers.get("X-Forwarded-Proto", "")):
+                    self.send_header("Set-Cookie", cookie)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def _handle_panel_password(self):
+                """Trocar usuário/senha do painel em Configurações.
+
+                Vale na hora, sem mexer na stack: hash guardado no
+                banquinho do robô, cookies antigos derrubados e o
+                desta tela já reemitido. O token de máquina
+                (BRIDGE_STATUS_TOKEN, usado pelo ATTO) NÃO muda aqui:
+                trocar ele sozinho quebraria a conexão com o ATTO.
+                """
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(
+                    self._read_body().decode("utf-8", "replace"),
+                    keep_blank_values=True)
+                voltar = "/caixinha?aba=configuracoes"
+                current = (form.get("senha_atual") or [""])[0]
+                new_user = (form.get("novo_usuario") or [""])[0].strip()
+                new_password = (form.get("nova_senha") or [""])[0]
+                confirm = (form.get("confirmar_senha") or [""])[0]
+                stored_user, stored_hash = self._stored_panel()
+                effective_user = stored_user or panel_auth.panel_user(
+                    self._panel_values())
+                if not panel_auth.check_credentials(
+                        effective_user, current, self._panel_values(),
+                        stored_user, stored_hash):
+                    self._redirect(voltar + "&" + urlencode(
+                        {"erro": "Senha atual não confere; nada foi "
+                                 "trocado."}))
+                    return
+                new_user = new_user or effective_user
+                if new_password != confirm:
+                    self._redirect(voltar + "&" + urlencode(
+                        {"erro": "A nova senha e a confirmação não são "
+                                 "iguais; nada foi trocado."}))
+                    return
+                error = panel_auth.validate_new_password(
+                    new_user, new_password)
+                if error:
+                    self._redirect(voltar + "&" + urlencode(
+                        {"erro": error + " Nada foi trocado."}))
+                    return
+                store = default_service.store
+                store.set_state("panel_user", new_user)
+                store.set_state(
+                    "panel_password_hash",
+                    panel_auth.hash_password(new_password))
+                self.send_response(303)
+                self.send_header("Location", voltar + "&" + urlencode(
+                    {"aviso": "Senha do painel trocada e já valendo. "
+                              "Outros aparelhos vão pedir login de novo."}))
+                self._send_auth_cookies()
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
             def _token_suffix(self):
                 # Token nunca mais em link/formulario: cookie HttpOnly.
@@ -276,6 +379,9 @@ class BridgeHTTPServer:
             def do_GET(self):
                 self._asked_conta = self._select_account()
                 parsed = urlparse(self.path)
+                if parsed.path == "/entrar":
+                    self._handle_panel_login_page()
+                    return
                 if parsed.path == "/health":
                     self._send_json(200, {"status": "ok"})
                     return
@@ -287,12 +393,6 @@ class BridgeHTTPServer:
                     return
                 if parsed.path == "/login/code-screenshot":
                     self._handle_code_screenshot()
-                    return
-                if parsed.path == "/entrar":
-                    self._handle_login_form()
-                    return
-                if parsed.path == "/sair":
-                    self._handle_logout()
                     return
                 if parsed.path == "/":
                     self._handle_status_page()
@@ -314,6 +414,15 @@ class BridgeHTTPServer:
             def do_POST(self):
                 self._asked_conta = self._select_account()
                 parsed = urlparse(self.path)
+                if parsed.path == "/entrar":
+                    self._handle_panel_login_submit()
+                    return
+                if parsed.path == "/sair":
+                    self._handle_panel_logout()
+                    return
+                if parsed.path == "/caixinha/senha-painel":
+                    self._handle_panel_password()
+                    return
                 if parsed.path == "/webhook/chatwoot":
                     self._handle_webhook()
                     return
@@ -322,12 +431,6 @@ class BridgeHTTPServer:
                     return
                 if parsed.path == "/session/reload":
                     self._handle_session_reload()
-                    return
-                if parsed.path == "/entrar":
-                    self._handle_login_submit()
-                    return
-                if parsed.path == "/sair":
-                    self._handle_logout()
                     return
                 if parsed.path == "/robo":
                     self._handle_robo()
@@ -346,9 +449,6 @@ class BridgeHTTPServer:
                     return
                 if parsed.path == "/caixinha/configuracoes":
                     self._handle_caixinha_settings()
-                    return
-                if parsed.path == "/caixinha/senha":
-                    self._handle_caixinha_password()
                     return
                 if parsed.path == "/caixinha/contas":
                     self._handle_create_account()
@@ -423,88 +523,12 @@ class BridgeHTTPServer:
                 sep = "&" if "?" in voltar else "?"
                 self._redirect(voltar + sep + urlencode(query))
 
-            def _handle_login_form(self):
-                """GET /entrar: tela de login por usuário/senha do painel."""
-                query = parse_qs(urlparse(self.path).query)
-                next_path = safe_next_path((query.get("next") or ["/"])[0])
-                if self._status_token_ok():
-                    self._redirect(next_path)
-                    return
-                self._send(
-                    200,
-                    render_login_page(
-                        next_path=next_path,
-                        message="Entre com usuário e senha para abrir o painel."),
-                )
-
-            def _handle_login_submit(self):
-                """POST /entrar: confere usuário/senha e grava cookie 30 dias."""
-                form = parse_qs(self._read_body().decode("utf-8", "replace"))
-                usuario = (form.get("usuario") or [""])[0]
-                senha = (form.get("senha") or [""])[0]
-                next_path = safe_next_path((form.get("next") or ["/"])[0])
-                token = self.config_status_token
-                user, password = self._panel_credentials()
-                if token:
-                    valid = panel_login_valid(usuario, senha, user, password)
-                else:
-                    valid = True
-                if not valid:
-                    self._send(
-                        401,
-                        render_login_page(
-                            next_path=next_path, user=usuario,
-                            error="Usuário ou senha incorretos. Tente de novo."),
-                    )
-                    return
-                self.send_response(303)
-                self.send_header("Location", next_path)
-                if token:
-                    self.send_header("Set-Cookie", panel_login_cookie_header(
-                        token, self.headers.get("Host", ""),
-                        self.headers.get("X-Forwarded-Proto", ""),
-                        user, password))
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
-            def _handle_logout(self):
-                """GET/POST /sair: encerra o login do painel neste navegador."""
-                self.send_response(303)
-                self.send_header("Location", "/entrar")
-                for cookie in panel_logout_cookie_headers(
-                        self.config_status_token,
-                        self.headers.get("Host", ""),
-                        self.headers.get("X-Forwarded-Proto", "")):
-                    self.send_header("Set-Cookie", cookie)
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
             def _handle_status_page(self):
                 query = parse_qs(urlparse(self.path).query)
-                token = self.config_status_token
-                given = (query.get("token") or [""])[0]
-                if token and given:
-                    if self._token_matches(given):
-                        # Troca unica: cookie HttpOnly + URL limpa.
-                        self.send_response(303)
-                        self.send_header("Location", "/")
-                        self._send_auth_cookies()
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                    else:
-                        self._send(401, "<h1>Não autorizado</h1>")
-                    return
                 if not self._status_token_ok():
-                    clean = {k: v for k, v in query.items() if k != "token"}
-                    next_query = urlencode(clean, doseq=True)
-                    next_path = "/" + (f"?{next_query}" if next_query else "")
-                    self._send(
-                        401,
-                        render_login_page(
-                            next_path=next_path,
-                            message=("Não autorizado. Entre com usuário e "
-                                     "senha para abrir o painel.")),
-                    )
+                    # Sem login (ou link antigo com token, ignorado):
+                    # tela de usuário/senha, voltando para cá depois.
+                    self._redirect_login(self.path)
                     return
                 view = service.login_display()
                 notice = None
@@ -534,7 +558,7 @@ class BridgeHTTPServer:
                         notice=notice,
                         lista=(query.get("lista") or [""])[0],
                         filtro=(query.get("filtro") or ["todas"])[0],
-                        eventos=(query.get("eventos") or ["100"])[0],
+                        eventos=(query.get("eventos") or ["10"])[0],
                         accounts=(manager.accounts() if manager else []),
                         account_id=getattr(_current(), "account_id", None),
                     ),
@@ -782,51 +806,34 @@ class BridgeHTTPServer:
             # -- Caixinha visual unificada --------------------------------
 
             def _caixinha_auth_or_401(self, api=False):
-                """Mesma autenticação da página de status (cookie/Bearer).
+                """Login usuário/senha (cookie) ou Bearer de máquina.
 
-                Token na URL é trocado uma vez por cookie HttpOnly e some
-                da URL, igual ao status.
+                Página (GET) sem login cai na tela /entrar voltando
+                para cá; ação/API sem login responde 401 visível.
+                Token na URL não entra mais: é ignorado.
                 """
-                parsed = urlparse(self.path)
-                query = parse_qs(parsed.query)
-                token = self.config_status_token
-                given = (query.get("token") or [""])[0]
-                if token and given:
-                    if self._token_matches(given):
-                        clean = {k: v for k, v in query.items() if k != "token"}
-                        location = parsed.path + (
-                            "?" + urlencode(clean, doseq=True) if clean else ""
-                        )
-                        self.send_response(303)
-                        self.send_header("Location", location)
-                        self._send_auth_cookies()
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                    else:
-                        self._send(401, "<h1>Não autorizado</h1>")
-                    return False
-                if not self._status_token_ok():
+                if self._status_token_ok():
+                    return True
+                if api or self.command != "GET":
                     if api:
-                        self._send_json(401, {"ok": False, "erro": "não autorizado"})
+                        self._send_json(
+                            401, {"ok": False, "erro": "não autorizado"})
                     else:
                         self._send(
                             401,
-                            render_login_page(
-                                next_path=self.path,
-                                message=("Não autorizado. Entre com usuário e "
-                                         "senha para abrir o painel.")),
+                            "<h1>Não autorizado</h1>"
+                            "<p>Entre no painel com usuário e senha.</p>",
                         )
-                    return False
-                return True
+                else:
+                    self._redirect_login(self.path)
+                return False
 
             def _handle_caixinha_page(self):
                 if not self._caixinha_auth_or_401():
                     return
                 params = parse_qs(urlparse(self.path).query)
                 try:
-                    page = render_caixinha_page(
-                        params, _current(), self._ui(),
-                        panel_login=self._panel_credentials())
+                    page = render_caixinha_page(params, _current(), self._ui())
                 except Exception as exc:  # noqa: BLE001 - falha visível
                     self._send(500, f"<h1>Erro na Caixinha</h1><pre>{_esc(exc)}</pre>")
                     return
@@ -1021,54 +1028,6 @@ class BridgeHTTPServer:
                     "/caixinha/?" + urlencode({"aviso": "Configurações salvas"})
                 )
 
-            def _handle_caixinha_password(self):
-                """POST /caixinha/senha: troca usuário/senha do painel.
-
-                A nova senha passa a valer na hora para o login e como
-                token do painel (?token=<senha>); o token longo interno
-                continua valendo para webhook/integrações. O navegador
-                atual recebe o cookie novo (os cookies antigos de login
-                deixam de valer).
-                """
-                if not self._caixinha_auth_or_401():
-                    return
-                form = parse_qs(
-                    self._read_body().decode("utf-8", "replace"),
-                    keep_blank_values=True)
-                usuario = (form.get("usuario") or [""])[0].strip()
-                nova = (form.get("nova_senha") or [""])[0]
-                confirmar = (form.get("confirmar_senha") or [""])[0]
-                voltar = safe_next_path(
-                    (form.get("voltar") or ["/caixinha?aba=configuracoes"])[0],
-                    default="/caixinha?aba=configuracoes")
-                sep = "&" if "?" in voltar else "?"
-
-                def _back(query):
-                    self._redirect(voltar + sep + urlencode(query))
-
-                if nova != confirmar:
-                    _back({"erro": "As duas senhas não são iguais. "
-                                   "Digite a nova senha de novo."})
-                    return
-                try:
-                    user, password = default_service.update_panel_login(
-                        usuario, nova)
-                except ValueError as exc:
-                    _back({"erro": str(exc)})
-                    return
-                token = self.config_status_token
-                self.send_response(303)
-                self.send_header("Location", voltar + sep + urlencode({
-                    "aviso": ("Usuário e senha redefinidos — o token do "
-                              "painel também foi atualizado.")}))
-                if token:
-                    self.send_header("Set-Cookie", panel_login_cookie_header(
-                        token, self.headers.get("Host", ""),
-                        self.headers.get("X-Forwarded-Proto", ""),
-                        user, password))
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-
             def _handle_caixinha_reply_comment(self):
                 if not self._caixinha_auth_or_401():
                     return
@@ -1208,8 +1167,6 @@ class BridgeHTTPServer:
                 self._send_json(200, {"ok": True})
 
         Handler.config_status_token = config.bridge_status_token
-        Handler.config_panel_login_user = config.panel_login_user
-        Handler.config_panel_login_password = config.panel_login_password
         server = ThreadingHTTPServer((config.bridge_host, config.bridge_port), Handler)
         server.daemon_threads = True
         return server
@@ -1222,7 +1179,7 @@ class BridgeHTTPServer:
         server.serve_forever()
 
 
-def render_status_page(service, view, token_suffix, notice=None, lista="", filtro="todas", eventos=100, accounts=None, account_id=None):
+def render_status_page(service, view, token_suffix, notice=None, lista="", filtro="todas", eventos=10, accounts=None, account_id=None):
     """Página simples, pensada para abrir no celular (é por ela que o QR é
     escaneado). Sem dependência externa; o JavaScript embutido só mostra
     o código sendo digitado e o estado do envio (verificando/sucesso/
@@ -1236,9 +1193,9 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
     try:
         eventos = int(eventos)
     except (TypeError, ValueError):
-        eventos = 100
+        eventos = 10
     if eventos not in (10, 100, 1000):
-        eventos = 100
+        eventos = 10
     state = _esc(view.get("state") or service.connection)
     status = _esc(view.get("status") or "")
     profile = view.get("profile") or {}

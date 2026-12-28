@@ -1,7 +1,7 @@
+# Painel: http://localhost:8080 (login admin/adminadmin, trocável)
 # Execução local (Docker Compose comum, banco/portas na sua máquina).
 # Uso:
 #   docker compose -f docker-compose.local.yml up -d
-# Página de status/login: http://localhost:8080/?token=$BRIDGE_STATUS_TOKEN
 #
 # Não versionar segredos: os valores vêm do .env (ignorado pelo git).
 
@@ -37,6 +37,8 @@ services:
       # com um token e o botão Login/QR caía em "Não autorizado" no
       # outro painel. BRIDGE_STATUS_URL é para onde o Login/QR vai.
       BRIDGE_STATUS_TOKEN: ${BRIDGE_STATUS_TOKEN:-}
+      BRIDGE_PANEL_USER: ${BRIDGE_PANEL_USER:-admin}
+      BRIDGE_PANEL_PASSWORD: ${BRIDGE_PANEL_PASSWORD:-adminadmin}
       BRIDGE_STATUS_URL: ${BRIDGE_STATUS_URL:-http://localhost:8080/}
     volumes:
       - ./ponte:/app:ro
@@ -59,9 +61,9 @@ services:
       BRIDGE_HOST: 0.0.0.0
       BRIDGE_PORT: 8080
       BRIDGE_STATUS_TOKEN: ${BRIDGE_STATUS_TOKEN}
+      BRIDGE_PANEL_USER: ${BRIDGE_PANEL_USER:-admin}
+      BRIDGE_PANEL_PASSWORD: ${BRIDGE_PANEL_PASSWORD:-adminadmin}
       BRIDGE_MASTER_KEY: ${BRIDGE_MASTER_KEY:-}
-      PANEL_LOGIN_USER: ${PANEL_LOGIN_USER:-admin}
-      PANEL_LOGIN_PASSWORD: ${PANEL_LOGIN_PASSWORD:-adminadmin}
       # Multi-contas: ate 3 vai bem, mais pesa. Liberar: 5 (0=sem limite).
       BRIDGE_MAX_ACCOUNTS: ${BRIDGE_MAX_ACCOUNTS:-3}
       BRIDGE_DATA_DIR: /data
@@ -122,10 +124,6 @@ services:
     environment:
       IMAGE_TAG: ${IMAGE_TAG:-fix-status-conexao-real}
       UPDATER_TOKEN: ${BRIDGE_STATUS_TOKEN}
-    # A imagem testa a porta 8080 (ponte); o atualizador escuta na 8090,
-    # então o healthcheck da imagem não vale aqui.
-    healthcheck:
-      disable: true
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - atualizador-state:/state

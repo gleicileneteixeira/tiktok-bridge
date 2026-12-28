@@ -253,42 +253,8 @@ class BridgeService:
 
     # -- Caixinha unificada (painel visual da própria ponte) -------------
 
-    def panel_login_credentials(self):
-        """Usuário/senha atuais do painel (padrão admin/adminadmin).
-
-        O que foi salvo na tela vale mais que o .env e fica no banco
-        (volume de dados): sobrevive a reinício/atualização. A senha
-        também vale como token do painel no link ?token=.
-        """
-        base_user = getattr(self.config, "panel_login_user", "") or "admin"
-        base_password = (getattr(self.config, "panel_login_password", "")
-                         or "adminadmin")
-        user = self.store.get_state("panel_login_user") or base_user
-        password = self.store.get_state("panel_login_password") or base_password
-        return user, password
-
-    def update_panel_login(self, user, password):
-        """Troca usuário/senha do painel; invalida sessões antigas."""
-        user = str(user or "").strip()
-        password = str(password or "")
-        if not user:
-            raise ValueError("Informe o usuário do painel.")
-        if any(ch.isspace() for ch in user):
-            raise ValueError("O usuário não pode ter espaços.")
-        if len(user) > 64:
-            raise ValueError("O usuário pode ter no máximo 64 caracteres.")
-        if not password:
-            raise ValueError("Digite a nova senha.")
-        if len(password) > 200:
-            raise ValueError("A senha pode ter no máximo 200 caracteres.")
-        self.store.set_state("panel_login_user", user)
-        self.store.set_state("panel_login_password", password)
-        self.note("Acesso do painel atualizado (usuário/senha/token).")
-        return user, password
-
     def caixinha_settings(self):
         """Configurações do painel: tela manda, env é só o padrão."""
-        panel_user, panel_password = self.panel_login_credentials()
         enter = self.store.get_state("caixinha_enter_to_send")
         auto_enabled = self.store.get_state("auto_message_enabled")
         auto_text = self.store.get_state("auto_message_text")
@@ -372,8 +338,6 @@ class BridgeService:
             unknown_texts, DEFAULT_AUTO_UNKNOWN_TEXTS,
             "auto_example_unknown_saved")
         return {
-            "panel_login_user": panel_user,
-            "panel_login_password": panel_password,
             "enter_to_send": (
                 bool(getattr(self.config, "caixinha_enter_to_send", True))
                 if enter is None else enter == "1"

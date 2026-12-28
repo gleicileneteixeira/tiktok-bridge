@@ -1,11 +1,10 @@
-"""QR sem "Não autorizado" ao trocar de subdomínio/painel.
+"""QR sem pedir login de novo ao trocar de subdomínio/painel.
 
-Caso relatado: entrar pelo link privado em caixinha.<domínio> e clicar
-Login/QR caía em "Não autorizado — abra pelo link privado uma vez",
-porque o cookie era host-only, com nome/valor diferentes dos da ponte
-(tiktok-casa/tiktok-ponte). Correção: cookie com Domain compartilhado
-entre subdomínios, os dois nomes gravados e aceitos pelos dois
-painéis, mesmo token. Sem rede, sem token real.
+Caso relatado: entrar num painel e clicar Login/QR caía em
+"Não autorizado", porque o cookie era host-only, com nome/valor
+diferentes dos da ponte (tiktok-casa/tiktok-ponte). Correção: login
+usuário/senha grava os dois cookies com Domain compartilhado entre
+subdomínios, aceitos pelos dois painéis. Sem rede, sem segredo real.
 """
 import http.client
 import os
@@ -18,6 +17,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app import panel_auth  # noqa: E402
 from app.caixinha import (Handler as CaixinhaHandler,  # noqa: E402
                           auth_cookie_headers, auth_cookie_ok)
 from app.config import Config  # noqa: E402
@@ -26,6 +26,7 @@ from app.service import BridgeService  # noqa: E402
 from app.store import Store  # noqa: E402
 
 TOKEN = "segredo-teste"
+SECRET = panel_auth.cookie_secret(TOKEN)
 
 
 def _cookies(headers_list):
@@ -39,7 +40,7 @@ def _pair(cookie):
 class TestCookieCompartilhado(unittest.TestCase):
     def test_subdominio_grava_domain_path_e_os_dois_nomes(self):
         cookies = auth_cookie_headers(
-            TOKEN, "caixinha.bigcreditos.com.br", "https")
+            SECRET, "caixinha.bigcreditos.com.br", "https")
         self.assertEqual(len(cookies), 2)
         joined = " | ".join(cookies)
         self.assertIn("ponte_status=", joined)
@@ -51,19 +52,19 @@ class TestCookieCompartilhado(unittest.TestCase):
             self.assertIn("Secure", cookie)
 
     def test_localhost_sem_domain_sem_secure(self):
-        for cookie in auth_cookie_headers(TOKEN, "localhost:8080", ""):
+        for cookie in auth_cookie_headers(SECRET, "localhost:8080", ""):
             self.assertNotIn("Domain=", cookie)
             self.assertNotIn("Secure", cookie)
             self.assertIn("Path=/", cookie)
 
     def test_aceita_cookie_do_outro_painel_e_recusa_token_errado(self):
         cookies = auth_cookie_headers(
-            TOKEN, "tiktok-casa.bigcreditos.com.br", "https")
+            SECRET, "tiktok-casa.bigcreditos.com.br", "https")
         for cookie in cookies:
-            self.assertTrue(auth_cookie_ok(_pair(cookie), TOKEN))
+            self.assertTrue(auth_cookie_ok(_pair(cookie), SECRET))
             self.assertFalse(auth_cookie_ok(_pair(cookie), "outro-token"))
-        self.assertFalse(auth_cookie_ok("", TOKEN))
-        self.assertFalse(auth_cookie_ok("ponte_status=lixo", TOKEN))
+        self.assertFalse(auth_cookie_ok("", SECRET))
+        self.assertFalse(auth_cookie_ok("ponte_status=lixo", SECRET))
 
 
 class TestCaixinhaAceitaCookieDaPonte(unittest.TestCase):
@@ -88,14 +89,24 @@ class TestCaixinhaAceitaCookieDaPonte(unittest.TestCase):
         conn.close()
         return result
 
-    def test_link_privado_grava_os_dois_e_ambos_abrem(self):
+    def test_login_grava_os_dois_e_ambos_abrem(self):
         with mock.patch.dict(os.environ, {"BRIDGE_STATUS_TOKEN": TOKEN},
                              clear=False):
             os.environ.pop("CAIXINHA_TOKEN", None)
-            status, headers, _ = self._request(
-                f"/?token={TOKEN}",
+            os.environ.pop("BRIDGE_PANEL_USER", None)
+            os.environ.pop("BRIDGE_PANEL_PASSWORD", None)
+            conn = http.client.HTTPConnection(
+                "127.0.0.1", self.server.server_port, timeout=5)
+            conn.request(
+                "POST", "/entrar",
+                body=b"usuario=admin&senha=adminadmin&next=%2F",
                 headers={"Host": "caixinha.bigcreditos.com.br",
-                         "X-Forwarded-Proto": "https"})
+                         "X-Forwarded-Proto": "https",
+                         "Content-Type":
+                         "application/x-www-form-urlencoded"})
+            response = conn.getresponse(); response.read()
+            headers = response.getheaders(); status = response.status
+            conn.close()
             self.assertEqual(status, 303)
             cookies = _cookies(headers)
             self.assertEqual(len(cookies), 2)
@@ -144,10 +155,10 @@ class TestPonteAceitaCookieDaCaixinhaNoQR(unittest.TestCase):
     def test_cookie_caixinha_abre_principal_e_pede_qr(self):
         server, service, tiktok = self._http()
         try:
-            # Como se tivesse entrado pelo link privado na caixinha:
-            # só o cookie caixinha_auth (Domain compartilhado) chega aqui.
+            # Como se tivesse logado na caixinha: só o cookie
+            # caixinha_auth (Domain compartilhado) chega aqui.
             caixinha_cookie = _pair(auth_cookie_headers(
-                TOKEN, "caixinha.bigcreditos.com.br", "https")[1])
+                SECRET, "caixinha.bigcreditos.com.br", "https")[1])
             self.assertTrue(caixinha_cookie.startswith("caixinha_auth="))
             status, _, body = self._request(
                 server, "GET", "/",
@@ -163,22 +174,27 @@ class TestPonteAceitaCookieDaCaixinhaNoQR(unittest.TestCase):
                 body=b"")
             self.assertNotEqual(status, 401)
             tiktok.request_qr.assert_called()
-            # Sem cookie continua barrado (não abriu geral).
-            status, _, body = self._request(server, "GET", "/")
-            self.assertEqual(status, 401)
-            self.assertIn("Não autorizado", body.decode())
+            # Sem cookie cai na tela de entrar (não abriu geral).
+            status, headers, _ = self._request(server, "GET", "/")
+            self.assertEqual(status, 303)
+            self.assertTrue(dict(headers).get(
+                "Location", "").startswith("/entrar"))
         finally:
             server.shutdown()
             server.server_close()
             service.stop()
 
-    def test_link_privado_na_ponte_grava_domain_compartilhado(self):
+    def test_login_na_ponte_grava_domain_compartilhado(self):
         server, service, _ = self._http()
         try:
             status, headers, _ = self._request(
-                server, "GET", f"/caixinha?token={TOKEN}",
+                server, "POST", "/entrar",
                 headers={"Host": "tiktok-casa.bigcreditos.com.br",
-                         "X-Forwarded-Proto": "https"})
+                         "X-Forwarded-Proto": "https",
+                         "Content-Type":
+                         "application/x-www-form-urlencoded"},
+                body=b"usuario=admin&senha=adminadmin"
+                     b"&next=%2Fcaixinha")
             self.assertEqual(status, 303)
             cookies = _cookies(headers)
             self.assertEqual(len(cookies), 2)

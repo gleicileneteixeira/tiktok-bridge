@@ -12,21 +12,6 @@ class ConfigError(Exception):
     pass
 
 
-# Login do painel (usuário/senha). Pode ser trocado no .env
-# (PANEL_LOGIN_USER / PANEL_LOGIN_PASSWORD); o padrão fica documentado
-# no README para ser fácil de usar. O token longo continua valendo
-# para webhook/integrações e para o atalho local.
-DEFAULT_PANEL_USER = "admin"
-DEFAULT_PANEL_PASSWORD = "adminadmin"
-
-
-def panel_credentials(values=None):
-    source = os.environ if values is None else values
-    user = str(source.get("PANEL_LOGIN_USER") or DEFAULT_PANEL_USER).strip()
-    password = str(source.get("PANEL_LOGIN_PASSWORD") or DEFAULT_PANEL_PASSWORD)
-    return user, password
-
-
 # Versões padrão da automática de espera: direta, sem citar produto,
 # chamando para o WhatsApp. A tela pode editar (uma por linha).
 DEFAULT_AUTO_MESSAGE_TEXTS = (
@@ -105,11 +90,15 @@ class Config:
         self.bridge_host = values.get("BRIDGE_HOST", "0.0.0.0")
         self.bridge_port = int(values.get("BRIDGE_PORT", "8080"))
         self.bridge_status_token = values.get("BRIDGE_STATUS_TOKEN", "")
+        # Login do painel (usuário/senha, sem link com token): padrão
+        # admin/adminadmin, trocável na stack/.env e na tela de
+        # Configurações (a da tela fica guardada no robô e vale mais).
+        self.panel_user = str(values.get("BRIDGE_PANEL_USER", "") or "").strip()
+        self.panel_password = str(values.get("BRIDGE_PANEL_PASSWORD", "") or "")
         # Chave mestra que criptografa segredos de conexão no banco
         # (multi-conta). Opcional neste PR: sem ela, o secret segue só
         # na tabela state, como no fluxo atual.
         self.bridge_master_key = values.get("BRIDGE_MASTER_KEY", "")
-        self.panel_login_user, self.panel_login_password = panel_credentials(values)
         # Multi-contas: até 3 contas no painel vai bem; mais que isso
         # pesa (cada conta abre um navegador escondido). A Gleice usa
         # 2. Para liberar mais, BRIDGE_MAX_ACCOUNTS=5 (0 = sem limite).

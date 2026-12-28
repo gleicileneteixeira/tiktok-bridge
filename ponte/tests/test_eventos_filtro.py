@@ -43,37 +43,37 @@ class TestEventosFiltro(unittest.TestCase):
     def _page(self, **kw):
         return render_status_page(self.service, self.view, "", **kw)
 
-    def test_botoes_10_100_1000_e_padrao_100(self):
+    def test_botoes_10_100_1000_e_padrao_10(self):
         page = self._page()
         for valor in (10, 100, 1000):
             self.assertIn(f'href="/?eventos={valor}#eventos">'
                           f'Últimos {valor}</a>', page)
         self.assertIn('class="chip active" aria-current="true" '
-                      'href="/?eventos=100#eventos"', page)
-        self.assertIn("Mostrando 100 de 250 evento(s) guardado(s)", page)
+                      'href="/?eventos=10#eventos"', page)
+        self.assertIn("Mostrando 10 de 250 evento(s) guardado(s)", page)
         self.assertIn("evento-0250", page)       # mais novo primeiro
-        self.assertIn("evento-0151", page)
-        self.assertNotIn("evento-0150", page)
+        self.assertIn("evento-0241", page)
+        self.assertNotIn("evento-0240", page)
         self.assertLess(page.index("evento-0250"),
-                        page.index("evento-0151"))
+                        page.index("evento-0241"))
         self.assertIn('id="eventos"', page)
         self.assertIn('class="log-wrap"', page)
 
-    def test_ultimos_10_e_1000(self):
-        page = self._page(eventos=10)
-        self.assertIn("Mostrando 10 de 250", page)
-        self.assertIn("evento-0241", page)
-        self.assertNotIn("evento-0240", page)
+    def test_trocar_para_100_e_1000(self):
+        page = self._page(eventos=100)
+        self.assertIn("Mostrando 100 de 250", page)
+        self.assertIn("evento-0151", page)
+        self.assertNotIn("evento-0150", page)
         self.assertIn('class="chip active" aria-current="true" '
-                      'href="/?eventos=10#eventos"', page)
+                      'href="/?eventos=100#eventos"', page)
         page = self._page(eventos="1000")
         self.assertIn("Mostrando 250 de 250", page)
         self.assertIn("evento-0001", page)
 
-    def test_valor_invalido_volta_para_100(self):
+    def test_valor_invalido_volta_para_10(self):
         for ruim in ("abc", 7, None, ""):
             page = self._page(eventos=ruim)
-            self.assertIn("Mostrando 100 de 250", page)
+            self.assertIn("Mostrando 10 de 250", page)
 
     def test_guarda_ate_1000_eventos(self):
         self.assertEqual(self.service.recent_lines.maxlen, 1000)

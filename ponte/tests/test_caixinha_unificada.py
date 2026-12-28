@@ -72,10 +72,16 @@ class TestCaixinhaUnificada(unittest.TestCase):
         service, tiktok, _, config = _service()
         http = _Http(config, service)
         try:
-            status, _, _ = http.request("GET", "/caixinha")
-            self.assertEqual(status, 401)
+            status, headers, _ = http.request("GET", "/caixinha")
+            self.assertEqual(status, 303)
+            self.assertTrue(
+                headers.get("Location", "").startswith("/entrar"))
             status, headers, _ = http.request(
-                "GET", "/caixinha?token=segredo")
+                "POST", "/entrar",
+                headers={"Content-Type":
+                         "application/x-www-form-urlencoded"},
+                body=b"usuario=admin&senha=adminadmin"
+                     b"&next=%2Fcaixinha")
             self.assertEqual(status, 303)
             self.assertEqual(headers.get("Location"), "/caixinha")
             cookie = headers.get("Set-Cookie", "").split(";", 1)[0]

@@ -107,6 +107,8 @@ else
     echo "TIKSOCKET_KEY=$(fernet)"
     echo "BRIDGE_STATUS_TOKEN=$(hex32)"
     echo "BRIDGE_MASTER_KEY=$(hex32)"
+    echo "BRIDGE_PANEL_USER=admin"
+    echo "BRIDGE_PANEL_PASSWORD=adminadmin"
     echo "BRIDGE_MAX_ACCOUNTS=3"
     echo "AUTO_MESSAGE_ENABLED="
   } > "$PASTA/.env"
@@ -139,11 +141,13 @@ echo "Ligando o robô... a primeira vez demora, ele baixa as peças."
 (cd "$PASTA" && docker compose up -d)
 echo
 if [ "$MODO" = "maquina" ]; then
-  echo "Robô ligado. Painel: http://localhost:8080 (abra pelo link"
-  echo "privado com o BRIDGE_STATUS_TOKEN do .env, uma vez)."
+  echo "Robô ligado. Painel: http://localhost:8080"
+  echo "Entre com usuário admin e senha adminadmin (troque em"
+  echo "Configurações > Acesso ao painel)."
 else
-  echo "Robô ligado. Painel: https://$DOMINIO (abra pelo link"
-  echo "privado com o BRIDGE_STATUS_TOKEN do .env, uma vez)."
+  echo "Robô ligado. Painel: https://$DOMINIO"
+  echo "Entre com usuário admin e senha adminadmin (troque em"
+  echo "Configurações > Acesso ao painel)."
   echo "Webhook da caixa no ATTO: https://$DOMINIO/webhook/chatwoot"
 fi
 echo "Toque em Pedir QR e leia com o TikTok do celular."

@@ -34,10 +34,11 @@ class TestCaixinhaAuth(unittest.TestCase):
         conn.close()
         return result
 
-    def test_sem_token_exige_autenticacao(self):
+    def test_sem_login_cai_na_tela_de_entrar(self):
         with mock.patch.dict(os.environ, {"CAIXINHA_TOKEN": "segredo"}):
-            status, _, _ = self._request("GET", "/")
-            self.assertEqual(status, 401)
+            status, headers, _ = self._request("GET", "/")
+            self.assertEqual(status, 303)
+            self.assertTrue(headers.get("Location", "").startswith("/entrar"))
             status, _, body = self._request("GET", "/api/eventos?since=0")
             self.assertEqual(status, 401)
             self.assertEqual(json.loads(body)["error"], "unauthorized")
@@ -50,20 +51,25 @@ class TestCaixinhaAuth(unittest.TestCase):
             self.assertEqual(status, 401)
             self.assertFalse(json.loads(body)["ok"])
 
-    def test_token_na_url_troca_por_cookie(self):
+    def test_login_usuario_senha_troca_por_cookie(self):
         with mock.patch.dict(os.environ, {"CAIXINHA_TOKEN": "segredo"}):
+            os.environ.pop("BRIDGE_PANEL_USER", None)
+            os.environ.pop("BRIDGE_PANEL_PASSWORD", None)
+            # Link antigo com token não entra mais: cai no login.
             status, headers, _ = self._request("GET", "/?token=segredo")
+            self.assertEqual(status, 303)
+            self.assertTrue(headers.get("Location", "").startswith("/entrar"))
+            status, headers, _ = self._request(
+                "POST", "/entrar",
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                body=b"usuario=admin&senha=adminadmin&next=%2F")
             self.assertEqual(status, 303)
             self.assertEqual(headers.get("Location"), "/")
             cookie = headers.get("Set-Cookie", "")
-            self.assertIn("caixinha_auth=", cookie)
             self.assertIn("HttpOnly", cookie)
-
             status, _, body = self._request(
-                "GET",
-                "/api/eventos?since=0",
-                headers={"Cookie": cookie.split(";", 1)[0]},
-            )
+                "GET", "/api/eventos?since=0",
+                headers={"Cookie": cookie.split(";", 1)[0]})
             self.assertEqual(status, 200)
             self.assertIn("eventos", json.loads(body))
 

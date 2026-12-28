@@ -1,259 +1,145 @@
-"""Login do painel por usuário/senha (admin/adminadmin por padrão).
+"""Login do painel usuário/senha (2026-12-28, pedido da Gleice).
 
-Cobre: tela de login no lugar do pedido de token, cookie de 30 dias
-HttpOnly, sessão abrindo status/Caixinha/QR, logout, credenciais
-erradas, troca por env e compatibilidade com token/Bearer e com a
-Caixinha avulsa (cookie compartilhado entre subdomínios).
+Sem procurar token: abre o painel, cai em /entrar, padrão
+admin/adminadmin na stack e no local, trocável na stack/.env
+(BRIDGE_PANEL_USER/BRIDGE_PANEL_PASSWORD) e em Configurações ->
+Acesso ao painel (vale na hora, hash no banquinho, cookies antigos
+derrubados). Token não entra mais por URL. Sem rede, sem segredo real.
 """
-
 import http.client
 import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
-from http.server import ThreadingHTTPServer
+import urllib.parse
 from unittest import mock
-from urllib.parse import urlencode
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.caixinha import (Handler as CaixinhaHandler,  # noqa: E402
-                          panel_login_cookie_header, panel_login_cookie_ok,
-                          panel_login_valid,
-                          panel_logout_cookie_headers, safe_next_path)
-from app.config import Config, panel_credentials  # noqa: E402
+from app import panel_auth  # noqa: E402
+from app.caixinha import auth_cookie_headers, auth_cookie_ok  # noqa: E402
+from app.config import Config  # noqa: E402
 from app.server import BridgeHTTPServer  # noqa: E402
 from app.service import BridgeService  # noqa: E402
 from app.store import Store  # noqa: E402
 
-TOKEN = "segredo-teste-login"
+ROOT = os.path.dirname(os.path.dirname(
+    os.path.dirname(os.path.abspath(__file__))))
 
 
-def _cookies(headers_list):
-    return [v for k, v in headers_list if k.lower() == "set-cookie"]
+class TestCredenciais(unittest.TestCase):
+    def test_padrao_admin_adminadmin(self):
+        self.assertTrue(panel_auth.check_credentials(
+            "admin", "adminadmin", {}))
+        self.assertTrue(panel_auth.check_credentials(
+            " Admin ", "adminadmin", {}))
+        self.assertFalse(panel_auth.check_credentials(
+            "admin", "errada", {}))
+        self.assertFalse(panel_auth.check_credentials(
+            "outra", "adminadmin", {}))
 
+    def test_trocavel_na_stack_env(self):
+        values = {"BRIDGE_PANEL_USER": "gleice",
+                  "BRIDGE_PANEL_PASSWORD": "senha-forte-123"}
+        self.assertTrue(panel_auth.check_credentials(
+            "gleice", "senha-forte-123", values))
+        self.assertFalse(panel_auth.check_credentials(
+            "admin", "adminadmin", values))
 
-def _pair(cookie):
-    return cookie.split(";", 1)[0]
+    def test_senha_fraca_configurada_nao_entra_e_explica(self):
+        for weak in ("admin", "curta", "senha123"):
+            values = {"BRIDGE_PANEL_PASSWORD": weak}
+            self.assertIsNotNone(panel_auth.password_config_error(values))
+            self.assertFalse(panel_auth.check_credentials(
+                "admin", weak, values))
 
+    def test_senha_guardada_hash_e_validacao_nova(self):
+        stored = panel_auth.hash_password("nova-senha-boa")
+        self.assertNotIn("nova-senha-boa", stored)
+        self.assertTrue(panel_auth.check_credentials(
+            "admin", "nova-senha-boa", {}, stored_hash=stored))
+        self.assertFalse(panel_auth.check_credentials(
+            "admin", "adminadmin", {}, stored_hash=stored))
+        self.assertIsNotNone(panel_auth.validate_new_password(
+            "admin", "adminadmin"))
+        self.assertIsNotNone(panel_auth.validate_new_password(
+            "admin", "curta"))
+        self.assertIsNone(panel_auth.validate_new_password(
+            "admin", "nova-senha-boa"))
 
-class TestCredenciaisECookie(unittest.TestCase):
-    def test_padrao_documentado_admin_adminadmin(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(panel_credentials(), ("admin", "adminadmin"))
+    def test_cookie_validade_assinatura_e_troca_de_senha(self):
+        secret = panel_auth.cookie_secret("token-maquina", {})
+        cookie = auth_cookie_headers(secret, "localhost", "")[0]
+        pair = cookie.split(";", 1)[0]
+        self.assertTrue(auth_cookie_ok(pair, secret))
+        self.assertFalse(auth_cookie_ok(
+            pair, secret, now=time.time() + 9 * 3600))
+        self.assertFalse(auth_cookie_ok(pair[:-2] + "00", secret))
+        novo = panel_auth.cookie_secret(
+            "token-maquina", {},
+            stored_hash=panel_auth.hash_password("outra-senha-boa"))
+        self.assertFalse(auth_cookie_ok(pair, novo))
 
-    def test_env_troca_credenciais(self):
-        env = {"PANEL_LOGIN_USER": "gleicilene",
-               "PANEL_LOGIN_PASSWORD": "outra-senha"}
-        with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(panel_credentials(), ("gleicilene", "outra-senha"))
-
-    def test_confere_usuario_e_senha(self):
-        self.assertTrue(panel_login_valid("admin", "adminadmin",
-                                          "admin", "adminadmin"))
-        self.assertFalse(panel_login_valid("admin", "errada",
-                                           "admin", "adminadmin"))
-        self.assertFalse(panel_login_valid("outro", "adminadmin",
-                                           "admin", "adminadmin"))
-        self.assertFalse(panel_login_valid("", "", "admin", "adminadmin"))
-
-    def test_cookie_trinta_dias_http_only_e_domain_compartilhado(self):
-        header = panel_login_cookie_header(
-            TOKEN, "tiktok-casa.bigcreditos.com.br", "https")
-        self.assertIn("ponte_login=", header)
-        self.assertIn("HttpOnly", header)
-        self.assertIn("SameSite=Lax", header)
-        self.assertIn(f"Max-Age={30 * 24 * 3600}", header)
-        self.assertIn("Domain=.bigcreditos.com.br", header)
-        self.assertIn("Secure", header)
-        pair = _pair(header)
-        self.assertTrue(panel_login_cookie_ok(pair, TOKEN))
-        self.assertFalse(panel_login_cookie_ok(pair, "outro-token"))
-        self.assertFalse(panel_login_cookie_ok(
-            "ponte_login=lixo", TOKEN))
-        # Trocar a senha/usuário invalida sessões antigas.
-        self.assertFalse(panel_login_cookie_ok(
-            pair, TOKEN, user="admin", password="senha-nova"))
-
-    def test_logout_apaga_login_e_cookies_antigos(self):
-        headers = panel_logout_cookie_headers(
-            TOKEN, "tiktok-casa.bigcreditos.com.br", "https")
-        names = [h.split("=", 1)[0] for h in headers]
-        self.assertEqual(names, ["ponte_login", "ponte_status",
-                                 "caixinha_auth"])
-        for header in headers:
-            self.assertIn("Max-Age=0", header)
-            self.assertIn("Domain=.bigcreditos.com.br", header)
-
-    def test_next_so_aceita_caminho_interno(self):
-        self.assertEqual(safe_next_path("/caixinha?aba=dms"),
+    def test_safe_next_sem_open_redirect_nem_token(self):
+        self.assertEqual(panel_auth.safe_next("/caixinha?aba=dms"),
                          "/caixinha?aba=dms")
-        self.assertEqual(safe_next_path("https://evil.example/"), "/")
-        self.assertEqual(safe_next_path("//evil.example/"), "/")
-        self.assertEqual(safe_next_path("/\\evil"), "/")
+        self.assertEqual(panel_auth.safe_next("https://evil.example/"), "/")
+        self.assertEqual(panel_auth.safe_next("//evil.example/"), "/")
+        self.assertEqual(panel_auth.safe_next("/?token=segredo"), "/")
+
+    def test_trava_tentativas(self):
+        limiter = panel_auth.LoginRateLimiter()
+        for i in range(5):
+            limiter.record_failure("1.2.3.4", now=1000 + i)
+        self.assertGreater(limiter.retry_after("1.2.3.4", now=1010), 0)
+        self.assertEqual(limiter.retry_after("5.6.7.8", now=1010), 0)
+        limiter.record_success("1.2.3.4")
+        self.assertEqual(limiter.retry_after("1.2.3.4", now=1010), 0)
+
+    def test_composes_stack_e_local_com_padrao_trocavel(self):
+        for name in ("docker-compose.yml", "docker-compose.vps.yml",
+                     "docker-compose.local.yml",
+                     "instalador/windows/docker-compose.yml",
+                     "instalador/docker-compose.maquina.yml",
+                     "instalador/docker-compose.servidor.yml"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("${BRIDGE_PANEL_USER:-admin}", text, name)
+            self.assertIn("${BRIDGE_PANEL_PASSWORD:-adminadmin}",
+                          text, name)
 
 
-class TestLoginNaPonte(unittest.TestCase):
-    def _server(self, extra_env=None):
-        values = {
+class TestLoginHttp(unittest.TestCase):
+    def setUp(self):
+        panel_auth.LIMITER._failures.clear()
+        panel_auth.LIMITER._locked_until.clear()
+        config = Config({
             "TIKSOCKET_TOKEN": "token-teste",
             "CHATWOOT_URL": "http://127.0.0.1:9",
             "CHATWOOT_INBOX_IDENTIFIER": "TESTE",
             "CHATWOOT_WEBHOOK_SECRET": "segredo-teste",
-            "BRIDGE_STATUS_TOKEN": TOKEN,
-            "BRIDGE_HOST": "127.0.0.1",
-            "BRIDGE_PORT": "0",
+            "BRIDGE_STATUS_TOKEN": "token-maquina-teste",
+            "BRIDGE_HOST": "127.0.0.1", "BRIDGE_PORT": "0",
             "BRIDGE_DATA_DIR": tempfile.mkdtemp(),
-        }
-        values.update(extra_env or {})
-        config = Config(values)
+        })
         tiktok, chatwoot = mock.MagicMock(), mock.MagicMock()
         tiktok.login_state.return_value = {
             "state": "open", "profile": {"username": "gleicy.cnh"}}
-        service = BridgeService(
+        self.service = BridgeService(
             config, Store(config.sqlite_path), tiktok, chatwoot)
-        service.guard.mark_authenticated_read(process="teste")
-        server = BridgeHTTPServer(config, service).build_server()
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(service.stop)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        return server
+        self.service.guard.mark_authenticated_read(process="teste")
+        self.server = BridgeHTTPServer(config, self.service).build_server()
+        threading.Thread(
+            target=self.server.serve_forever, daemon=True).start()
 
-    def _request(self, server, method, path, headers=None, body=None):
-        conn = http.client.HTTPConnection(
-            "127.0.0.1", server.server_port, timeout=5)
-        conn.request(method, path, body=body, headers=headers or {})
-        response = conn.getresponse()
-        data = response.read()
-        result = (response.status, response.getheaders(), data)
-        conn.close()
-        return result
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.service.stop()
 
-    def _login(self, server, user="admin", password="adminadmin",
-               next_path="/", extra_headers=None):
-        headers = {
-            "Content-Type": "application/x-www-form-urlencoded",
-            **(extra_headers or {}),
-        }
-        body = urlencode({"usuario": user, "senha": password,
-                          "next": next_path})
-        return self._request(server, "POST", "/entrar", headers=headers,
-                             body=body)
-
-    def test_pagina_sem_login_vira_tela_de_login_401(self):
-        server = self._server()
-        status, _, body = self._request(server, "GET", "/")
-        text = body.decode()
-        self.assertEqual(status, 401)
-        self.assertIn("Não autorizado", text)
-        self.assertIn("name='usuario'", text)
-        self.assertIn("name='senha'", text)
-        self.assertIn("action='/entrar'", text)
-        status, _, body = self._request(server, "GET", "/caixinha")
-        self.assertEqual(status, 401)
-        self.assertIn("name='usuario'", body.decode())
-
-    def test_login_certo_grava_cookie_e_abre_paineis(self):
-        server = self._server()
-        status, headers, _ = self._login(
-            server, next_path="/caixinha?aba=dms",
-            extra_headers={"Host": "tiktok-casa.bigcreditos.com.br",
-                           "X-Forwarded-Proto": "https"})
-        self.assertEqual(status, 303)
-        self.assertEqual(dict(headers).get("Location"), "/caixinha?aba=dms")
-        cookies = _cookies(headers)
-        self.assertEqual(len(cookies), 1)
-        cookie = cookies[0]
-        self.assertIn("ponte_login=", cookie)
-        self.assertIn("Domain=.bigcreditos.com.br", cookie)
-        self.assertIn("HttpOnly", cookie)
-        self.assertIn(f"Max-Age={30 * 24 * 3600}", cookie)
-        pair = _pair(cookie)
-        status, _, body = self._request(server, "GET", "/",
-                                        headers={"Cookie": pair})
-        self.assertEqual(status, 200)
-        self.assertIn("Conectado", body.decode())
-        self.assertNotIn("name='senha'", body.decode())
-        status, _, body = self._request(server, "GET", "/caixinha",
-                                        headers={"Cookie": pair})
-        self.assertEqual(status, 200)
-        status, _, _ = self._request(
-            server, "POST", "/login/qr",
-            headers={"Cookie": pair,
-                     "Content-Type": "application/x-www-form-urlencoded"},
-            body=b"")
-        self.assertNotEqual(status, 401)
-
-    def test_login_errado_401_sem_cookie(self):
-        server = self._server()
-        status, headers, body = self._login(server, password="errada")
-        self.assertEqual(status, 401)
-        self.assertEqual(_cookies(headers), [])
-        self.assertIn("incorretos", body.decode())
-        status, headers, _ = self._login(server, user="outro")
-        self.assertEqual(status, 401)
-        self.assertEqual(_cookies(headers), [])
-
-    def test_logout_apaga_cookie_e_volta_a_pedir_login(self):
-        server = self._server()
-        _, headers, _ = self._login(server)
-        pair = _pair(_cookies(headers)[0])
-        status, headers, _ = self._request(
-            server, "POST", "/sair", headers={"Cookie": pair}, body=b"")
-        self.assertEqual(status, 303)
-        self.assertEqual(dict(headers).get("Location"), "/entrar")
-        cleared = _cookies(headers)
-        self.assertTrue(any(c.startswith("ponte_login=;") and "Max-Age=0" in c
-                            for c in cleared))
-        status, _, body = self._request(server, "GET", "/")
-        self.assertEqual(status, 401)
-        self.assertIn("name='usuario'", body.decode())
-
-    def test_token_e_bearer_continuam_funcionando(self):
-        server = self._server()
-        status, headers, _ = self._request(
-            server, "GET", f"/?token={TOKEN}")
-        self.assertEqual(status, 303)
-        self.assertTrue(any(c.startswith("ponte_status=")
-                            for c in _cookies(headers)))
-        status, _, _ = self._request(
-            server, "GET", "/caixinha",
-            headers={"Authorization": f"Bearer {TOKEN}"})
-        self.assertEqual(status, 200)
-
-    def test_credenciais_configuradas_no_env(self):
-        server = self._server({"PANEL_LOGIN_USER": "gleicilene",
-                               "PANEL_LOGIN_PASSWORD": "Gleice@2026"})
-        status, _, _ = self._login(server)
-        self.assertEqual(status, 401)
-        status, headers, _ = self._login(
-            server, user="gleicilene", password="Gleice@2026")
-        self.assertEqual(status, 303)
-        self.assertTrue(_cookies(headers))
-
-
-class TestLoginNaCaixinhaAvulsa(unittest.TestCase):
-    def setUp(self):
-        patcher = mock.patch.dict(
-            os.environ,
-            {"CAIXINHA_TOKEN": TOKEN, "PANEL_LOGIN_USER": "admin",
-             "PANEL_LOGIN_PASSWORD": "adminadmin"},
-            clear=False)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        os.environ.pop("BRIDGE_STATUS_TOKEN", None)
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), CaixinhaHandler)
-        self.server.daemon_threads = True
-        thread = threading.Thread(
-            target=self.server.serve_forever, daemon=True)
-        thread.start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
-
-    def _request(self, method, path, headers=None, body=None):
+    def _req(self, method, path, headers=None, body=None):
         conn = http.client.HTTPConnection(
             "127.0.0.1", self.server.server_port, timeout=5)
         conn.request(method, path, body=body, headers=headers or {})
@@ -263,43 +149,107 @@ class TestLoginNaCaixinhaAvulsa(unittest.TestCase):
         conn.close()
         return result
 
-    def test_caixinha_mostra_login_e_aceita_sessao(self):
-        status, _, body = self._request("GET", "/")
-        self.assertEqual(status, 401)
-        text = body.decode()
-        self.assertIn("Não autorizado", text)
-        self.assertIn("action='/entrar'", text)
-        status, headers, _ = self._request(
+    def _login(self, user="admin", password="adminadmin", next_path="/"):
+        body = urllib.parse.urlencode(
+            {"usuario": user, "senha": password, "next": next_path})
+        return self._req(
             "POST", "/entrar",
-            headers={"Content-Type": "application/x-www-form-urlencoded",
-                     "Host": "caixinha.bigcreditos.com.br",
-                     "X-Forwarded-Proto": "https"},
-            body=urlencode({"usuario": "admin", "senha": "adminadmin",
-                            "next": "/"}))
-        self.assertEqual(status, 303)
-        self.assertEqual(dict(headers).get("Location"), "/")
-        cookies = _cookies(headers)
-        self.assertEqual(len(cookies), 1)
-        self.assertIn("Domain=.bigcreditos.com.br", cookies[0])
-        pair = _pair(cookies[0])
-        status, _, _ = self._request(
-            "GET", "/api/eventos?since=0", headers={"Cookie": pair})
-        self.assertEqual(status, 200)
-        # A sessão da Caixinha também abre a ponte (cookie compartilhado).
-        status, headers, _ = self._request(
-            "POST", "/sair", headers={"Cookie": pair}, body=b"")
-        self.assertEqual(status, 303)
-        self.assertTrue(any(c.startswith("ponte_login=;") and "Max-Age=0" in c
-                            for c in _cookies(headers)))
+            {"Content-Type": "application/x-www-form-urlencoded"},
+            body.encode())
 
-    def test_caixinha_recusa_senha_errada(self):
-        status, headers, body = self._request(
-            "POST", "/entrar",
-            headers={"Content-Type": "application/x-www-form-urlencoded"},
-            body=urlencode({"usuario": "admin", "senha": "errada"}))
+    @staticmethod
+    def _cookie(headers):
+        cookies = [v for k, v in headers if k.lower() == "set-cookie"]
+        return cookies[0].split(";", 1)[0] if cookies else ""
+
+    def test_sem_login_tela_entrar_e_padrao_funciona(self):
+        status, headers, _ = self._req("GET", "/caixinha?aba=dms")
+        self.assertEqual(status, 303)
+        self.assertIn("/entrar", dict(headers)["Location"])
+        status, _, body = self._req("GET", "/entrar?next=/caixinha")
+        self.assertEqual(status, 200)
+        self.assertIn("Usuário", body.decode())
+        self.assertIn("Senha", body.decode())
+        status, headers, _ = self._login(next_path="/caixinha")
+        self.assertEqual(status, 303)
+        cookie = self._cookie(headers)
+        status, _, _ = self._req(
+            "GET", "/caixinha", {"Cookie": cookie})
+        self.assertEqual(status, 200)
+
+    def test_senha_errada_visivel_e_token_url_nao_entra(self):
+        status, _, body = self._login(password="errada")
         self.assertEqual(status, 401)
-        self.assertEqual(_cookies(headers), [])
-        self.assertIn("incorretos", body.decode())
+        self.assertIn("não conferem", body.decode())
+        status, headers, _ = self._req(
+            "GET", "/?token=token-maquina-teste")
+        self.assertEqual(status, 303)
+        self.assertIn("/entrar", dict(headers)["Location"])
+        self.assertNotIn("token-maquina-teste",
+                         dict(headers)["Location"])
+
+    def test_trocar_senha_configuracoes_vale_na_hora(self):
+        _, headers, _ = self._login()
+        cookie = self._cookie(headers)
+        status, _, body = self._req(
+            "GET", "/caixinha?aba=configuracoes", {"Cookie": cookie})
+        self.assertEqual(status, 200)
+        page = body.decode()
+        self.assertIn("Acesso ao painel", page)
+        self.assertIn("Trocar senha do painel", page)
+        form = urllib.parse.urlencode({
+            "novo_usuario": "admin", "senha_atual": "adminadmin",
+            "nova_senha": "minha-senha-nova",
+            "confirmar_senha": "minha-senha-nova"})
+        status, headers, _ = self._req(
+            "POST", "/caixinha/senha-painel",
+            {"Cookie": cookie,
+             "Content-Type": "application/x-www-form-urlencoded"},
+            form.encode())
+        self.assertEqual(status, 303)
+        self.assertIn("aviso=", dict(headers)["Location"])
+        # Hash guardado, nunca a senha em texto.
+        stored = self.service.store.get_state("panel_password_hash")
+        self.assertTrue(stored.startswith("pbkdf2$"))
+        self.assertNotIn("minha-senha-nova", stored)
+        # Cookie antigo derrubado; padrão não entra mais; nova entra.
+        status, headers, _ = self._req("GET", "/", {"Cookie": cookie})
+        self.assertEqual(status, 303)
+        self.assertIn("/entrar", dict(headers)["Location"])
+        self.assertEqual(self._login()[0], 401)
+        status, headers, _ = self._login(password="minha-senha-nova")
+        self.assertEqual(status, 303)
+        novo_cookie = self._cookie(headers)
+        # Sair limpa o cookie.
+        status, headers, _ = self._req(
+            "POST", "/sair", {"Cookie": novo_cookie}, b"")
+        self.assertEqual(status, 303)
+        self.assertIn("Max-Age=0", self._cookie(headers) +
+                      ";".join(v for k, v in headers
+                               if k.lower() == "set-cookie"))
+
+    def test_troca_recusada_nao_mexe(self):
+        _, headers, _ = self._login()
+        cookie = self._cookie(headers)
+        for form_data in (
+                {"senha_atual": "errada", "nova_senha": "minha-senha-nova",
+                 "confirmar_senha": "minha-senha-nova"},
+                {"senha_atual": "adminadmin",
+                 "nova_senha": "minha-senha-nova",
+                 "confirmar_senha": "outra-senha-boa"},
+                {"senha_atual": "adminadmin", "nova_senha": "curta",
+                 "confirmar_senha": "curta"}):
+            form = urllib.parse.urlencode(form_data)
+            status, headers, _ = self._req(
+                "POST", "/caixinha/senha-painel",
+                {"Cookie": cookie,
+                 "Content-Type": "application/x-www-form-urlencoded"},
+                form.encode())
+            self.assertEqual(status, 303)
+            self.assertIn("erro=", dict(headers)["Location"])
+        self.assertFalse(
+            self.service.store.get_state("panel_password_hash"))
+        self.assertEqual(self._login()[0], 303)
 
 
 if __name__ == "__main__":

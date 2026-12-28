@@ -130,8 +130,11 @@ Só depois disso dizemos que funcionou.
 
 ## Problemas comuns
 
-- **"Não autorizado" no painel:** abra o painel pelo
-  `4-ABRIR-PAINEL.bat` (Windows) ou pelo link com o token do `.env`
+- **Tela de entrar no painel:** usuário `admin`, senha `adminadmin`
+  (padrão). Troque em **Configurações → Acesso ao painel** ou no
+  `.env` (`BRIDGE_PANEL_USER`/`BRIDGE_PANEL_PASSWORD`) e reinicie.
+  Esqueceu a senha trocada na tela? Ela fica guardada no robô;
+  peça ajuda antes de apagar qualquer volume.
   uma vez; o navegador guarda a autorização.
 - **Sessão caiu / pediu QR de novo:** normal de tempos em tempos.
   Abra o painel, peça QR novo e leia. Não fique lendo QR em loop se

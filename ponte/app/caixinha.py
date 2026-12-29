@@ -950,8 +950,8 @@ class LocalUI:
                 return str(value)
         return ""
 
-    def comments(self, limit_posts=3, force=False):
-        limit_posts = max(1, min(int(limit_posts), 5))
+    def comments(self, limit_posts=30, force=False):
+        limit_posts = max(1, min(int(limit_posts), 100))
         with self._lock:
             cache = self._comments_caches.get(limit_posts)
             if not force and cache is not None and time.time() - cache["at"] < COMMENTS_CACHE_SECONDS:
@@ -1529,11 +1529,58 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
             f"<p><a href='{_esc(flux_url)}'>Editar palavras-chave e "
             "respostas em Fluxo/Automação</a></p></div>")
     read_status = data.get("read_status") or {}
+    progress = read_status.get("progress") or {}
+    def _when(stamp):
+        if not stamp:
+            return ""
+        when = time.localtime(stamp)
+        today = time.localtime()
+        label = time.strftime("%H:%M", when)
+        if (when.tm_year, when.tm_yday) != (today.tm_year, today.tm_yday):
+            label = time.strftime("%d/%m/%Y ", when) + label
+        return label
+    videos_total = read_status.get("videos_total") or 0
+    videos_done = read_status.get("videos_done") or 0
+    comments_found = read_status.get("comments_found") or 0
+    notifications_found = read_status.get("notifications_found") or 0
+    aguardando = counts.get("aguardando", 0)
     if read_status.get("reading"):
         parts.append(
-            "<div class='banner'>Lendo comentários em segundo plano, "
-            "vídeo por vídeo — mostrando os já registrados enquanto "
-            "isso. Atualize a página em alguns segundos.</div>")
+            "<div class='banner'><strong>Lendo comentários agora</strong> "
+            f"({progress.get('phase') or 'em segundo plano'}): "
+            f"{videos_done} de {videos_total} vídeo(s) conferidos, "
+            f"{comments_found} comentário(s) achados até agora, "
+            f"{notifications_found} notificação(ões) de comentário, "
+            f"{aguardando} aguardando resposta. Os já registrados "
+            "aparecem aqui embaixo enquanto isso; esta página se "
+            "atualiza sozinha.</div>"
+            "<script>setTimeout(function(){"
+            "var editing=document.querySelector('textarea:focus,input:focus');"
+            "var hasText=false;"
+            "document.querySelectorAll('textarea').forEach(function(el){"
+            "if(el.value.trim())hasText=true;});"
+            "if(!editing&&!hasText)location.reload();},10000);</script>")
+    elif progress.get("finished_at"):
+        parts.append(
+            "<div class='banner'><strong>Última leitura: "
+            f"{_when(progress.get('finished_at'))}</strong> — "
+            f"{videos_done} de {videos_total} vídeo(s) conferidos, "
+            f"{comments_found} comentário(s) achados, "
+            f"{notifications_found} notificação(ões) de comentário, "
+            f"{aguardando} aguardando resposta."
+            + (f" {progress.get('videos_failed')} vídeo(s) falharam."
+               if progress.get("videos_failed") else "")
+            + " Toque <strong>Atualizar comentários agora</strong> "
+              "para ler de novo na hora.</div>")
+    else:
+        parts.append(
+            "<div class='banner'>Ainda não li os comentários nesta "
+            "instalação. Toque <strong>Atualizar comentários "
+            "agora</strong> para começar: leio as notificações e "
+            "até 100 vídeos recentes, em rodadas.</div>")
+    for video_error in read_status.get("video_errors") or []:
+        parts.append(
+            f"<div class='banner err'>{_esc(video_error)}</div>")
     if read_status.get("error"):
         retry_url = _comments_url(
             base, force=1, posts=limit_posts, filtro=filtro,
@@ -1648,7 +1695,7 @@ def _render_comments_page(params, ui=None, service=None):
         limit_posts = int((params.get("posts") or ["3"])[0])
     except ValueError:
         limit_posts = 3
-    limit_posts = max(1, min(limit_posts, 5))
+    limit_posts = max(1, min(limit_posts, 100))
     force = (params.get("force") or [""])[0] == "1"
     aviso = (params.get("aviso") or [""])[0]
     erro = (params.get("erro") or [""])[0]
@@ -2760,7 +2807,7 @@ def render_caixinha_page(params, service=None, ui=None):
             _limit_posts = int((params.get("posts") or ["3"])[0])
         except ValueError:
             _limit_posts = 3
-        _limit_posts = max(1, min(_limit_posts, 5))
+        _limit_posts = max(1, min(_limit_posts, 100))
         _force = (params.get("force") or [""])[0] == "1"
         _filtro = (params.get("filtro") or ["todos"])[0]
         if _filtro not in dict(_COMMENT_FILTERS):
@@ -2782,21 +2829,17 @@ def render_caixinha_page(params, service=None, ui=None):
                 "Robô desligado no painel: mostrando os comentários "
                 "já registrados; ligue o robô para ler os novos.")
         parts.append(
-            "<p class='muted'>Comentários dos "
-            f"{_limit_posts} vídeo(s) mais recente(s), registrados "
-            "com estado para não responder repetido nem pegar antigo. "
-            "Abrindo em <strong>Todos</strong> para você ver tudo que "
+            "<p class='muted'>Leio as notificações de comentário e "
+            "até 100 vídeos recentes, em rodadas — comentário em "
+            "vídeo antigo também aparece. Registrados com estado "
+            "para não responder repetido nem pegar antigo. Abrindo "
+            "em <strong>Todos</strong> para você ver tudo que "
             "chegou; use os filtros para separar.</p>"
-            "<p><a class='btn-link btn-primary' href='" 
+            "<p><a class='btn-link btn-primary' href='"
             + _esc(_comments_url(
                 "/caixinha", aba="comentarios", force=1,
-                posts=_limit_posts, filtro=_filtro, conta=_conta))
-            + "'>Atualizar comentários agora</a> "
-            + ("<a href='" + _esc(_comments_url(
-                "/caixinha", aba="comentarios", force=1, posts=5,
                 filtro=_filtro, conta=_conta))
-               + "'>Carregar 5 vídeos</a>" if _limit_posts < 5 else "")
-            + "</p>")
+            + "'>Atualizar comentários agora</a></p>")
         if _comments_error:
             parts.append(
                 f"<div class='banner err'>{_esc(_comments_error)}</div>")

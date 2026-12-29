@@ -10,10 +10,14 @@ robô é sempre viva para leitura, mesmo com a automática desligada
 **Comentários** (ou em **Fluxo/Automação**, é a mesma configuração)
 escolhendo o período (24h/7/30 dias ou só daqui para frente; sem
 marcar, não liga): ele responde direto no TikTok (ex.: comentou
-`quero` ou `kit`) e **não aparece no Chatwoot**. A leitura roda em
-segundo plano, vídeo por vídeo: se o TikTok demorar, a aba mostra os
-comentários já registrados, avisa em português e tenta de novo
-sozinha — os filtros nunca zeram por demora.
+`quero` ou `kit`) e **não aparece no Chatwoot**. A leitura é ampla:
+notificações de comentário primeiro (qualquer vídeo) e depois até
+100 vídeos recentes, em rodadas de 10, em segundo plano. A aba
+mostra o progresso e a última leitura (vídeos conferidos,
+comentários achados, aguardando e erro por vídeo): se o TikTok
+demorar, mostra os já registrados, avisa em português e tenta de
+novo sozinha — os filtros nunca zeram por demora. O botão
+**Atualizar comentários agora** força uma leitura nova na hora.
 
 ## Criar a caixa (cadastro automático)
 

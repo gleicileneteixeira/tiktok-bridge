@@ -107,8 +107,8 @@ class TestDmOnly(unittest.TestCase):
         tiktok.user_posts.return_value = []
         service._my_username = "gleicy.cnh"
         service.poll_comments()
-        tiktok.notifications.assert_called_once_with(kind="comment", count=30)
-        tiktok.user_posts.assert_called_once_with("gleicy.cnh", limit=5)
+        tiktok.notifications.assert_called_once_with(kind="comment", count=50)
+        tiktok.user_posts.assert_called_once_with("gleicy.cnh", limit=100)
 
 
 if __name__ == "__main__":

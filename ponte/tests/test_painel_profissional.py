@@ -156,7 +156,7 @@ class TestPainelProfissional(unittest.TestCase):
             self.assertIn("Vídeo do kit", rendered)
             self.assertIn("Responder comentário", rendered)
         self.assertIn("action='/caixinha/responder-comentario'", page)
-        self.tiktok.user_posts.assert_called_with("gleicy.cnh", limit=3)
+        self.tiktok.user_posts.assert_called_with("gleicy.cnh", limit=100)
         self.tiktok.post_comments.assert_called_with("p1", limit=50)
 
     def test_comentarios_avulso_profissional_e_funcoes(self):

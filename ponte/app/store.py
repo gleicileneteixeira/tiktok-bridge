@@ -129,6 +129,20 @@ CREATE TABLE IF NOT EXISTS comment_inbox (
 );
 CREATE INDEX IF NOT EXISTS idx_comment_inbox_state
     ON comment_inbox (state, has_trigger, first_seen_at);
+-- Saídas que falharam no TikTok e serão tentadas de novo sozinhas.
+-- Guardadas no banquinho para atravessar reinício; usam o mesmo
+-- client_id da mensagem do ATTO (o TikSocket deduplica por ele).
+CREATE TABLE IF NOT EXISTS outbound_retry (
+    message_id INTEGER PRIMARY KEY,
+    display_id INTEGER,
+    chat_id TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    client_id TEXT NOT NULL DEFAULT '',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_try_at REAL NOT NULL,
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 """
 
 # Tabelas do alicerce multi-conta/multi-conexão (API + painel).
@@ -608,6 +622,57 @@ class Store:
                 (message_id, _now()))
             self._conn.commit()
             return cursor.rowcount > 0
+
+    # -- reenvio automático de saída falha -------------------------------
+
+    def save_outbound_retry(self, message_id, display_id, chat_id, content,
+                            client_id, next_try_at, last_error=""):
+        if not isinstance(message_id, int):
+            return False
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO outbound_retry"
+                " (message_id, display_id, chat_id, content, client_id,"
+                "  attempts, next_try_at, last_error, created_at)"
+                " VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)"
+                " ON CONFLICT(message_id) DO UPDATE SET"
+                "  chat_id = excluded.chat_id,"
+                "  next_try_at = excluded.next_try_at,"
+                "  last_error = excluded.last_error",
+                (message_id, display_id, str(chat_id or ""), content,
+                 str(client_id or ""), float(next_try_at), str(last_error or ""),
+                 _now()))
+            self._conn.commit()
+            return True
+
+    def due_outbound_retries(self, now=None, limit=5):
+        now = time.time() if now is None else now
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT message_id, display_id, chat_id, content, client_id,"
+                " attempts, next_try_at, last_error FROM outbound_retry"
+                " WHERE next_try_at <= ? ORDER BY next_try_at LIMIT ?",
+                (float(now), int(limit))).fetchall()
+        return [dict(zip((
+            "message_id", "display_id", "chat_id", "content", "client_id",
+            "attempts", "next_try_at", "last_error"), row)) for row in rows]
+
+    def reschedule_outbound_retry(self, message_id, attempts, next_try_at,
+                                  last_error=""):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE outbound_retry SET attempts = ?, next_try_at = ?,"
+                " last_error = ? WHERE message_id = ?",
+                (int(attempts), float(next_try_at), str(last_error or ""),
+                 message_id))
+            self._conn.commit()
+
+    def remove_outbound_retry(self, message_id):
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM outbound_retry WHERE message_id = ?",
+                (message_id,))
+            self._conn.commit()
 
     # -- caixa de comentários (aba sempre viva + backlog) ---------------
 

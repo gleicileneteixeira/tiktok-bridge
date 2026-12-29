@@ -64,6 +64,7 @@ def main():
     manager.load_existing()
     threading.Thread(target=service.sse_loop, name="sse", daemon=True).start()
     threading.Thread(target=service.watchdog_loop, name="vigia-dm", daemon=True).start()
+    threading.Thread(target=service.retry_loop, name="reenvio-automatico", daemon=True).start()
     threading.Thread(target=service.comment_loop, name="comentarios", daemon=True).start()
     threading.Thread(target=service.requests_loop, name="solicitacoes", daemon=True).start()
     if not service.comment_auto_enabled:

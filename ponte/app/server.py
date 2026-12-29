@@ -465,6 +465,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/caixinha/comentarios-so-daqui-pra-frente":
                     self._handle_caixinha_comment_dismiss()
                     return
+                if parsed.path == "/caixinha/comentarios-automacao":
+                    self._handle_caixinha_comment_automation()
+                    return
                 self._send_json(404, {"error": "not_found"})
 
             # -- página de status ----------------------------------------
@@ -1110,6 +1113,32 @@ class BridgeHTTPServer:
                 back["aviso"] = (
                     f"{count} aguardando deixado(s) para trás: "
                     "só daqui para frente")
+                self._redirect("/caixinha?" + urlencode(back))
+
+            def _handle_caixinha_comment_automation(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                conta = (parse_qs(urlparse(self.path).query)
+                         .get("conta") or [None])[0]
+                back = {"aba": "comentarios", "filtro": "todos"}
+                if conta:
+                    back["conta"] = conta
+                enabled = (form.get("comment_auto_enabled")
+                           or [""])[0] == "1"
+                period = (form.get("comment_auto_period_days")
+                          or [None])[0]
+                try:
+                    service.set_comment_automation(enabled, period)
+                except ValueError as exc:
+                    back["erro"] = str(exc)
+                else:
+                    back["aviso"] = (
+                        "Respostas automáticas de comentários ligadas; "
+                        "lendo os comentários em segundo plano"
+                        if enabled else
+                        "Respostas automáticas de comentários "
+                        "desligadas; a aba continua mostrando chegando")
                 self._redirect("/caixinha?" + urlencode(back))
 
             # -- cadastro da caixa (endpoint do Chatwoot) ----------------

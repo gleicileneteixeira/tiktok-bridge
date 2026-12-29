@@ -141,8 +141,15 @@ class TestPainelProfissional(unittest.TestCase):
                 side_effect=AssertionError("usou cliente global")):
             page = cx.render_caixinha_page(
                 {"aba": ["comentarios"]}, self.service, self.ui)
+            # Leitura em segundo plano: aba abre com o banquinho e a
+            # varredura registra; segunda abertura já mostra.
+            self.service.wait_comment_refresh(5)
+            page = cx.render_caixinha_page(
+                {"aba": ["comentarios"]}, self.service, self.ui)
+            self.service.wait_comment_refresh(5)
             separate = cx.render_comments_page(
                 {}, self.service, self.ui)
+            self.service.wait_comment_refresh(5)
         for rendered in (page, separate):
             self.assertIn("Ana (@ana)", rendered)
             self.assertIn("Quero o kit", rendered)

@@ -31,6 +31,11 @@ SUBMIT_CODE_TIMEOUT_SECONDS = 90
 # e o robo enviou depois, resultado incerto). 90 s cobre o pior caminho
 # com margem sem deixar a agente esperando sem fim.
 SEND_TIMEOUT_SECONDS = 90
+# Leitura de comentários/vídeos disputa a mesma tela do robô com DM
+# e envio (prioridade do envio no patch 0005): 30 s estourava na fila
+# e a aba zerava. A leitura agora roda em segundo plano, então pode
+# esperar com margem sem travar a página.
+COMMENT_READ_TIMEOUT_SECONDS = 60
 
 
 class TikSocketError(Exception):
@@ -186,7 +191,9 @@ class TikSocketClient:
     def me(self):
         # Prova viva: /me sem live=1 so devolve o perfil salvo em disco,
         # sem falar com o TikTok (dava "sessao viva" falsa apos logged_out).
-        return self._request("GET", self._account_path("/me?live=1"))
+        return self._request(
+            "GET", self._account_path("/me?live=1"),
+            timeout=COMMENT_READ_TIMEOUT_SECONDS)
 
     def chats(self):
         data = self._request("GET", self._account_path("/chats"))
@@ -262,14 +269,17 @@ class TikSocketClient:
 
     def notifications(self, kind="comment", count=30):
         query = urllib.parse.urlencode({"count": count, "kind": kind})
-        data = self._request("GET", self._account_path(f"/notifications?{query}"))
+        data = self._request(
+            "GET", self._account_path(f"/notifications?{query}"),
+            timeout=COMMENT_READ_TIMEOUT_SECONDS)
         return data.get("notifications", []) if isinstance(data, dict) else []
 
     def user_posts(self, username, limit=5):
         path = self._account_path(
             f"/users/{urllib.parse.quote(str(username), safe='')}/posts?limit={limit}"
         )
-        data = self._request("GET", path)
+        data = self._request(
+            "GET", path, timeout=COMMENT_READ_TIMEOUT_SECONDS)
         return data.get("posts", []) if isinstance(data, dict) else []
 
     def post(self, post_ref):
@@ -278,7 +288,9 @@ class TikSocketClient:
 
     def post_comments(self, post_ref, limit=50):
         query = urllib.parse.urlencode({"post": post_ref, "limit": limit})
-        data = self._request("GET", self._account_path(f"/post/comments?{query}"))
+        data = self._request(
+            "GET", self._account_path(f"/post/comments?{query}"),
+            timeout=COMMENT_READ_TIMEOUT_SECONDS)
         return data.get("comments", []) if isinstance(data, dict) else []
 
     def reply_comment(self, post_ref, comment_id, text):

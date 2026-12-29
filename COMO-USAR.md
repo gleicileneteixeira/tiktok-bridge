@@ -6,10 +6,14 @@ As DMs do TikTok chegam no Chatwoot, na caixa **TikTok**, e você
 responde lá, igual ao WhatsApp. A aba **Comentários** do painel do
 robô é sempre viva para leitura, mesmo com a automática desligada
 (desligada só não responde sozinho), com filtros e backlog
-“Aguardando resposta”. Automática você liga em **Fluxo/Automação**
+“Aguardando resposta”. Automática você liga na própria aba
+**Comentários** (ou em **Fluxo/Automação**, é a mesma configuração)
 escolhendo o período (24h/7/30 dias ou só daqui para frente; sem
 marcar, não liga): ele responde direto no TikTok (ex.: comentou
-`quero` ou `kit`) e **não aparece no Chatwoot**.
+`quero` ou `kit`) e **não aparece no Chatwoot**. A leitura roda em
+segundo plano, vídeo por vídeo: se o TikTok demorar, a aba mostra os
+comentários já registrados, avisa em português e tenta de novo
+sozinha — os filtros nunca zeram por demora.
 
 ## Criar a caixa (cadastro automático)
 

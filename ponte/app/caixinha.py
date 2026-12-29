@@ -897,10 +897,15 @@ def _friendly_error(exc):
         "not_delivered": "o TikTok recusou a mensagem",
         "not_found": "não achei essa conversa/comentário no TikTok (pode ter sido apagado)",
         "changed": "o TikTok mudou a página e o robô quebrou — é preciso atualizar o TikSocket",
+        "timeout": "o TikTok demorou demais para responder",
     }
     if code in messages:
         return messages[code]
     text = str(exc)
+    lowered = text.lower()
+    if isinstance(exc, TimeoutError) or "timed out" in lowered \
+            or "timeout" in lowered:
+        return messages["timeout"]
     return text[:300] or "erro desconhecido"
 
 
@@ -952,7 +957,10 @@ class LocalUI:
             if not force and cache is not None and time.time() - cache["at"] < COMMENTS_CACHE_SECONDS:
                 return cache["data"]
         client = self._client or _client()
-        me = client.me()
+        try:
+            me = client.me()
+        except Exception as exc:  # noqa: BLE001
+            return self._comments_stale_or_error(limit_posts, exc)
         profile = me.get("profile") if isinstance(me, dict) else None
         username = (
             self._first_text(profile, "username", "unique_id", "uniqueId")
@@ -960,17 +968,17 @@ class LocalUI:
         ).lstrip("@")
         result = {"username": username, "me": me, "posts": [], "error": ""}
         if not username:
-            # Erro transitório não entra no cache: a próxima abertura
-            # tenta de novo em vez de mostrar vazio por 60 s.
-            result["error"] = "não descobri seu usuário do TikTok (sessão pode não estar conectada)"
-            return result
+            return self._comments_stale_or_error(
+                limit_posts,
+                "não descobri seu usuário do TikTok (sessão pode não "
+                "estar conectada)")
         try:
             posts = client.user_posts(username, limit=limit_posts)
         except Exception as exc:  # noqa: BLE001
-            result["error"] = _friendly_error(exc)
-            return result
+            return self._comments_stale_or_error(limit_posts, exc)
         if isinstance(posts, dict):
             posts = posts.get("posts") or posts.get("items") or []
+        read_ok = 0
         for post in posts or []:
             if not isinstance(post, dict):
                 continue
@@ -982,17 +990,26 @@ class LocalUI:
                 post, "url", "share_url", "web_url")
             caption = self._first_text(
                 post, "description", "caption", "desc", "title")
-            try:
-                comments = client.post_comments(post_id, limit=50)
-            except Exception as exc:  # noqa: BLE001
+            # Duas tentativas por vídeo: um timeout não apaga os
+            # comentários dos outros vídeos nem a lista anterior.
+            comments, error = None, ""
+            for _attempt in range(2):
+                try:
+                    comments = client.post_comments(post_id, limit=50)
+                    error = ""
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    error = _friendly_error(exc)
+            if error:
                 result["posts"].append({
                     "id": post_id, "url": post_url, "caption": caption,
-                    "comments": [], "error": _friendly_error(exc),
+                    "comments": [], "error": error,
                 })
                 continue
             if isinstance(comments, dict):
                 comments = (comments.get("comments")
                             or comments.get("items") or [])
+            read_ok += 1
             result["posts"].append({
                 "id": post_id,
                 "url": post_url,
@@ -1000,9 +1017,34 @@ class LocalUI:
                 "comments": comments if isinstance(comments, list) else [],
                 "error": "",
             })
+        if result["posts"] and not read_ok:
+            # Todos falharam: mantém a última lista boa, com o erro
+            # visível, em vez de trocar por vazio.
+            first_error = next(
+                (post["error"] for post in result["posts"]
+                 if post.get("error")), "não consegui ler agora")
+            return self._comments_stale_or_error(limit_posts, first_error)
+        if any(post.get("error") for post in result["posts"]):
+            result["error"] = (
+                "alguns vídeos demoraram para responder; os "
+                "comentários já lidos continuam aqui")
         with self._lock:
-            self._comments_caches[limit_posts] = {"at": time.time(), "data": result}
+            self._comments_caches[limit_posts] = {
+                "at": time.time(), "data": result}
         return result
+
+    def _comments_stale_or_error(self, limit_posts, exc):
+        message = exc if isinstance(exc, str) else _friendly_error(exc)
+        with self._lock:
+            cache = self._comments_caches.get(limit_posts)
+            stale = dict(cache["data"]) if cache else None
+        if stale is not None:
+            stale["error"] = (
+                f"{message}. Mostrando os últimos comentários já "
+                "lidos; tento de novo na próxima atualização.")
+            return stale
+        return {"username": "", "me": {}, "posts": [],
+                "error": message}
 
 
 UI = LocalUI()
@@ -1427,27 +1469,87 @@ def _comment_time_label(record):
 
 def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
                         action="/caixinha/responder-comentario",
-                        conta=None, limit_posts=3):
+                        conta=None, limit_posts=3,
+                        auto_action="/caixinha/comentarios-automacao"):
     """Aba Comentários sempre viva: filtros, backlog e estados."""
     counts = data.get("counts") or {}
     records = data.get("records") or []
     period = data.get("period_days")
     parts = []
+    period_options = (
+        (1, "Últimas 24 horas"), (7, "Últimos 7 dias"),
+        (30, "Últimos 30 dias"), (0, "Só daqui para frente"))
+    period_label = {
+        0: "só daqui para frente", 1: "últimas 24 horas",
+        7: "últimos 7 dias", 30: "últimos 30 dias",
+    }.get(period, "período ainda não escolhido")
+    auto_url = _comments_url(auto_action, conta=conta)
+    flux_url = _comments_url(
+        "/caixinha", aba="fluxo", conta=conta)
+    radios = "".join(
+        "<label><input type='radio' "
+        "name='comment_auto_period_days' "
+        f"value='{value}'"
+        + (" checked" if period == value else "")
+        + f"> {label}</label><br>"
+        for value, label in period_options)
     if data.get("auto_enabled"):
-        period_label = {
-            0: "só daqui para frente", 1: "últimas 24 horas",
-            7: "últimos 7 dias", 30: "últimos 30 dias",
-        }.get(period, "período ainda não escolhido")
         parts.append(
-            "<div class='banner ok'>Automação ligada — responde "
-            "sozinho quem tiver gatilho e estiver sem resposta nossa "
-            f"({period_label}), em rodadas de até 10. "
-            "Não aparece no ATTO.</div>")
+            "<div class='banner ok'><strong>Automação ligada</strong> — responde sozinho quem tiver gatilho e estiver sem "
+            f"resposta nossa ({period_label}), em rodadas de até 10. "
+            "Não aparece no ATTO."
+            f"<form method='post' action='{_esc(auto_url)}'>"
+            "<input type='hidden' name='comment_auto_enabled' "
+            "value='1'>"
+            "<p><strong>Trocar o período:</strong></p>"
+            + radios
+            + "<button type='submit'>Salvar período</button></form>"
+            f"<form method='post' action='{_esc(auto_url)}'>"
+            "<input type='hidden' name='comment_auto_enabled' "
+            "value='0'>"
+            "<button type='submit'>Desligar respostas automáticas"
+            "</button></form>"
+            f"<p><a href='{_esc(flux_url)}'>Editar palavras-chave e "
+            "respostas em Fluxo/Automação</a></p></div>")
     else:
         parts.append(
-            "<div class='banner'>Automação desligada — só mostrando, "
-            "sem responder. Os comentários continuam chegando aqui "
-            "para você ver e responder na mão se quiser.</div>")
+            "<div class='banner'><strong>Automação desligada — só mostrando, sem responder</strong>. "
+            "Os comentários continuam chegando aqui para você ver e "
+            "responder na mão se quiser."
+            f"<form method='post' action='{_esc(auto_url)}'>"
+            "<input type='hidden' name='comment_auto_enabled' "
+            "value='1'>"
+            "<p><strong>Ligar respostas automáticas</strong><br>"
+            "De qual tempo pegar os comentários ao ligar? Marque uma "
+            "opção: sem marcar, não liga, para não responder "
+            "comentário antigo sem querer.</p>"
+            + radios
+            + "<button type='submit'>Ligar respostas automáticas"
+              "</button></form>"
+            f"<p><a href='{_esc(flux_url)}'>Editar palavras-chave e "
+            "respostas em Fluxo/Automação</a></p></div>")
+    read_status = data.get("read_status") or {}
+    if read_status.get("reading"):
+        parts.append(
+            "<div class='banner'>Lendo comentários em segundo plano, "
+            "vídeo por vídeo — mostrando os já registrados enquanto "
+            "isso. Atualize a página em alguns segundos.</div>")
+    if read_status.get("error"):
+        retry_url = _comments_url(
+            base, force=1, posts=limit_posts, filtro=filtro,
+            conta=conta)
+        retry_in = read_status.get("retry_in_seconds") or 0
+        auto_retry = (
+            f" Tento de novo sozinho em {retry_in} segundos."
+            if retry_in else " Tento de novo sozinho.")
+        parts.append(
+            "<div class='banner err'>Não consegui terminar de ler "
+            f"os comentários agora: {_esc(read_status['error'])}."
+            + auto_retry
+            + " Os comentários já registrados continuam aqui, sem "
+              "zerar os filtros. "
+            + f"<a href='{_esc(retry_url)}'>Tentar de novo agora</a>"
+            + "</div>")
     backlog = data.get("backlog_count") or 0
     if backlog:
         backlog_action = _comments_url(
@@ -1556,13 +1658,17 @@ def _render_comments_page(params, ui=None, service=None):
         filtro = "todos"
     comments_data = None
     comments_error = ""
-    try:
-        # ui da conta escolhida no painel unificado; sem ui, a
-        # Caixinha avulsa usa o cliente dela (UI global).
-        comments_data = (ui or UI).comments(
-            limit_posts=limit_posts, force=force)
-    except Exception as exc:  # noqa: BLE001
-        comments_error = _friendly_error(exc)
+    if service is not None:
+        # Não espera o TikTok: mostra o banquinho e lê em fundo.
+        if service.robot_enabled():
+            service.request_comment_refresh(
+                limit_posts=limit_posts, force=force)
+    else:
+        try:
+            comments_data = (ui or UI).comments(
+                limit_posts=limit_posts, force=force)
+        except Exception as exc:  # noqa: BLE001
+            comments_error = _friendly_error(exc)
 
     parts = []
     parts.append("<!doctype html><html lang='pt-BR'><head><meta charset='utf-8'>")
@@ -1588,11 +1694,6 @@ def _render_comments_page(params, ui=None, service=None):
         parts.append(f"<div class='banner err'>{_esc(comments_error)}</div>")
     parts.append("<div class='card'>")
     if service is not None:
-        if comments_data and not comments_error:
-            service.record_comments_data(comments_data)
-        if comments_data and comments_data.get("error"):
-            parts.append(
-                f"<div class='banner err'>{_esc(comments_data['error'])}</div>")
         parts.append(_comment_inbox_html(
             service.comment_panel_data(filtro), filtro=filtro,
             base="/comentarios", action="/responder-comentario",
@@ -2665,11 +2766,13 @@ def render_caixinha_page(params, service=None, ui=None):
         if _filtro not in dict(_COMMENT_FILTERS):
             _filtro = "todos"
         _comments_data, _comments_error = None, ""
-        if robot_enabled:
+        if robot_enabled and service is not None:
+            # Conta escolhida, leitura em segundo plano: a aba abre
+            # na hora com o banquinho, sem esperar timeout do TikTok.
+            service.request_comment_refresh(
+                limit_posts=_limit_posts, force=_force)
+        elif robot_enabled:
             try:
-                # Conta escolhida no painel (ui do serviço dela),
-                # não o cliente global da Caixinha avulsa. Leitura
-                # sempre viva, automática ligada ou desligada.
                 _comments_data = ui.comments(
                     limit_posts=_limit_posts, force=_force)
             except Exception as exc:  # noqa: BLE001 - falha visível
@@ -2697,14 +2800,12 @@ def render_caixinha_page(params, service=None, ui=None):
         if _comments_error:
             parts.append(
                 f"<div class='banner err'>{_esc(_comments_error)}</div>")
-        if _comments_data and _comments_data.get("error"):
+        if service is None and _comments_data and _comments_data.get("error"):
             parts.append(
                 "<div class='banner err'>Não consegui ler os "
                 f"comentários agora: {_esc(_comments_data['error'])}"
                 "</div>")
         if service is not None:
-            if _comments_data and not _comments_error:
-                service.record_comments_data(_comments_data)
             parts.append(_comment_inbox_html(
                 service.comment_panel_data(_filtro), filtro=_filtro,
                 base="/caixinha?aba=comentarios",
@@ -2845,6 +2946,8 @@ def render_comments_page(params, service=None, ui=None):
     page = page.replace("href='/comentarios", "href='/caixinha/comentarios")
     page = page.replace("action='/responder-comentario",
                         "action='/caixinha/responder-comentario")
+    page = page.replace("action='/caixinha/comentarios-automacao",
+                        "action='/caixinha/comentarios-automacao")
     page = page.replace("fetch('/api/enviar-dm'",
                         "fetch('/caixinha/api/enviar-dm'")
     page = page.replace("fetch('/api/eventos",

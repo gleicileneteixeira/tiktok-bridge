@@ -102,8 +102,10 @@ a.badge:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
 /* Lista de DMs: a linha inteira e clicavel e nada fica por cima dela.
    Filhos do link nao recebem o clique (quem recebe e o proprio link),
    a lista rola por dentro e fica acima da coluna de mensagens. */
-.chat-list { position:relative; z-index:2; max-height:580px;
-  overflow-y:auto; padding:2px 4px 2px 2px; }
+.chat-list { position:relative; z-index:2;
+  max-height:min(580px,calc(100dvh - 32px));
+  overflow-y:auto; overscroll-behavior:contain;
+  padding:2px 4px 2px 2px; }
 .msgs-col { position:relative; z-index:1; min-width:0; }
 .chat { position:relative; z-index:1; display:flex; align-items:center;
   gap:11px; width:100%; min-height:58px; padding:11px 12px;
@@ -123,7 +125,8 @@ a.badge:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
 .chat .unread { margin-left:auto; background:var(--pink); color:#fff;
   font-size:11.5px; font-weight:800; padding:2px 8px; border-radius:999px;
   box-shadow:0 0 12px rgba(254,44,85,.55); }
-.msgs { max-height:460px; overflow-y:auto; padding:14px;
+.msgs { max-height:min(460px,calc(100dvh - 32px));
+  overflow-y:auto; overscroll-behavior:contain; padding:14px;
   background:rgba(7,10,20,.66); border:1px solid var(--line);
   border-radius:14px; margin-bottom:12px; }
 .msg { max-width:78%; width:fit-content; padding:10px 13px; border-radius:15px;
@@ -189,7 +192,8 @@ a.stat:hover { text-decoration:none; border-color:var(--violet); color:#fff; }
   background:#182238; color:#c3d2ec; font-weight:650; font-size:13.5px; }
 .chip:hover { text-decoration:none; color:#fff; }
 .chip.active { background:var(--grad); color:#fff; border-color:transparent; }
-.log-wrap { max-height:540px; overflow-y:auto; padding:4px 14px;
+.log-wrap { max-height:min(540px,calc(100dvh - 32px));
+  overflow-y:auto; overscroll-behavior:contain; padding:4px 14px;
   background:rgba(7,10,20,.66); border:1px solid var(--line);
   border-radius:14px; }
 .log { list-style:none; padding:0; margin:0; font-size:13.5px; }
@@ -239,7 +243,8 @@ button:disabled, input:disabled { opacity:.6; cursor:wait; }
   pointer-events:none;
   display:flex; flex-direction:column; gap:10px;
   width:min(380px,calc(100vw - 24px));
-  max-height:calc(100dvh - 24px); overflow-y:auto; }
+  max-height:calc(100dvh - 24px); overflow-y:auto;
+  overscroll-behavior:contain; }
 .popup { pointer-events:auto;
   background:linear-gradient(165deg,#16203a,#0d1326);
   border:1px solid var(--violet); border-radius:16px; padding:15px;
@@ -251,7 +256,7 @@ button:disabled, input:disabled { opacity:.6; cursor:wait; }
 .popup-msg { background:rgba(7,10,20,.75); border:1px solid var(--line);
   border-radius:11px; padding:10px 12px; margin-bottom:9px;
   white-space:pre-wrap; word-break:break-word; font-size:14px;
-  max-height:160px; overflow-y:auto; }
+  max-height:160px; overflow-y:auto; overscroll-behavior:contain; }
 .popup textarea { min-height:54px; }
 .popup-status { font-size:12.5px; margin-top:7px; min-height:16px; color:var(--muted); }
 .popup-status.ok { color:#7de2a0; } .popup-status.err { color:#ff9ba3; }
@@ -317,11 +322,48 @@ a.icon-link svg { width:19px; height:19px; flex:0 0 19px; fill:currentColor; }
   outline-offset:2px; }
 .user-menu > summary svg { width:19px; height:19px; flex:0 0 19px;
   fill:currentColor; }
+/* Menu nunca passa da tela: altura máxima descontando o topo fixo
+   (header + botão Usuário) e rolagem própria com barra visível.
+   Sem isso, em tela menor o fim do menu (trocar senha/Sair) ficava
+   fora da tela e só dava para alcançar diminuindo o zoom. A roda/
+   toque dentro do menu rola só o menu (overscroll contido), sem
+   rolar a página atrás. */
 .user-panel { position:absolute; right:0; top:calc(100% + 8px); z-index:120;
   width:min(340px,calc(100vw - 24px)); padding:16px; border-radius:16px;
+  max-height:calc(100vh - 96px);
+  max-height:max(160px,calc(100dvh - 96px));
+  overflow-y:auto; overscroll-behavior:contain;
+  -webkit-overflow-scrolling:touch; touch-action:pan-y;
+  scrollbar-gutter:stable; scroll-padding-bottom:16px;
   background:linear-gradient(165deg,#16203a,#0d1326);
   border:1px solid var(--violet);
   box-shadow:0 16px 44px rgba(0,0,0,.6), 0 0 0 1px rgba(37,244,238,.18); }
+/* Barra de rolagem visível no tema, no menu e nas outras caixas
+   que já rolavam por dentro (DMs, mensagens, eventos, pop-up). */
+.user-panel, .chat-list, .msgs, .log-wrap, .popup-inbox, .popup-msg {
+  scrollbar-width:thin; scrollbar-color:var(--violet) rgba(7,10,20,.65); }
+.user-panel::-webkit-scrollbar, .chat-list::-webkit-scrollbar,
+.msgs::-webkit-scrollbar, .log-wrap::-webkit-scrollbar,
+.popup-inbox::-webkit-scrollbar, .popup-msg::-webkit-scrollbar {
+  width:10px; }
+.user-panel::-webkit-scrollbar-track, .chat-list::-webkit-scrollbar-track,
+.msgs::-webkit-scrollbar-track, .log-wrap::-webkit-scrollbar-track,
+.popup-inbox::-webkit-scrollbar-track,
+.popup-msg::-webkit-scrollbar-track {
+  background:rgba(7,10,20,.65); border-radius:999px; }
+.user-panel::-webkit-scrollbar-thumb, .chat-list::-webkit-scrollbar-thumb,
+.msgs::-webkit-scrollbar-thumb, .log-wrap::-webkit-scrollbar-thumb,
+.popup-inbox::-webkit-scrollbar-thumb,
+.popup-msg::-webkit-scrollbar-thumb {
+  background:linear-gradient(180deg,var(--blue),var(--violet),var(--pink));
+  border-radius:999px; border:2px solid #0d1326; }
+/* Tela estreita: o topo quebra em duas linhas e fica mais alto,
+   então o menu desconta mais altura e usa quase toda a largura,
+   sem cortar campo nem botão. */
+@media (max-width:900px) {
+  .user-panel { width:min(340px,calc(100vw - 20px));
+    max-height:calc(100vh - 168px);
+    max-height:max(160px,calc(100dvh - 168px)); } }
 .user-panel h3 { margin:0 0 6px; font-size:15.5px; color:#dbe7ff; }
 .user-panel p { margin:0 0 10px; color:var(--muted); font-size:13px; }
 .user-panel label { display:block; margin:10px 0; font-size:14px; }

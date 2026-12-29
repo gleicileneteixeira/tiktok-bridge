@@ -40,6 +40,42 @@ DEFAULT_AUTO_UNKNOWN_TEXTS = (
     "Oi! Não entendi direitinho. Me chama no WhatsApp 31 99177-7947 que te ajudo por lá.",
     "Oi, tudo bem? Me chama no WhatsApp 31 99177-7947 que consigo te atender melhor por lá.",
 )
+# Fluxo comentário -> DM (pedido dela, 2026-12-28): exemplos
+# editáveis, só exibição até salvar. Sem preço/promessa; ela cola o
+# link dela no texto do DM se quiser. O aviso no comentário só sai
+# depois do DM confirmado (nunca dizer "te enviei" sem enviar).
+DEFAULT_COMMENT_DM_TEXTS = (
+    "Oi, {nome}! Vi seu comentário e te chamei aqui no DM para te "
+    "explicar melhor. Se preferir, me chama no WhatsApp 31 99177-7947.",
+    "Oi! Vi que você comentou no vídeo. Te explico melhor por aqui; "
+    "qualquer coisa, me chama no WhatsApp 31 99177-7947.",
+)
+DEFAULT_COMMENT_DM_NOTICE_TEXTS = (
+    "Oi, {usuario}! Te enviei no DM. Qualquer coisa, me chama no WhatsApp 31 99177-7947.",
+    "{usuario}, te chamei no DM. Se preferir, chama no WhatsApp 31 99177-7947.",
+)
+
+COMMENT_AUTO_MODES = ("comentario", "dm")
+COMMENT_DM_FALLBACKS = ("nenhum", "comentario_whatsapp")
+
+
+def normalize_comment_auto_mode(raw):
+    value = str(raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "comentario": "comentario", "responder_comentario": "comentario",
+        "dm": "dm", "enviar_dm": "dm", "comentario_dm": "dm",
+    }
+    return aliases.get(value, "comentario")
+
+
+def normalize_comment_dm_fallback(raw):
+    value = str(raw or "").strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "nenhum": "nenhum", "nao_responder": "nenhum",
+        "comentario_whatsapp": "comentario_whatsapp",
+        "whatsapp": "comentario_whatsapp",
+    }
+    return aliases.get(value, "nenhum")
 
 
 AUTO_MESSAGE_MODES = ("primeira", "cada_mensagem")
@@ -172,6 +208,30 @@ class Config:
             _comment_texts = values.get("COMMENT_AUTO_TEXT", "")
         self.comment_auto_texts = parse_auto_message_texts(_comment_texts)
         self.comment_auto_text = "\n".join(self.comment_auto_texts)
+        # Modo dos comentários: "comentario" (atual, responde no
+        # comentário) ou "dm" (abre o DM da pessoa pelo @, envia e
+        # só depois avisa no comentário). Padrão preserva o atual.
+        self.comment_auto_mode = normalize_comment_auto_mode(
+            values.get("COMMENT_AUTO_MODE", "comentario"))
+        self.comment_dm_texts = parse_auto_message_texts(
+            values.get("COMMENT_DM_TEXTS", ""))
+        self.comment_dm_text = "\n".join(self.comment_dm_texts)
+        self.comment_dm_notice_texts = parse_auto_message_texts(
+            values.get("COMMENT_DM_NOTICE_TEXTS", ""))
+        self.comment_dm_notice_text = "\n".join(
+            self.comment_dm_notice_texts)
+        # Se o DM falhar/bloquear: padrão seguro é não responder o
+        # comentário (só registrar a falha); ela pode escolher
+        # responder chamando para o WhatsApp.
+        self.comment_dm_fallback = normalize_comment_dm_fallback(
+            values.get("COMMENT_DM_FALLBACK", "nenhum"))
+        # Curtir o comentário da pessoa e a própria resposta no
+        # fluxo comentário -> DM (engajamento). Nasce ligada nesse
+        # modo; ela desliga na tela. Falha de curtida não trava.
+        _like_raw = str(
+            values.get("COMMENT_LIKE_ENABLED", "") or "").strip().lower()
+        self.comment_like_enabled = _like_raw not in (
+            "0", "false", "no", "nao", "não", "off")
         # Gatilhos da automática (DM e comentários) + tempo/filtros.
         # Padrões preservam o comportamento anterior: DM aciona em
         # qualquer mensagem, comentários por palavra contida, humano
@@ -247,11 +307,18 @@ class Config:
                 "Variáveis de ambiente obrigatórias não definidas: " + ", ".join(missing)
             )
         for text in (self.auto_message_texts + self.comment_auto_texts
-                     + self.auto_unknown_texts):
+                     + self.auto_unknown_texts
+                     + self.comment_dm_notice_texts):
             if len(text) > 150:
                 raise ConfigError(
                     "uma versão da mensagem automática tem mais de 150 "
                     "caracteres; cada versão é só texto, até 150."
+                )
+        for text in self.comment_dm_texts:
+            if len(text) > 1000:
+                raise ConfigError(
+                    "uma versão do DM dos comentários tem mais de 1000 "
+                    "caracteres; resuma o texto (link pode ir junto)."
                 )
         if not (0 < self.auto_message_delay_minutes <= 1440):
             raise ConfigError("AUTO_MESSAGE_DELAY_MINUTES deve ficar entre 0 e 1440.")

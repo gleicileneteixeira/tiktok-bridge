@@ -15,7 +15,8 @@ Regras de segurança do fluxo:
 - na primeira varredura, comentários antigos são marcados como vistos sem
   responder (senão a primeira ligada responderia comentário velho);
 - a ponte nunca envia nada que a agente não tenha digitado, e nunca toca
-  em curtir/seguir/postar.
+  em seguir/postar. Curtir só no fluxo comentário -> DM, se ela deixar
+  a opção ligada na tela (comentário da pessoa e a própria resposta).
 """
 
 import base64
@@ -263,6 +264,12 @@ class BridgeService:
         comment_auto_enabled = self.store.get_state("comment_auto_enabled")
         comment_keywords = self.store.get_state("comment_auto_keywords")
         comment_text = self.store.get_state("comment_auto_text")
+        comment_mode = self.store.get_state("comment_auto_mode")
+        comment_dm_text = self.store.get_state("comment_dm_text")
+        comment_dm_notice_text = self.store.get_state(
+            "comment_dm_notice_text")
+        comment_dm_fallback = self.store.get_state("comment_dm_fallback")
+        comment_like = self.store.get_state("comment_like_enabled")
         stored = {key: self.store.get_state(key) for key in (
             "auto_trigger_type", "auto_trigger_keywords",
             "auto_trigger_regex", "comment_trigger_type",
@@ -290,6 +297,12 @@ class BridgeService:
         comment_texts = parse_auto_message_texts(
             str(getattr(self.config, "comment_auto_text", "") or "")
             if comment_text is None else comment_text)
+        comment_dm_texts = parse_auto_message_texts(
+            str(getattr(self.config, "comment_dm_text", "") or "")
+            if comment_dm_text is None else comment_dm_text)
+        comment_dm_notice_texts = parse_auto_message_texts(
+            str(getattr(self.config, "comment_dm_notice_text", "") or "")
+            if comment_dm_notice_text is None else comment_dm_notice_text)
         from .triggers import normalize_trigger_type, parse_ignore_list
         def _flag(key, attr, default):
             if stored[key] is None:
@@ -318,7 +331,9 @@ class BridgeService:
         # apagando), o marcador impede o exemplo de ressuscitar.
         from .config import (
             DEFAULT_AUTO_MESSAGE_TEXTS, DEFAULT_AUTO_UNKNOWN_TEXTS,
-            DEFAULT_COMMENT_AUTO_KEYWORDS, DEFAULT_COMMENT_AUTO_TEXTS)
+            DEFAULT_COMMENT_AUTO_KEYWORDS, DEFAULT_COMMENT_AUTO_TEXTS,
+            DEFAULT_COMMENT_DM_NOTICE_TEXTS, DEFAULT_COMMENT_DM_TEXTS,
+            normalize_comment_auto_mode, normalize_comment_dm_fallback)
         def _display(effective, examples, marker):
             if effective:
                 return list(effective)
@@ -333,6 +348,12 @@ class BridgeService:
         comment_display = _display(
             comment_texts, DEFAULT_COMMENT_AUTO_TEXTS,
             "auto_example_comment_saved")
+        comment_dm_display = _display(
+            comment_dm_texts, DEFAULT_COMMENT_DM_TEXTS,
+            "auto_example_comment_dm_saved")
+        comment_dm_notice_display = _display(
+            comment_dm_notice_texts, DEFAULT_COMMENT_DM_NOTICE_TEXTS,
+            "auto_example_comment_dm_notice_saved")
         unknown_display = _display(
             unknown_texts, DEFAULT_AUTO_UNKNOWN_TEXTS,
             "auto_example_unknown_saved")
@@ -372,6 +393,25 @@ class BridgeService:
             "comment_auto_text": "\n".join(comment_texts),
             "comment_auto_texts": comment_texts,
             "comment_auto_display_text": "\n".join(comment_display),
+            # Modo comentário -> DM: padrão "comentario" preserva o
+            # comportamento atual; "dm" abre o DM pelo @ e só avisa
+            # no comentário depois do DM confirmado.
+            "comment_auto_mode": normalize_comment_auto_mode(
+                getattr(self.config, "comment_auto_mode", "comentario")
+                if comment_mode is None else comment_mode),
+            "comment_dm_text": "\n".join(comment_dm_texts),
+            "comment_dm_texts": comment_dm_texts,
+            "comment_dm_display_text": "\n".join(comment_dm_display),
+            "comment_dm_notice_text": "\n".join(comment_dm_notice_texts),
+            "comment_dm_notice_texts": comment_dm_notice_texts,
+            "comment_dm_notice_display_text": "\n".join(
+                comment_dm_notice_display),
+            "comment_dm_fallback": normalize_comment_dm_fallback(
+                getattr(self.config, "comment_dm_fallback", "nenhum")
+                if comment_dm_fallback is None else comment_dm_fallback),
+            "comment_like_enabled": (
+                bool(getattr(self.config, "comment_like_enabled", True))
+                if comment_like is None else comment_like == "1"),
             "comments_enabled": self.comments_enabled,
             "robot_enabled": self.robot_enabled(),
             # Gatilhos + tempo/filtros (DM e comentários).
@@ -463,6 +503,28 @@ class BridgeService:
         comment_texts = parse_auto_message_texts(
             current["comment_auto_text"]
             if comment_auto_text is None else comment_auto_text)
+        from .config import (
+            normalize_comment_auto_mode, normalize_comment_dm_fallback)
+        comment_mode = normalize_comment_auto_mode(
+            current["comment_auto_mode"]
+            if trigger_options.get("comment_auto_mode") is None
+            else trigger_options["comment_auto_mode"])
+        comment_dm_texts = parse_auto_message_texts(
+            current["comment_dm_text"]
+            if trigger_options.get("comment_dm_text") is None
+            else trigger_options["comment_dm_text"])
+        comment_dm_notice_texts = parse_auto_message_texts(
+            current["comment_dm_notice_text"]
+            if trigger_options.get("comment_dm_notice_text") is None
+            else trigger_options["comment_dm_notice_text"])
+        comment_dm_fallback = normalize_comment_dm_fallback(
+            current["comment_dm_fallback"]
+            if trigger_options.get("comment_dm_fallback") is None
+            else trigger_options["comment_dm_fallback"])
+        comment_like = (
+            current["comment_like_enabled"]
+            if trigger_options.get("comment_like_enabled") is None
+            else bool(trigger_options["comment_like_enabled"]))
         # Gatilhos/tempo/filtros: campo ausente mantém o atual.
         from .triggers import (
             normalize_trigger_type, parse_ignore_list, validate_regex)
@@ -496,13 +558,20 @@ class BridgeService:
                      "auto_keep_open"):
             value = trigger_options.get(name)
             flags[name] = current[name] if value is None else bool(value)
-        for text in texts + comment_texts + unknown_texts:
+        for text in (texts + comment_texts + unknown_texts
+                     + comment_dm_notice_texts):
             if len(text) > COMMENT_MAX_CHARS:
                 raise ValueError(
                     f"uma versão da mensagem automática tem {len(text)} "
                     f"caracteres; o máximo é {COMMENT_MAX_CHARS} por versão "
                     "(só texto, uma versão por linha)"
                 )
+        for text in comment_dm_texts:
+            if len(text) > 1000:
+                raise ValueError(
+                    f"uma versão do DM dos comentários tem {len(text)} "
+                    "caracteres; o máximo é 1000 por versão (o link "
+                    "pode ir junto, mas resuma o resto)")
         if auto_enabled and not texts:
             raise ValueError("escreva ao menos uma versão antes de ligar")
         if (auto_enabled and trigger_type not in ("todas", "regex")
@@ -519,10 +588,25 @@ class BridgeService:
             raise ValueError(
                 "escreva ao menos uma palavra-chave para a automática "
                 "de comentários")
-        if comment_enabled and not comment_texts:
+        if comment_enabled and comment_mode == "comentario" \
+                and not comment_texts:
             raise ValueError(
                 "escreva ao menos uma resposta para a automática "
                 "de comentários")
+        if comment_enabled and comment_mode == "dm":
+            if not comment_dm_texts:
+                raise ValueError(
+                    "escreva ao menos uma versão da mensagem que vai "
+                    "no DM da pessoa que comentou")
+            if not comment_dm_notice_texts:
+                raise ValueError(
+                    "escreva ao menos uma versão do aviso no "
+                    "comentário (ele só sai depois do DM enviado)")
+            if comment_dm_fallback == "comentario_whatsapp" \
+                    and not comment_texts:
+                raise ValueError(
+                    "para o plano B no comentário, escreva ao menos "
+                    "uma resposta chamando para o WhatsApp")
         try:
             delay = float(current["auto_message_delay_minutes"]
                           if auto_delay_minutes is None else auto_delay_minutes)
@@ -553,6 +637,14 @@ class BridgeService:
             "comment_auto_enabled", "1" if comment_enabled else "0")
         self.store.set_state("comment_auto_keywords", "\n".join(keywords))
         self.store.set_state("comment_auto_text", "\n".join(comment_texts))
+        self.store.set_state("comment_auto_mode", comment_mode)
+        self.store.set_state(
+            "comment_dm_text", "\n".join(comment_dm_texts))
+        self.store.set_state(
+            "comment_dm_notice_text", "\n".join(comment_dm_notice_texts))
+        self.store.set_state("comment_dm_fallback", comment_dm_fallback)
+        self.store.set_state(
+            "comment_like_enabled", "1" if comment_like else "0")
         self.store.set_state("auto_trigger_type", trigger_type)
         self.store.set_state(
             "auto_trigger_keywords", "\n".join(trigger_keywords))
@@ -578,6 +670,11 @@ class BridgeService:
                 "auto_example_comment_keywords_saved", "1")
         if comment_auto_text is not None:
             self.store.set_state("auto_example_comment_saved", "1")
+        if trigger_options.get("comment_dm_text") is not None:
+            self.store.set_state("auto_example_comment_dm_saved", "1")
+        if trigger_options.get("comment_dm_notice_text") is not None:
+            self.store.set_state(
+                "auto_example_comment_dm_notice_saved", "1")
         if trigger_options.get("auto_unknown_text") is not None:
             self.store.set_state("auto_example_unknown_saved", "1")
         # Ligou/desligou comentários no painel: acorda a varredura já.
@@ -1900,17 +1997,37 @@ class BridgeService:
             if fresh:
                 return None
         nickname = str(comment.get("author_nickname") or "").strip()
-        rendered = []
-        for version in versions:
-            candidate = (version.replace("{usuario}", f"@{username}" if username else "")
-                         .replace("{nome}", nickname or username).strip())
-            if username and f"@{username}" not in candidate:
-                marked = f"@{username} {candidate}"
-                if len(marked) <= COMMENT_MAX_CHARS:
-                    candidate = marked
-            if candidate and len(candidate) <= COMMENT_MAX_CHARS:
-                rendered.append(candidate)
-        if not rendered:
+        def _render(version_list, max_chars, mark):
+            out = []
+            for version in version_list:
+                candidate = (
+                    version.replace(
+                        "{usuario}", f"@{username}" if username else "")
+                    .replace("{nome}", nickname or username).strip())
+                if mark and username and f"@{username}" not in candidate:
+                    marked = f"@{username} {candidate}"
+                    if len(marked) <= max_chars:
+                        candidate = marked
+                if candidate and len(candidate) <= max_chars:
+                    out.append(candidate)
+            return out
+        # Modo DM só para quem pediu (gatilho casou) e com @ certo:
+        # "não entendi" e comentário próprio nunca viram DM frio.
+        mode = settings.get("comment_auto_mode") or "comentario"
+        if kind != "automatica" or own:
+            mode = "comentario"
+        rendered = _render(versions, COMMENT_MAX_CHARS, mark=True)
+        dm_rendered = _render(
+            settings.get("comment_dm_texts") or [], 1000, mark=False)
+        notice_rendered = _render(
+            settings.get("comment_dm_notice_texts") or [],
+            COMMENT_MAX_CHARS, mark=True)
+        if mode == "dm" and (not dm_rendered or not notice_rendered):
+            self.note(
+                "Automática comentário->DM NÃO enviada: falta texto "
+                "do DM ou do aviso que caiba no limite")
+            return None
+        if mode == "comentario" and not rendered:
             self.note(
                 "Automática de comentário NÃO enviada: nenhuma versão "
                 f"cabe em {COMMENT_MAX_CHARS} caracteres marcando a pessoa")
@@ -1918,10 +2035,50 @@ class BridgeService:
         return {
             "comment_id": comment_id, "post_id": post_id,
             "username": username, "keyword": keyword, "kind": kind,
-            "reply": random.choice(rendered),
+            "mode": mode,
+            "reply": random.choice(rendered) if rendered else "",
+            "dm_text": random.choice(dm_rendered) if dm_rendered else "",
+            "notice": (random.choice(notice_rendered)
+                       if notice_rendered else ""),
             "claim_key": claim_key, "person_key": person_key,
             "settings": settings,
         }
+
+    @staticmethod
+    def _result_id(result, *keys):
+        """ID de uma resposta do TikSocket, em qualquer embrulho."""
+        if not isinstance(result, dict):
+            return ""
+        for key in keys:
+            value = result.get(key)
+            if value not in (None, ""):
+                return str(value)
+        for nest in ("comment", "message", "result", "item", "data"):
+            inner = result.get(nest)
+            if isinstance(inner, dict):
+                found = BridgeService._result_id(inner, *keys)
+                if found:
+                    return found
+        return ""
+
+    def _like_comment_best_effort(self, plan, comment_id, what):
+        """Curte sem travar o fluxo: falha vira evento visível."""
+        if not comment_id:
+            self.note(
+                f"Não curti {what}: o TikTok não devolveu o ID "
+                "desse comentário")
+            return False
+        try:
+            self.tiktok.like_comment(plan["post_id"], comment_id)
+            self.note(f"Curti {what} (comentário {comment_id})")
+            return True
+        except Exception as exc:  # noqa: BLE001 - não trava DM/aviso
+            self.note(
+                f"Não consegui curtir {what} "
+                f"(comentário {comment_id}): "
+                f"{self._friendly_error(exc)}")
+            self._guard_logged_out(exc, "ponte-comentario-curtida")
+            return False
 
     def _send_comment_auto(self, plan):
         settings = plan["settings"]
@@ -1930,22 +2087,137 @@ class BridgeService:
         self.store.set_state(plan["person_key"], str(time.time()))
         wait = float(settings.get("auto_debounce_seconds") or 0) + min(
             float(settings.get("auto_typing_delay_ms") or 0), 10000) / 1000.0
+        def _close_if_needed():
+            if not settings.get("auto_keep_open", True):
+                self.store.set_state(
+                    "comment_auto_closed:"
+                    f"{plan['username'].lower() or plan['comment_id']}",
+                    str(time.time()))
+        def _reply_and_like(text, what):
+            result = self.tiktok.reply_comment(
+                plan["post_id"], plan["comment_id"], text)
+            self.counters["enviada"] += 1
+            self.last_send_at = self._now()
+            if settings.get("comment_like_enabled", True):
+                own_id = self._result_id(
+                    result, "id", "comment_id", "cid")
+                self._like_comment_best_effort(
+                    plan, own_id, "minha própria resposta")
+            return result
         def _do_send():
             self._send_begin()
             try:
-                self.tiktok.reply_comment(
-                    plan["post_id"], plan["comment_id"], plan["reply"])
-                self.counters["enviada"] += 1
-                self.last_send_at = self._now()
-                if not settings.get("auto_keep_open", True):
-                    self.store.set_state(
-                        "comment_auto_closed:"
-                        f"{plan['username'].lower() or plan['comment_id']}",
-                        str(time.time()))
+                if plan.get("mode") != "dm":
+                    self.tiktok.reply_comment(
+                        plan["post_id"], plan["comment_id"], plan["reply"])
+                    self.counters["enviada"] += 1
+                    self.last_send_at = self._now()
+                    _close_if_needed()
+                    self.note(
+                        "Automática de comentário enviada direto no TikTok "
+                        f"(gatilho '{plan['keyword']}', comentário "
+                        f"{plan['comment_id']}, sem conversa no ATTO)")
+                    return
+                # Fluxo comentário -> DM. Ordem obrigatória:
+                # curtir a pessoa (sem travar) -> DM pelo @ ->
+                # só com DM confirmado, aviso no comentário ->
+                # curtir a própria resposta. Nada vai para o ATTO.
+                if settings.get("comment_like_enabled", True):
+                    self._like_comment_best_effort(
+                        plan, plan["comment_id"],
+                        f"o comentário de @{plan['username']}")
+                dm_error = None
+                if not plan["username"]:
+                    dm_error = ValueError(
+                        "comentário sem @ da pessoa; sem certeza do "
+                        "destinatário, o DM não foi enviado")
+                else:
+                    try:
+                        # client_id estável por comentário: retry/
+                        # reinício nunca manda o DM duas vezes.
+                        result = self.tiktok.start_chat(
+                            plan["username"], plan["dm_text"],
+                            client_id=(
+                                f"comment-dm-{plan['comment_id']}")[:64])
+                        # Sem erro = bolha conferida pelo TikSocket
+                        # (pending = bolha apareceu, confirmação do
+                        # servidor pendente, igual ao envio atual).
+                        # Resposta vazia/sem ID é incerta: não dizer
+                        # "te enviei" sem prova.
+                        proof = self._result_id(
+                            result, "id", "message_id", "chat_id",
+                            "conversation_id")
+                        pending = bool(
+                            isinstance(result, dict)
+                            and (result.get("pending")
+                                 or (isinstance(result.get("message"), dict)
+                                     and result["message"].get("pending"))))
+                        if not proof and not pending:
+                            raise ValueError(
+                                "o TikTok não confirmou o DM "
+                                "(sem ID da mensagem/conversa)")
+                        self.counters["enviada"] += 1
+                        self.last_send_at = self._now()
+                        self.note(
+                            "DM enviado para quem comentou "
+                            f"(@{plan['username']}, gatilho "
+                            f"'{plan['keyword']}', comentário "
+                            f"{plan['comment_id']}"
+                            + (", bolha apareceu; confirmação do "
+                               "servidor pendente" if pending else "")
+                            + "; sem conversa no ATTO)")
+                    except Exception as exc:  # noqa: BLE001
+                        dm_error = exc
+                if dm_error is not None:
+                    self.counters["erro"] += 1
+                    self.last_error = str(dm_error)
+                    self.note(
+                        "DM para quem comentou NÃO enviado "
+                        f"(@{plan['username'] or '?'}, comentário "
+                        f"{plan['comment_id']}): "
+                        f"{self._friendly_error(dm_error)} — aviso "
+                        "'te enviei no DM' NÃO foi postado")
+                    self._guard_logged_out(
+                        dm_error, "ponte-comentario-dm")
+                    if settings.get("comment_dm_fallback") == \
+                            "comentario_whatsapp" and plan["reply"]:
+                        try:
+                            _reply_and_like(
+                                plan["reply"],
+                                "plano B no comentário")
+                            _close_if_needed()
+                            self.note(
+                                "Plano B enviado no comentário "
+                                "chamando para o WhatsApp "
+                                f"(comentário {plan['comment_id']})")
+                        except Exception as exc:  # noqa: BLE001
+                            self.counters["erro"] += 1
+                            self.last_error = str(exc)
+                            self.note(
+                                "Plano B no comentário também NÃO "
+                                f"enviado (comentário "
+                                f"{plan['comment_id']}): "
+                                f"{self._friendly_error(exc)}")
+                            self._guard_logged_out(
+                                exc, "ponte-comentario-auto")
+                    return
+                # DM confirmado: agora sim o aviso no comentário.
+                try:
+                    _reply_and_like(plan["notice"], "aviso no comentário")
+                except Exception as exc:  # noqa: BLE001
+                    self.counters["erro"] += 1
+                    self.last_error = str(exc)
+                    self.note(
+                        "DM enviado, mas o aviso no comentário NÃO "
+                        f"saiu (comentário {plan['comment_id']}): "
+                        f"{self._friendly_error(exc)} — não vou "
+                        "reenviar o DM para não duplicar")
+                    self._guard_logged_out(exc, "ponte-comentario-auto")
+                    return
+                _close_if_needed()
                 self.note(
-                    "Automática de comentário enviada direto no TikTok "
-                    f"(gatilho '{plan['keyword']}', comentário "
-                    f"{plan['comment_id']}, sem conversa no ATTO)")
+                    "Aviso 'te enviei no DM' postado no comentário "
+                    f"{plan['comment_id']} (sem conversa no ATTO)")
             except Exception as exc:  # noqa: BLE001 - falha visível, sem retry
                 self.counters["erro"] += 1
                 self.last_error = str(exc)

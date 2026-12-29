@@ -212,6 +212,34 @@ class TikSocketClient:
                 raise TikSocketError(0, "timeout", "envio demorou demais e o resultado é incerto") from exc
             raise
 
+    def start_chat(self, username, text, client_id):
+        """Abre conversa pelo @ (perfil) e envia a primeira DM.
+
+        Endpoint real do TikSocket: POST /api/accounts/{name}/chats
+        com {"username", "text", "client_id"} ("Start a chat or send
+        a message request"). Mesmo client_id nunca envia duas vezes
+        e a bolha é conferida igual ao envio em conversa existente.
+        Timeout = resultado incerto: nunca repetir às cegas.
+        """
+        username = str(username or "").strip().lstrip("@")
+        if not username:
+            raise TikSocketError(400, "bad_input", "give a TikTok username")
+        try:
+            return self._request(
+                "POST", self._account_path("/chats"),
+                {"username": username, "text": text,
+                 "client_id": str(client_id)[:64]},
+                timeout=SEND_TIMEOUT_SECONDS,
+            )
+        except (TimeoutError, socket.timeout, urllib.error.URLError) as exc:
+            reason = getattr(exc, "reason", exc)
+            if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason).lower():
+                raise TikSocketError(
+                    0, "timeout",
+                    "envio do DM demorou demais e o resultado é incerto",
+                ) from exc
+            raise
+
     def notifications(self, kind="comment", count=30):
         query = urllib.parse.urlencode({"count": count, "kind": kind})
         data = self._request("GET", self._account_path(f"/notifications?{query}"))
@@ -238,6 +266,19 @@ class TikSocketClient:
             "POST",
             self._account_path("/post/reply"),
             {"post": post_ref, "comment_id": str(comment_id), "text": text},
+            timeout=SEND_TIMEOUT_SECONDS,
+        )
+
+    def like_comment(self, post_ref, comment_id):
+        """Curte um comentário (ação real do TikSocket).
+
+        POST /api/accounts/{name}/post/like-comment com
+        {"post", "comment_id"} — mesma família de reply/delete.
+        """
+        return self._request(
+            "POST",
+            self._account_path("/post/like-comment"),
+            {"post": post_ref, "comment_id": str(comment_id)},
             timeout=SEND_TIMEOUT_SECONDS,
         )
 

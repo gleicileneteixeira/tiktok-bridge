@@ -1584,7 +1584,20 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "Fluxo/Automação <strong>liga a varredura na hora</strong>; a "
          "primeira leitura só marca os comentários antigos como vistos "
          "(não responde comentário velho) e depois confere a cada "
-         "5 minutos.</p>"),
+         "5 minutos.</p>"
+         "<p>Você escolhe o jeito: <strong>responder no comentário</strong> "
+         "ou <strong>enviar no DM e avisar no comentário</strong>. No "
+         "segundo, ele abre o DM da pessoa pelo @, envia sua mensagem "
+         "(pode colar seu link nela) e <strong>só depois do DM "
+         "confirmado</strong> posta o aviso no comentário; se o DM "
+         "falhar, ele não diz que enviou — registra a falha e segue o "
+         "plano B que você escolheu. Com a opção ligada, ele também "
+         "curte o comentário da pessoa e a própria resposta.</p>"
+         "<p><strong>Aviso honesto:</strong> DM de quem ainda não é "
+         "seu contato pode cair em <strong>solicitações</strong> ou "
+         "ser bloqueado pela privacidade da pessoa, e link pode ser "
+         "filtrado pelo TikTok. Por isso o aviso no comentário também "
+         "chama para o WhatsApp.</p>"),
         ("repetidas", "Mensagem antiga não volta como nova",
          "<p>Cada mensagem tem um ID guardado para sempre num banquinho "
          "interno do robô (sem precisar de outro banco). Se o TikTok "
@@ -1667,7 +1680,9 @@ def render_caixinha_page(params, service=None, ui=None):
         from .config import (DEFAULT_AUTO_MESSAGE_TEXTS,
                              DEFAULT_AUTO_UNKNOWN_TEXTS,
                              DEFAULT_COMMENT_AUTO_KEYWORDS,
-                             DEFAULT_COMMENT_AUTO_TEXTS)
+                             DEFAULT_COMMENT_AUTO_TEXTS,
+                             DEFAULT_COMMENT_DM_NOTICE_TEXTS,
+                             DEFAULT_COMMENT_DM_TEXTS)
         settings = {
         "enter_to_send": True, "auto_message_enabled": False,
         "auto_message_text": "", "auto_message_delay_minutes": 5,
@@ -1687,6 +1702,12 @@ def render_caixinha_page(params, service=None, ui=None):
         "comment_auto_keywords_display_text": "\n".join(
             DEFAULT_COMMENT_AUTO_KEYWORDS),
         "comment_auto_display_text": "\n".join(DEFAULT_COMMENT_AUTO_TEXTS),
+        "comment_auto_mode": "comentario", "comment_dm_text": "",
+        "comment_dm_notice_text": "", "comment_dm_fallback": "nenhum",
+        "comment_like_enabled": True,
+        "comment_dm_display_text": "\n".join(DEFAULT_COMMENT_DM_TEXTS),
+        "comment_dm_notice_display_text": "\n".join(
+            DEFAULT_COMMENT_DM_NOTICE_TEXTS),
         "auto_unknown_display_text": "\n".join(DEFAULT_AUTO_UNKNOWN_TEXTS),
         }
     enter_to_send = bool(settings.get("enter_to_send", True))
@@ -2034,6 +2055,106 @@ def render_caixinha_page(params, service=None, ui=None):
                 + (_example_note if not settings.get("comment_auto_text")
                    else "")
             )
+            _cm_mode = settings.get("comment_auto_mode") or "comentario"
+            _cm_fallback = settings.get("comment_dm_fallback") or "nenhum"
+            parts.append(
+                "<div>Quando a palavra-chave casar:<br>"
+                "<label><input type='radio' name='comment_auto_mode' "
+                "value='comentario'"
+                + (" checked" if _cm_mode != "dm" else "")
+                + "> Responder no comentário</label><br>"
+                "<label><input type='radio' name='comment_auto_mode' "
+                "value='dm'"
+                + (" checked" if _cm_mode == "dm" else "")
+                + "> Enviar no DM e avisar no comentário</label>"
+                + _help_html(
+                    "Responder no comentário ou enviar no DM",
+                    "<code>Responder no comentário</code> é o jeito atual: "
+                    "a resposta acima vai no comentário. "
+                    "<code>Enviar no DM</code>: ele abre o DM da pessoa "
+                    "pelo @ dela, envia a mensagem do DM abaixo (cole seu "
+                    "link nela se quiser) e <strong>só depois do DM "
+                    "confirmado</strong> posta o aviso no comentário. Se "
+                    "o DM falhar, ele não diz que enviou: registra a "
+                    "falha e segue o plano B escolhido. Nada aparece "
+                    "no ATTO.")
+                + "</div>"
+                "<div class='banner err'>Aviso: DM de quem ainda não é "
+                "seu contato pode cair em <strong>solicitações</strong> "
+                "ou ser bloqueado pela privacidade da pessoa, e link "
+                "pode ser filtrado pelo TikTok. Por isso o aviso no "
+                "comentário também chama para o WhatsApp.</div>")
+            parts.append(
+                "<label>Mensagem que vai no DM da pessoa (uma versão "
+                "por linha, até 1000 caracteres; {nome} vira o nome e "
+                "{usuario} o @; cole seu link aqui se quiser)"
+                "<textarea name='comment_dm_text' rows='4' "
+                "placeholder='Oi! Vi seu comentário e te chamei aqui "
+                "para te explicar melhor.'>"
+                f"{_esc(settings.get('comment_dm_display_text') or settings.get('comment_dm_text') or '')}"
+                "</textarea></label>"
+                + _help_html(
+                    "Mensagem do DM (comentário vira DM)",
+                    "É a mensagem que a pessoa recebe no DM dela. Uma "
+                    "versão por linha; sorteia uma a cada envio. Exemplo: "
+                    "<code>Oi, {nome}! Vi seu comentário...</code> sai "
+                    "com o nome dela. Pode colar seu link no texto.")
+                + (_example_note if not settings.get("comment_dm_text")
+                   else ""))
+            parts.append(
+                "<label>Aviso no comentário depois do DM (uma versão "
+                f"por linha, até {COMMENT_MAX_CHARS} caracteres; "
+                "{usuario} vira o @ da pessoa)"
+                "<textarea name='comment_dm_notice_text' rows='3' "
+                "placeholder='Te enviei no DM. Qualquer coisa, me "
+                "chama no WhatsApp 31 99177-7947.'>"
+                f"{_esc(settings.get('comment_dm_notice_display_text') or settings.get('comment_dm_notice_text') or '')}"
+                "</textarea></label>"
+                + _help_html(
+                    "Aviso no comentário",
+                    "Só é postado <strong>depois</strong> que o DM é "
+                    "confirmado. Se o DM falhar ou for bloqueado, este "
+                    "aviso não sai, para não dizer que enviou sem ter "
+                    "enviado.")
+                + (_example_note
+                   if not settings.get("comment_dm_notice_text") else ""))
+            parts.append(
+                "<div>Se o DM falhar ou for bloqueado:<br>"
+                "<label><input type='radio' name='comment_dm_fallback' "
+                "value='nenhum'"
+                + (" checked" if _cm_fallback != "comentario_whatsapp"
+                   else "")
+                + "> Não responder o comentário (só registrar a falha "
+                "nos eventos)</label><br>"
+                "<label><input type='radio' name='comment_dm_fallback' "
+                "value='comentario_whatsapp'"
+                + (" checked" if _cm_fallback == "comentario_whatsapp"
+                   else "")
+                + "> Responder no comentário chamando para o WhatsApp "
+                "(usa a “Resposta no comentário” acima)</label>"
+                + _help_html(
+                    "Plano B se o DM falhar",
+                    "DM pode cair em solicitações, ser bloqueado pela "
+                    "privacidade da pessoa ou o link ser filtrado. "
+                    "<code>Não responder</code> é o padrão seguro: só "
+                    "fica o registro da falha. <code>Responder no "
+                    "comentário</code> usa o texto da resposta acima "
+                    "chamando para o WhatsApp.")
+                + "</div>")
+            parts.append(
+                "<label><input type='checkbox' "
+                "name='comment_like_enabled' value='1'"
+                + (" checked" if settings.get("comment_like_enabled", True)
+                   else "")
+                + "> No envio para o DM, curtir o comentário da pessoa "
+                "e a minha própria resposta (engajamento)</label>"
+                + _help_html(
+                    "Curtir comentário e resposta",
+                    "Vale só no jeito <code>Enviar no DM</code>: curte "
+                    "o comentário de quem pediu e depois a resposta do "
+                    "robô. Se uma curtida falhar, fica registrada nos "
+                    "eventos e não trava o DM nem o aviso. Desmarque "
+                    "para não curtir nada."))
             def _trigger_select(name, current):
                 options = (
                     ("todas", "Todas — qualquer mensagem aciona"),

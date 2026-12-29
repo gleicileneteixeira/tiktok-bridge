@@ -129,20 +129,25 @@ CREATE TABLE IF NOT EXISTS comment_inbox (
 );
 CREATE INDEX IF NOT EXISTS idx_comment_inbox_state
     ON comment_inbox (state, has_trigger, first_seen_at);
--- Saídas que falharam no TikTok e serão tentadas de novo sozinhas.
--- Guardadas no banquinho para atravessar reinício; usam o mesmo
--- client_id da mensagem do ATTO (o TikSocket deduplica por ele).
-CREATE TABLE IF NOT EXISTS outbound_retry (
-    message_id INTEGER PRIMARY KEY,
-    display_id INTEGER,
+-- Fila persistente de reenvio seguro (2026-12-29): só falha CERTA
+-- de não envio (502/503 antes de confirmar bolha, 404 sem digitar)
+-- entra aqui, com o mesmo client_id (TikSocket deduplica). Timeout/
+-- incerto NUNCA entra: repetir poderia duplicar para a pessoa.
+CREATE TABLE IF NOT EXISTS outbound_retry_queue (
+    client_id TEXT PRIMARY KEY,
+    display_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
     chat_id TEXT NOT NULL DEFAULT '',
     content TEXT NOT NULL DEFAULT '',
-    client_id TEXT NOT NULL DEFAULT '',
     attempts INTEGER NOT NULL DEFAULT 0,
-    next_try_at REAL NOT NULL,
+    next_retry_at REAL NOT NULL,
     last_error TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
+    state TEXT NOT NULL DEFAULT 'pending',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_outbound_retry_due
+    ON outbound_retry_queue (state, next_retry_at);
 """
 
 # Tabelas do alicerce multi-conta/multi-conexão (API + painel).
@@ -623,55 +628,82 @@ class Store:
             self._conn.commit()
             return cursor.rowcount > 0
 
-    # -- reenvio automático de saída falha -------------------------------
+    # -- fila de reenvio seguro ----------------------------------------
 
-    def save_outbound_retry(self, message_id, display_id, chat_id, content,
-                            client_id, next_try_at, last_error=""):
-        if not isinstance(message_id, int):
+    _RETRY_KEYS = ("client_id", "display_id", "message_id", "chat_id",
+                   "content", "attempts", "next_retry_at", "last_error",
+                   "state", "created_at", "updated_at")
+
+    def enqueue_send_retry(self, client_id, display_id, message_id,
+                           chat_id, content, error="", delay=60.0,
+                           now=None):
+        """Enfileira (ou atualiza) reenvio; client_id é a chave.
+
+        Mesmo client_id nunca vira duas filas: é a idempotência que
+        o TikSocket usa para não digitar duas vezes.
+        """
+        if not client_id or not isinstance(message_id, int):
             return False
+        now = time.time() if now is None else float(now)
         with self._lock:
             self._conn.execute(
-                "INSERT INTO outbound_retry"
-                " (message_id, display_id, chat_id, content, client_id,"
-                "  attempts, next_try_at, last_error, created_at)"
-                " VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)"
-                " ON CONFLICT(message_id) DO UPDATE SET"
+                "INSERT INTO outbound_retry_queue"
+                " (client_id, display_id, message_id, chat_id, content,"
+                "  attempts, next_retry_at, last_error, state,"
+                "  created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 0, ?, ?, 'pending', ?, ?)"
+                " ON CONFLICT(client_id) DO UPDATE SET"
                 "  chat_id = excluded.chat_id,"
-                "  next_try_at = excluded.next_try_at,"
-                "  last_error = excluded.last_error",
-                (message_id, display_id, str(chat_id or ""), content,
-                 str(client_id or ""), float(next_try_at), str(last_error or ""),
-                 _now()))
+                "  content = excluded.content,"
+                "  next_retry_at = excluded.next_retry_at,"
+                "  last_error = excluded.last_error,"
+                "  state = 'pending', updated_at = excluded.updated_at",
+                (str(client_id), display_id, message_id,
+                 str(chat_id or ""), str(content or ""),
+                 now + float(delay), str(error or ""), now, now))
             self._conn.commit()
             return True
 
-    def due_outbound_retries(self, now=None, limit=5):
-        now = time.time() if now is None else now
+    def due_send_retries(self, now=None, limit=5):
+        now = time.time() if now is None else float(now)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT message_id, display_id, chat_id, content, client_id,"
-                " attempts, next_try_at, last_error FROM outbound_retry"
-                " WHERE next_try_at <= ? ORDER BY next_try_at LIMIT ?",
-                (float(now), int(limit))).fetchall()
-        return [dict(zip((
-            "message_id", "display_id", "chat_id", "content", "client_id",
-            "attempts", "next_try_at", "last_error"), row)) for row in rows]
+                "SELECT client_id, display_id, message_id, chat_id,"
+                " content, attempts, next_retry_at, last_error, state,"
+                " created_at, updated_at FROM outbound_retry_queue"
+                " WHERE state = 'pending' AND next_retry_at <= ?"
+                " ORDER BY next_retry_at LIMIT ?",
+                (now, max(1, int(limit)))).fetchall()
+        return [dict(zip(self._RETRY_KEYS, row)) for row in rows]
 
-    def reschedule_outbound_retry(self, message_id, attempts, next_try_at,
-                                  last_error=""):
+    def get_send_retry(self, client_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT client_id, display_id, message_id, chat_id,"
+                " content, attempts, next_retry_at, last_error, state,"
+                " created_at, updated_at FROM outbound_retry_queue"
+                " WHERE client_id = ?", (str(client_id),)).fetchone()
+        return dict(zip(self._RETRY_KEYS, row)) if row else None
+
+    def update_send_retry(self, client_id, attempts, next_retry_at,
+                          error="", state="pending", chat_id=None,
+                          now=None):
+        now = time.time() if now is None else float(now)
         with self._lock:
             self._conn.execute(
-                "UPDATE outbound_retry SET attempts = ?, next_try_at = ?,"
-                " last_error = ? WHERE message_id = ?",
-                (int(attempts), float(next_try_at), str(last_error or ""),
-                 message_id))
+                "UPDATE outbound_retry_queue SET attempts = ?,"
+                " next_retry_at = ?, last_error = ?, state = ?,"
+                " chat_id = CASE WHEN ? IS NULL THEN chat_id ELSE ? END,"
+                " updated_at = ? WHERE client_id = ?",
+                (int(attempts), float(next_retry_at), str(error or ""),
+                 state, chat_id, chat_id, now, str(client_id)))
             self._conn.commit()
 
-    def remove_outbound_retry(self, message_id):
+    def finish_send_retry(self, client_id):
         with self._lock:
             self._conn.execute(
-                "DELETE FROM outbound_retry WHERE message_id = ?",
-                (message_id,))
+                "DELETE FROM outbound_retry_queue WHERE client_id = ?",
+                (str(client_id),))
             self._conn.commit()
 
     # -- caixa de comentários (aba sempre viva + backlog) ---------------

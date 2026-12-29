@@ -2351,6 +2351,12 @@ def render_caixinha_page(params, service=None, ui=None):
                 "<div class='banner err'>Aviso: aceitar todas também "
                 "deixa <strong>spam</strong> entrar no ATTO. Desmarque "
                 "para voltar a aceitar na mão no TikTok.</div>")
+            if settings.get("requests_unavailable"):
+                parts.append(
+                    "<div class='banner err'><strong>Solicitações "
+                    "indisponíveis agora:</strong> "
+                    + _esc(settings["requests_unavailable"])
+                    + "</div>")
             parts.append("<h3>Automática no DM" + _help_html(
                 "Automática no DM",
                 "Se a pessoa mandar DM e ninguém responder dentro do prazo, "

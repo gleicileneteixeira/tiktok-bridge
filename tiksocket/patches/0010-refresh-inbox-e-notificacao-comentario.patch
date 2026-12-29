@@ -1,0 +1,67 @@
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+index b6fc944..cb329f9 100644
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -49,6 +49,11 @@ SENT_TTL = 6 * 3600
+ # safely with the same client_id. Aligned with the bridge send
+ # timeout of 90 s: 25 queue + ~20 open/editor/Enter + 12 bubble.
+ SEND_QUEUE_TIMEOUT = 25.0
++# A inbox aberta nunca recarregava sozinha: _open_inbox() sem fresh
++# nao navega se ja esta em /messages, e o DOM velho escondia DM nova
++# ate alguem abrir a aba (DMs travavam sem refresh). Recarrega a
++# lista no maximo a cada INBOX_REFRESH_SECONDS, nunca durante envio.
++INBOX_REFRESH_SECONDS = 50.0
+ 
+ 
+ class SendPriority:
+@@ -110,6 +115,8 @@ class Messenger:
+         self.inbox_url = INBOX_URLS[0]
+         self.listener: asyncio.Task | None = None
+ 
++        self._inbox_loaded_at = 0.0
++
+     @property
+     def me(self) -> str:
+         return (self.auth.load_profile().get("username") or "").lower()
+@@ -134,8 +141,14 @@ class Messenger:
+         delay = 2
+         for attempt in range(TRIES):
+             try:
+-                if fresh or attempt or "/messages" not in page.url:
++                stale = (time.monotonic() - self._inbox_loaded_at
++                         >= INBOX_REFRESH_SECONDS)
++                # Refresh periodico da lista, nunca durante envio:
++                # recarregar no meio de um envio disputaria a tela.
++                refresh = stale and SEND_PRIORITY._senders == 0
++                if fresh or attempt or refresh or "/messages" not in page.url:
+                     await page.goto(self.inbox_url, wait_until="domcontentloaded", timeout=60000)
++                    self._inbox_loaded_at = time.monotonic()
+                 await self._ready()
+                 return
+             except TikSocketError:
+diff --git a/src/tiksocket/models.py b/src/tiksocket/models.py
+index 396cc2f..7ac51c9 100644
+--- a/src/tiksocket/models.py
++++ b/src/tiksocket/models.py
+@@ -212,6 +212,7 @@ class Notice:
+     users: list[str] = field(default_factory=list)
+     post_id: str = ""
+     text: str = ""
++    comment_id: str = ""
+ 
+     def to_dict(self) -> dict:
+         return asdict(self)
+diff --git a/src/tiksocket/webparse.py b/src/tiksocket/webparse.py
+index e74b92c..bd84d06 100644
+--- a/src/tiksocket/webparse.py
++++ b/src/tiksocket/webparse.py
+@@ -279,7 +279,8 @@ def notice_from(raw: dict) -> Notice:
+     text = str(body.get("content") or (comment.get("text") if isinstance(comment, dict) else "") or body.get("title") or "")
+     return Notice(id=str(raw.get("nid_str") or raw.get("nid") or ""), kind=kind, type_id=kind_id,
+                   created=num(raw.get("create_time")), read=bool(raw.get("has_read")), users=[n for n in names if n],
+-                  post_id=str(aweme.get("aweme_id") or "") if isinstance(aweme, dict) else "", text=text)
++                  post_id=str(aweme.get("aweme_id") or "") if isinstance(aweme, dict) else "", text=text,
++                  comment_id=str(comment.get("cid") or "") if isinstance(comment, dict) else "")
+ 
+ 
+ def follow_state(label: str) -> str:

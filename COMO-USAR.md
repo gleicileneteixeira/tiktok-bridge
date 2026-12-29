@@ -72,7 +72,10 @@ aparecem depois, quando reconectar.
   rodadas pequenas, e a mensagem cai no Chatwoot sem duplicar. Dá
   para desligar em **Fluxo/Automação** no painel do robô. Aviso:
   aceitar todas também deixa spam entrar. Só solicitação de
-  mensagem — login e segurança ele nunca aceita.
+  mensagem — login e segurança ele nunca aceita. Se o TikTok web
+  da conta não mostrar a entrada de solicitações, o painel avisa
+  que não está disponível nesta versão/conta, em vez de fingir que
+  aceitou; aí é aceitar na mão no TikTok.
 - **Visto (tique):** depois que sua resposta entrega, ela fica
   aguardando visto. O visto aparece quando a pessoa responder na
   conversa ou quando o TikTok mostrar o **"Visto" escrito** na
@@ -84,6 +87,19 @@ aparecem depois, quando reconectar.
   falta do visto não prova que ela não leu, e o robô não inventa
   visto sem prova. A vigia pode ser desligada com
   `SEEN_WATCH_ENABLED=false`.
+- **PC desligado à noite:** o robô guarda o último sinal de vida.
+  Ao religar, o que chegou enquanto estava fora (até 7 dias para
+  trás) entra no ATTO mesmo com mais de 24 horas; anterior a isso
+  continua antigo segurado. Conversa lida no celular também é
+  conferida quando a prévia muda.
+- **Reenvio automático seguro:** se o envio falhar com certeza de
+  que não foi (erro do robô antes de confirmar), ele tenta de novo
+  sozinho em alguns minutos, sem duplicar. Se o resultado for
+  incerto (demorou demais), ele NÃO repete: avisa para conferir a
+  conversa antes de reenviar na mão.
+- **Comentário pela notificação:** se a leitura dos comentários do
+  vídeo voltar vazia, o robô registra o comentário pela notificação
+  do TikTok como aguardando, em vez de mostrar zero.
 - **Mensagem antiga não volta como nova:** o robô guarda a data/hora
   da última mensagem conhecida de cada conversa e só entrega como
   nova a próxima depois dela. Antiga aparecendo hoje (inclusive de

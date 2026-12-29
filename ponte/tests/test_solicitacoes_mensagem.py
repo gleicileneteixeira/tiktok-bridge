@@ -126,14 +126,19 @@ class TestSolicitacoes(unittest.TestCase):
         self.assertEqual(service.accept_message_requests_once(), 0)
         tiktok.accept_request.assert_not_called()
 
-    def test_sem_solicitacoes_nao_e_erro(self):
+    def test_sem_solicitacoes_501_avisa_uma_vez_sem_fingir(self):
+        # Regra nova (2026-12-29): 501 no TikSocket real dela não é
+        # silêncio — avisa na tela/evento que não está disponível,
+        # uma vez, e descansa em vez de martelar.
         service, tiktok, _c = _service()
         tiktok.message_requests.side_effect = TikSocketError(
             501, "not_supported",
             "TikTok web shows no message requests for this account")
         self.assertEqual(service.accept_message_requests_once(), 0)
-        self.assertFalse(any("solicitações" in line.lower()
-                             for line in service.recent_lines))
+        self.assertTrue(any("não está disponível" in line
+                            for line in service.recent_lines))
+        service.accept_message_requests_once()
+        self.assertEqual(tiktok.message_requests.call_count, 1)
 
     def test_cliente_usa_endpoints_reais(self):
         client = TikSocketClient("http://x", "tok", "conta")

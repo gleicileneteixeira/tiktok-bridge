@@ -164,6 +164,30 @@ class BridgeService:
         self._requests_last_error = ""
         self._requests_limit_per_round = 10
         self._requests_pause_seconds = 2.0
+        self._requests_unavailable_until = 0.0
+        # Recuperação offline (2026-12-29): último sinal de vida no
+        # banquinho. Ao religar, o que chegou desde então (margem de
+        # 5 min, teto de 7 dias) entra como novo mesmo com mais de
+        # 24 h — PC desligado à noite não perde DM. Anterior a isso
+        # continua antigo segurado pela fronteira. O corte é o desta
+        # subida; depois da primeira sincronização boa ele fecha.
+        self._last_online_touch_at = 0.0
+        self._offline_cutoff = None
+        self._catchup_pending = False
+        try:
+            _prev_online = float(
+                self.store.get_state("last_online_at") or 0)
+        except (TypeError, ValueError):
+            _prev_online = 0.0
+        if _prev_online > 0:
+            _now = time.time()
+            self._offline_cutoff = max(
+                _now - self.CATCHUP_MAX_SECONDS,
+                _prev_online - self.CATCHUP_MARGIN_SECONDS)
+            self._catchup_pending = True
+        # Reenvio seguro: espera crescente entre rodadas da fila.
+        self._send_retry_delays = (60.0, 300.0, 900.0, 1800.0, 3600.0)
+        self._send_retry_max_rounds = len(self._send_retry_delays)
         # Trava de status real: "Conectado" só após leitura autenticada
         # recente; logged_out para consultas e avisa uma vez (ordem da
         # Gleice, 2026-12-24). Aviso único vai para a equipe no Chatwoot.
@@ -204,13 +228,6 @@ class BridgeService:
         self._last_resync_at = 0.0
         self._last_backlog_scan_at = 0.0
         self._send_retry_delay = 8.0
-        # Reenvio automático: saída que falhou com erro explícito entra
-        # numa fila persistente e é tentada de novo sozinha (mesmo
-        # client_id, o TikSocket deduplica). Erro incerto (timeout sem
-        # confirmação) NÃO entra: pode já ter sido entregue.
-        self._retry_wake = threading.Event()
-        self._outbound_retry_first_delay = 20.0
-        self._outbound_retry_delays = (30.0, 120.0, 600.0, 1800.0, 7200.0)
         # Confirmação de entrega: envio registrado por client_id; o eco
         # from_me do TikTok (bolha na conversa) confirma e a ponte avisa
         # o ATTO (PATCH delivered + source_id) antes do prazo de 60 s
@@ -479,6 +496,11 @@ class BridgeService:
             "accept_message_requests": (
                 bool(getattr(self.config, "accept_message_requests", True))
                 if accept_requests is None else accept_requests == "1"),
+            # 501 do TikSocket real: aceitar solicitação não está
+            # disponível nesta versão/conta — a tela avisa em vez de
+            # fingir que aceitou.
+            "requests_unavailable": (
+                self.store.get_state("requests_unavailable") or ""),
             # Período ao ligar: 0 = só daqui para frente (padrão seguro,
             # nada de backlog sozinho), 1/7/30 = pegar sem resposta
             # nossa dentro do período, em rodadas com limite.
@@ -875,7 +897,7 @@ class BridgeService:
                 self._caixinha_send_seen = set(list(self._caixinha_send_seen)[-300:])
         self._send_begin()
         try:
-            ok, erro, _ = self._send_dm_attempts(
+            ok, erro = self._send_dm_attempts(
                 None, chat_id, text, f"caixinha:{client_id}", client_id,
                 notify=False,
             )
@@ -1392,6 +1414,69 @@ class BridgeService:
         self.last_error = ""
         return {"reloaded": True, "probe_ok": True, "result": result}
 
+    # -- recuperação offline (PC desligado à noite) ----------------------
+
+    def _touch_online(self, force=False):
+        """Sinal de vida no banquinho, no máximo 1x/min."""
+        now = time.time()
+        if not force and now - self._last_online_touch_at < 60:
+            return
+        self._last_online_touch_at = now
+        try:
+            self.store.set_state("last_online_at", str(now))
+        except Exception:  # noqa: BLE001 - sinal nunca derruba a ponte
+            pass
+
+    def _last_online_at(self):
+        try:
+            return float(self.store.get_state("last_online_at") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _dm_hold_cutoff(self, now=None):
+        """Instante mais antigo que ainda entra como mensagem nova.
+
+        Normal: 24 h atrás. Na subida depois de ficar fora: o último
+        sinal de vida menos a margem, sem passar do teto de 7 dias.
+        """
+        now = time.time() if now is None else float(now)
+        normal = now - self.OLD_DM_HOLD_SECONDS
+        if self._catchup_pending and self._offline_cutoff is not None:
+            return min(normal, max(
+                self._offline_cutoff, now - self.CATCHUP_MAX_SECONDS))
+        return normal
+
+    @staticmethod
+    def _chat_signature(chat):
+        """Assinatura da prévia da conversa (nome/prévia/data).
+
+        unread do TikSocket é só sim/não e some se ela leu no
+        celular; prévia/data mudada denuncia mensagem nova mesmo
+        com a conversa já lida.
+        """
+        raw = chr(31).join(str((chat or {}).get(key) or "") for key in (
+            "name", "preview", "date", "last_message", "last_text"))
+        if not raw.strip(chr(31)):
+            return ""
+        return hashlib.sha256(raw.encode()).hexdigest()
+
+    def _chat_has_news(self, chat):
+        """True se unread ou se a prévia mudou desde a última leitura."""
+        if not isinstance(chat, dict) or not chat.get("id"):
+            return False
+        if chat.get("unread"):
+            return True
+        sig = self._chat_signature(chat)
+        if not sig:
+            return False
+        stored = self.store.get_state(f"chat_sig:{chat['id']}")
+        return bool(stored and stored != sig)
+
+    def _remember_chat_signature(self, chat):
+        sig = self._chat_signature(chat)
+        if sig and isinstance(chat, dict) and chat.get("id"):
+            self.store.set_state(f"chat_sig:{chat['id']}", sig)
+
     # -- escuta de DMs (SSE) --------------------------------------------
 
     def sse_loop(self):
@@ -1432,6 +1517,11 @@ class BridgeService:
         while not self._stop.wait(interval_seconds):
             if (self.robot_enabled() and self.guard.allow_query()
                     and self._sends_active == 0):
+                self._touch_online()
+                try:
+                    self.process_send_retries_once()
+                except Exception as exc:  # noqa: BLE001
+                    self.note(f"Falha na fila de reenvio: {exc}")
                 self.resync()
                 # Visto silencioso: rodada leve a cada poucos minutos,
                 # só conversa aguardando visto e sem não-lida nossa.
@@ -1487,6 +1577,8 @@ class BridgeService:
             return 0
         if not self.guard.allow_query() or self._sends_active > 0:
             return 0
+        if time.monotonic() < self._requests_unavailable_until:
+            return 0
         limit = self._requests_limit_per_round if limit is None else limit
         try:
             requests = self.tiktok.message_requests()
@@ -1496,6 +1588,25 @@ class BridgeService:
                     "Sessão caiu (logged_out): solicitações paradas")
                 return 0
             message = str(exc)
+            if getattr(exc, "status", None) == 501 or str(
+                    getattr(exc, "code", "") or "") == "not_supported":
+                # Endpoint existe no código fixado, mas o TikTok web
+                # desta conta não mostra a entrada de solicitações
+                # (NotSupported/501). Avisa na tela/evento uma vez e
+                # descansa 1 h em vez de martelar e fingir aceito.
+                aviso = (
+                    "aceitar solicitação de mensagem não está "
+                    "disponível nesta versão/conta do TikTok web "
+                    "(o robô não achou a entrada de solicitações); "
+                    "aceite na mão no TikTok por enquanto")
+                if self.store.get_state("requests_unavailable") != aviso:
+                    self.store.set_state("requests_unavailable", aviso)
+                    self.guard.log_outbound(
+                        "solicitacoes_indisponivel", status=501)
+                    self.note(f"Solicitações: {aviso}")
+                self._requests_unavailable_until = (
+                    time.monotonic() + 3600)
+                return 0
             if "no message requests" in message.lower():
                 # Sem entrada de solicitações na tela = nenhuma
                 # parada; não é erro para repetir nos eventos.
@@ -1506,6 +1617,8 @@ class BridgeService:
                     f"Não consegui listar as solicitações de mensagem: {exc}")
             return 0
         self._requests_last_error = ""
+        if self.store.get_state("requests_unavailable"):
+            self.store.set_state("requests_unavailable", "")
         if not isinstance(requests, list) or not requests:
             return 0
         now = time.monotonic()
@@ -1528,6 +1641,16 @@ class BridgeService:
                 if self._guard_logged_out(exc, "ponte-solicitacoes"):
                     self.note(
                         "Sessão caiu (logged_out) aceitando solicitação")
+                    break
+                if getattr(exc, "status", None) == 501:
+                    aviso = (
+                        "aceitar solicitação de mensagem não está "
+                        "disponível nesta versão/conta do TikTok web; "
+                        "aceite na mão no TikTok por enquanto")
+                    self.store.set_state("requests_unavailable", aviso)
+                    self._requests_unavailable_until = (
+                        time.monotonic() + 3600)
+                    self.note(f"Solicitações: {aviso}")
                     break
                 self._requests_failed_until[chat_id] = now + 1800
                 self.guard.log_outbound(
@@ -1649,6 +1772,7 @@ class BridgeService:
             self.note("TikTok pediu verificação — veja a página de status")
             return
         if event == "messages.upsert":
+            self._touch_online()
             if self.guard.allow_query():
                 self.guard.mark_authenticated_read(process="ponte-listener")
             chat = (payload or {}).get("chat") or {}
@@ -1677,6 +1801,7 @@ class BridgeService:
             # rodada bem-sucedida é leitura autenticada de verdade. Sem
             # isso o status expirava em 10 min parado e a página pedia QR
             # mesmo com a sessão aberta.
+            self._touch_online()
             if self.guard.allow_query():
                 self.guard.mark_authenticated_read(process="ponte-listener")
             return
@@ -1704,44 +1829,6 @@ class BridgeService:
         finally:
             self._resync_lock.release()
 
-    @staticmethod
-    def _chat_signature(chat):
-        raw = "|".join(str(chat.get(k) or "") for k in ("preview", "date", "name"))
-        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
-
-    def _last_online_at(self):
-        raw = self.store.get_state("last_online_at")
-        try:
-            return float(raw) if raw else None
-        except (TypeError, ValueError):
-            return None
-
-    def _dm_hold_cutoff(self, now=None):
-        """Corte de mensagem velha, estendido quando o PC ficou desligado.
-
-        Normalmente só entra mensagem das últimas 24 h (o ATTO carimba a
-        hora da entrega). Se a ponte ficou off-line, mensagem que chegou
-        nesse intervalo entra ao voltar, mesmo depois de 24 h, até o
-        teto de CATCHUP_MAX_SECONDS (fim de semana ligado de novo).
-        """
-        now = time.time() if now is None else now
-        cutoff = now - self.OLD_DM_HOLD_SECONDS
-        last = self._last_online_at()
-        if last is not None and 0 < last < now:
-            cutoff = min(cutoff, last - self.CATCHUP_MARGIN_SECONDS)
-        return max(cutoff, now - self.CATCHUP_MAX_SECONDS)
-
-    def _chat_has_news(self, chat):
-        if chat.get("unread"):
-            return True
-        chat_id = str(chat.get("id") or "")
-        if not chat_id:
-            return False
-        stored = self.store.get_state(f"chat_sig:{chat_id}")
-        if stored is None:
-            return False
-        return stored != self._chat_signature(chat)
-
     def _resync_once(self):
         try:
             chats = self.tiktok.chats()
@@ -1755,40 +1842,36 @@ class BridgeService:
             # Leitura autenticada de verdade: só agora pode ser Conectado.
             self.guard.mark_authenticated_read(process="ponte-resync")
             self._disconnect_alert_sent = False
+            self._touch_online()
         if not isinstance(chats, list):
             return False
         # Todo mundo aguardando resposta entra na automática de espera.
         self.scan_auto_message_backlog(chats, throttle=True)
-        visited = set()
-        failed_chats = set()
-        pending_chats = set()
-        interrupted = False
         for chat in chats:
             if self._sends_active > 0:
-                interrupted = True
                 break
-            if not isinstance(chat, dict):
+            if not isinstance(chat, dict) or not chat.get("id"):
                 continue
-            chat_id = str(chat.get("id") or "")
-            if not chat_id:
-                continue
-            visited.add(chat_id)
-            # Olha conversa não lida ou com prévia/data mudada desde o
-            # último resync: pega mensagem que chegou com o PC desligado
-            # mesmo se o TikTok já tirou o "não lida" (lida no celular).
             if not self._chat_has_news(chat):
+                # Sem novidade: guarda a assinatura para a próxima
+                # mudança de prévia/data denunciar mensagem nova
+                # mesmo já lida no celular.
+                self._remember_chat_signature(chat)
                 continue
+            chat_id = chat.get("id")
             try:
                 messages = self.tiktok.messages(chat_id)
             except Exception as exc:  # noqa: BLE001
                 if self._guard_logged_out(exc, "ponte-resync"):
-                    return False
+                    return
                 self.note(f"Não consegui ler as mensagens de {chat_id}: {exc}")
-                failed_chats.add(chat_id)
                 continue
             messages = self._sort_dm_messages(messages)
-            self._seen_carona(chat_id, messages)
-            candidates, allow_fps = self._resync_candidates(chat, messages)
+            self._seen_carona(str(chat_id), messages)
+            candidates, allow_fps = self._resync_candidates(
+                chat, messages,
+                preview_hint=("" if chat.get("unread")
+                              else str(chat.get("preview") or "")))
             stamps = self._dm_effective_stamps(messages)
             for index, message in enumerate(messages):
                 if message.get("from_me"):
@@ -1803,40 +1886,22 @@ class BridgeService:
                     # não registra definitivo: leitura futura com
                     # horário ainda pode entregar.
                     if stamps[index] is not None:
-                        self._baseline_dm(chat_id, message)
+                        self._baseline_dm(str(chat_id), message)
                     continue
                 self.handle_dm_message(
                     chat, message, source="resync",
                     allow_fingerprints=allow_fps)
-            if any(
-                    not message.get("from_me")
-                    and not any(self.store.was_delivered("dm", x)
-                                for x in self._dm_ids(message))
-                    for index, message in enumerate(messages)
-                    if index in candidates):
-                pending_chats.add(chat_id)
-        # Guarda a prévia/data atual como assinatura só quando a conversa
-        # foi conferida (ou não tinha novidade): falha de leitura/entrega
-        # continua marcada para o próximo resync tentar de novo.
-        for chat in chats:
-            if not isinstance(chat, dict):
-                continue
-            chat_id = str(chat.get("id") or "")
-            if not chat_id or chat_id not in visited:
-                continue
-            if chat_id in failed_chats or chat_id in pending_chats:
-                continue
-            sig = self._chat_signature(chat)
-            key = f"chat_sig:{chat_id}"
-            if self.store.get_state(key) != sig:
-                self.store.set_state(key, sig)
-        # "Último sinal de vida" só avança quando a rodada conferiu tudo:
-        # desligar o PC à noite mantém o corte da madrugada para a volta.
-        if not interrupted and not failed_chats and not pending_chats:
-            self.store.set_state("last_online_at", str(time.time()))
+            self._remember_chat_signature(chat)
+        # Primeira sincronização boa desta subida fecha a janela de
+        # recuperação: daqui para frente volta a regra das 24 h.
+        if self._catchup_pending and self._sends_active == 0:
+            self._catchup_pending = False
+            self.note(
+                "Recuperação do período desligado concluída: o que "
+                "chegou enquanto o robô estava fora já foi buscado")
         return True
 
-    def _resync_candidates(self, chat, messages):
+    def _resync_candidates(self, chat, messages, preview_hint=""):
         """Índices que o resync pode entregar; o resto é histórico.
 
         messages() devolve a conversa inteira (antiga -> nova), não só
@@ -1880,7 +1945,6 @@ class BridgeService:
                 continue
             if any(self.store.was_delivered("dm", x) for x in known_ids):
                 anchor = index
-        stamps = self._dm_effective_stamps(messages)
         if anchor is not None:
             candidates = {i for i in incoming if i > anchor}
         else:
@@ -1889,21 +1953,29 @@ class BridgeService:
                 unread = None
             elif isinstance(unread, str) and unread.strip().isdigit():
                 unread = int(unread.strip())
-            candidates = set()
-            if isinstance(unread, int) and unread >= 1:
+            hint = self._norm_text(preview_hint)
+            hinted = [i for i in incoming
+                      if hint and self._norm_text(
+                          messages[i].get("text")) == hint]
+            if hinted:
+                # Prévia mudou e conversa já lida: a nova é a última
+                # que casa com a prévia; o resto é histórico.
+                candidates = {hinted[-1]}
+            elif isinstance(unread, int) and unread >= 1:
                 candidates = set(incoming[-unread:])
-            now = time.time()
-            last = self._last_online_at()
-            if last is not None:
-                # Depois de ficar off-line, tudo que chegou desde o
-                # último sinal de vida entra (dentro do teto de recuperação).
-                since = max(last - self.CATCHUP_MARGIN_SECONDS,
-                            now - self.CATCHUP_MAX_SECONDS)
-                candidates.update(
+            elif self._catchup_pending:
+                # Sem âncora mas voltando de período desligado: tudo
+                # que chegou dentro da janela entra, não só as
+                # últimas 5 — noite inteira não pode perder DM.
+                stamps_all = self._dm_effective_stamps(messages)
+                cutoff_all = self._dm_hold_cutoff()
+                candidates = {
                     i for i in incoming
-                    if stamps[i] is not None and stamps[i] >= since)
-            if not candidates:
+                    if stamps_all[i] is not None
+                    and stamps_all[i] >= cutoff_all} or set(incoming[-5:])
+            else:
                 candidates = set(incoming[-5:])
+        stamps = self._dm_effective_stamps(messages)
         frontier = self.store.get_dm_frontier(chat_id)
         cutoff = self._dm_hold_cutoff()
         held = []
@@ -2066,11 +2138,10 @@ class BridgeService:
     # atrás caíram carimbadas 22:02 e ela respondeu achando que era
     # de hoje.
     OLD_DM_HOLD_SECONDS = 24 * 3600
-    # Recuperação depois de ficar off-line (PC desligado à noite ou no
-    # fim de semana): mensagem chegou entre o último sinal de vida e a
-    # volta entra mesmo com mais de 24 h, até este teto.
-    CATCHUP_MAX_SECONDS = 7 * 24 * 3600
+    # Recuperação offline: margem antes do último sinal de vida e
+    # teto de quantos dias para trás a recuperação alcança.
     CATCHUP_MARGIN_SECONDS = 5 * 60
+    CATCHUP_MAX_SECONDS = 7 * 24 * 3600
 
     @classmethod
     def _dm_effective_stamps(cls, messages):
@@ -2107,15 +2178,11 @@ class BridgeService:
             enumerate(messages),
             key=lambda pair: (stamps[pair[0]] or 0, pair[0]))]
 
-    @classmethod
-    def _is_old_dm(cls, message, now=None, cutoff=None):
-        stamp = cls._dm_stamp(message)
+    def _is_old_dm(self, message, now=None):
+        stamp = self._dm_stamp(message)
         if not stamp:
             return False
-        if cutoff is None:
-            now = time.time() if now is None else now
-            cutoff = now - cls.OLD_DM_HOLD_SECONDS
-        return float(stamp) < cutoff
+        return float(stamp) < self._dm_hold_cutoff(now=now)
 
     @classmethod
     def _dm_episode(cls, chat_id, message):
@@ -2170,7 +2237,7 @@ class BridgeService:
         _stamp_raw = self._dm_stamp(message)
         stamp = float(_stamp_raw) if _stamp_raw else None
         frontier = self.store.get_dm_frontier(chat_id)
-        if self._is_old_dm(message, cutoff=self._dm_hold_cutoff()) or (
+        if self._is_old_dm(message) or (
                 stamp and frontier is not None and stamp < frontier):
             # Antiga desconhecida (replay/histórico/solicitação velha)
             # ou anterior à fronteira da última conhecida:
@@ -2477,6 +2544,8 @@ class BridgeService:
             "comments_found": int(progress.get("comments_found") or 0),
             "notifications_found": int(
                 progress.get("notifications_found") or 0),
+            "comments_from_notifications": int(
+                progress.get("comments_from_notifications") or 0),
             "started_at": progress.get("started_at"),
             "finished_at": progress.get("finished_at"),
             "video_errors": list(progress.get("video_errors") or []),
@@ -2809,6 +2878,7 @@ class BridgeService:
             "videos_total": 0, "videos_done": 0, "videos_failed": 0,
             "videos_skipped_no_comments": 0, "comments_found": 0,
             "notifications_found": 0, "notifications_without_post": 0,
+            "comments_from_notifications": 0,
             "video_errors": [],
         }
         self._comment_progress = progress
@@ -2853,6 +2923,8 @@ class BridgeService:
 
             pending = []       # (post_id, url, caption)
             seen_posts = set()
+            notices_seen = []
+            post_comment_counts = {}
             errors = []
             videos_ok = 0
             listing_ok = False
@@ -2918,6 +2990,7 @@ class BridgeService:
                         for notice in notices:
                             if not isinstance(notice, dict):
                                 continue
+                            notices_seen.append(notice)
                             progress["notifications_found"] += 1
                             # Campo real do TikSocket (Notice):
                             # post_id; aceita variações por segurança.
@@ -3046,6 +3119,8 @@ class BridgeService:
                         continue
                     videos_ok += 1
                     progress["videos_done"] = videos_ok
+                    post_comment_counts[str(post_id)] = len([
+                        c for c in comments if isinstance(c, dict)])
                     for comment in comments:
                         if isinstance(comment, dict):
                             progress["comments_found"] += 1
@@ -3062,6 +3137,27 @@ class BridgeService:
                         self._save_comment_progress()
                         self._stop.wait(
                             self._comment_retry_pause_seconds)
+            # post/comments voltando vazio (diagnóstico real dela):
+            # a notificação de comentário vira o caminho principal
+            # de descoberta. Comentário que só veio na notificação
+            # é registrado aguardando com autor/texto/data reais —
+            # nunca inventado: sem texto/autor, não registra.
+            for notice in notices_seen:
+                post_id = self._comment_field(
+                    notice, "post_id", "aweme_id", "video_id", "item_id")
+                if post_id and post_comment_counts.get(
+                        str(post_id), 0) > 0:
+                    continue
+                if self._register_comment_from_notice(notice):
+                    progress["comments_from_notifications"] += 1
+                    progress["comments_found"] += 1
+            if progress["comments_from_notifications"]:
+                self.note(
+                    "Comentários descobertos pelas notificações: "
+                    f"{progress['comments_from_notifications']} "
+                    "registrado(s) aguardando (a leitura do vídeo "
+                    "voltou vazia)")
+                self._save_comment_progress()
             progress["videos_failed"] = len(pending)
             progress["finished_at"] = time.time()
 
@@ -3117,6 +3213,45 @@ class BridgeService:
             self._comment_reading = False
             self._save_comment_progress()
             self._comment_read_lock.release()
+
+    def _register_comment_from_notice(self, notice):
+        """Registra comentário descoberto só pela notificação.
+
+        Notice real do TikSocket: id (notificação), users, text,
+        created, post_id e, com o patch 0010, comment_id. Sem
+        comment_id real, registra com id de notificação para ela
+        VER o aguardando, mas a automática não responde (não há
+        como responder sem o id do comentário) — fica visível.
+        """
+        if not isinstance(notice, dict):
+            return False
+        post_id = self._comment_field(
+            notice, "post_id", "aweme_id", "video_id", "item_id")
+        text = self._comment_field(notice, "text", "content").strip()
+        users = notice.get("users") or []
+        author = ""
+        if isinstance(users, list) and users:
+            author = str(users[0] or "").strip().lstrip("@")
+        author = author or self._comment_field(
+            notice, "author", "username", "unique_id").strip().lstrip("@")
+        if not post_id or not text or not author:
+            return False
+        comment_id = self._comment_field(
+            notice, "comment_id", "cid")
+        from_notice_only = not comment_id
+        if from_notice_only:
+            notice_id = self._comment_field(notice, "id", "nid_str", "nid")
+            if not notice_id:
+                return False
+            comment_id = f"notice:{notice_id}"
+        created = notice.get("created") or notice.get("create_time")
+        comment = {
+            "id": comment_id, "text": text, "author": author,
+            "created": created, "_from_notice_only": from_notice_only,
+        }
+        before = self.store.get_comment_inbox(comment_id)
+        record = self.handle_comment(comment, post_id, None)
+        return bool(record and before is None)
 
     def _fetch_my_username(self):
         if not self.guard.allow_query():
@@ -3610,6 +3745,16 @@ class BridgeService:
         if record["state"] in ("respondido", "antigo", "ignorado"):
             return record
         # Elegível para automática agora?
+        if comment.get("_from_notice_only"):
+            # Sem id real do comentário não dá para responder:
+            # fica aguardando visível, sem fingir resposta.
+            if record["state"] == "aguardando":
+                self.store.set_comment_state(
+                    comment_id, "aguardando",
+                    reason="descoberto pela notificação; sem o id do "
+                           "comentário para responder sozinho")
+                return self.store.get_comment_inbox(comment_id)
+            return record
         auto_on = bool(settings.get("comment_auto_enabled"))
         is_backlog = not record.get("after_frontier")
         catch_up = bool(
@@ -3765,95 +3910,9 @@ class BridgeService:
         client_id = f"chatwoot-{message_id}"
         self._send_begin()
         try:
-            ok, erro, retryable = self._send_dm_attempts(
-                display_id, chat_id, content, message_id, client_id,
-                will_retry=True)
+            self._send_dm_attempts(display_id, chat_id, content, message_id, client_id)
         finally:
             self._send_end()
-        if not ok and retryable and isinstance(message_id, int):
-            next_try = time.time() + self._outbound_retry_first_delay
-            if self.store.save_outbound_retry(
-                    message_id, display_id, chat_id, content, client_id,
-                    next_try, erro):
-                self.guard.log_outbound(
-                    "envio_retry_agendado", message_id=message_id,
-                    espera_s=self._outbound_retry_first_delay)
-                self._retry_wake.set()
-
-    def retry_loop(self, interval_seconds=10):
-        """Tenta de novo as saídas que falharam com erro explícito.
-
-        Fila no banquinho: atravessa reinício e espera o robô ficar
-        disponível (ligado/conectado e sem envio em andamento).
-        """
-        while not self._stop.is_set():
-            worked = 0
-            try:
-                worked = self.retry_outbound_once()
-            except Exception as exc:  # noqa: BLE001 - vigia não morre
-                self.note(f"Falha no reenvio automático: {exc}")
-            wait = 2 if worked else interval_seconds
-            self._retry_wake.wait(wait)
-            self._retry_wake.clear()
-
-    def retry_outbound_once(self, limit=5):
-        if not self.robot_enabled() or not self.guard.allow_query():
-            return 0
-        if self._sends_active > 0:
-            return 0
-        done = 0
-        delays = self._outbound_retry_delays
-        for item in self.store.due_outbound_retries(limit=limit):
-            if (not self.robot_enabled() or not self.guard.allow_query()
-                    or self._sends_active > 0):
-                break
-            message_id = item["message_id"]
-            attempts = int(item.get("attempts") or 0) + 1
-            self.guard.log_outbound(
-                "envio_retry_automatico", tentativa=attempts,
-                message_id=message_id)
-            self._send_begin()
-            try:
-                ok, erro, _ = self._send_dm_attempts(
-                    item.get("display_id"), item.get("chat_id"),
-                    item.get("content"), message_id, item.get("client_id"),
-                    notify=False)
-            finally:
-                self._send_end()
-            if ok:
-                self.store.remove_outbound_retry(message_id)
-                self.guard.log_outbound(
-                    "envio_retry_automatico_ok", tentativa=attempts,
-                    message_id=message_id)
-                self.note(
-                    "Reenvio automático deu certo (mensagem "
-                    f"{message_id}, tentativa {attempts})")
-                done += 1
-                continue
-            if attempts >= len(delays):
-                self.store.remove_outbound_retry(message_id)
-                self.guard.log_outbound(
-                    "envio_retry_automatico_desistiu", tentativa=attempts,
-                    message_id=message_id)
-                self.note(
-                    "Reenvio automático parou depois de "
-                    f"{attempts} tentativa(s) (mensagem {message_id})")
-                self._notify_agent(
-                    item.get("display_id"),
-                    "Não consegui enviar no TikTok mesmo tentando de novo "
-                    f"automaticamente ({erro}). Toque em reenviar quando "
-                    "quiser tentar outra vez.")
-                done += 1
-                continue
-            next_at = time.time() + delays[attempts - 1]
-            self.store.reschedule_outbound_retry(
-                message_id, attempts, next_at, erro)
-            self.note(
-                "Reenvio automático falhou (mensagem "
-                f"{message_id}, tentativa {attempts}); próxima em "
-                f"{int(delays[attempts - 1])}s")
-            done += 1
-        return done
 
     def _resolve_chat_id(self, display_id, chat_id):
         """404 no envio: acha o chat_id atual da mesma conversa.
@@ -3908,8 +3967,7 @@ class BridgeService:
                     "client_id": str(client_id or ""),
                     "display_id": display_id, "message_id": message_id,
                     "event": threading.Event(), "confirmed": False,
-                    "patched": False, "patched_status": "",
-                    "expires": now + self._echo_ttl,
+                    "patched": False, "expires": now + self._echo_ttl,
                 }
                 self._echo_pending[client_id] = entry
             return entry
@@ -3922,25 +3980,22 @@ class BridgeService:
         # ver "patched" antes do PATCH realmente sair.
         with self._patch_lock:
             with self._echo_lock:
-                # Só pula PATCH delivered repetido; depois de um PATCH
-                # failed (ex.: reenvio automático), o delivered precisa
-                # sair para corrigir o status no ATTO.
-                if entry.get("patched_status") == "delivered" \
-                        and status == "delivered":
+                if entry.get("patched_status") == status:
+                    return True
+                if entry.get("patched_status") == "delivered":
                     return True
                 entry["patched"] = True
+                entry["patched_status"] = status
             try:
                 source_id = self.store.get_source_by_display(display_id)
                 if not source_id:
                     with self._echo_lock:
                         entry["patched"] = False
+                        entry["patched_status"] = ""
                     return False
                 self.chatwoot.update_message_status(
                     source_id, display_id, message_id, status,
                     external_source_id=external_source_id, external_error=error)
-                with self._echo_lock:
-                    if status == "delivered":
-                        entry["patched_status"] = "delivered"
                 if status == "delivered":
                     # Entregue aguarda visto no banquinho (fase 1):
                     # atravessa reinício, expira em ~7 dias, e só
@@ -3966,6 +4021,7 @@ class BridgeService:
             except Exception as exc:  # noqa: BLE001 - log visível
                 with self._echo_lock:
                     entry["patched"] = False
+                    entry["patched_status"] = ""
                 self.note(f"Não consegui confirmar a entrega no ATTO: {exc}")
                 return False
 
@@ -4196,8 +4252,7 @@ class BridgeService:
         self._patch_delivery(entry, "delivered", ids[0] if ids else client_id)
         return True
 
-    def _send_dm_attempts(self, display_id, chat_id, content, message_id, client_id,
-                          notify=True, will_retry=False):
+    def _send_dm_attempts(self, display_id, chat_id, content, message_id, client_id, notify=True, queue_retry=True):
         entry = self._register_echo(client_id, chat_id, content, display_id, message_id)
         tried_resolve = False
         for attempt in (1, 2, 3):
@@ -4233,7 +4288,7 @@ class BridgeService:
                     + (" — bolha apareceu; confirmação do servidor pendente"
                        if pending else "")
                 )
-                return True, "", False
+                return True, ""
             except Exception as exc:  # noqa: BLE001
                 status = getattr(exc, "status", None)
                 if entry["confirmed"]:
@@ -4242,7 +4297,7 @@ class BridgeService:
                     self.counters["enviada"] += 1
                     self.record_message("enviada", chat_id, content)
                     self.last_send_at = self._now()
-                    return True, "", False
+                    return True, ""
                 if status == 0:
                     # Incerto: espera o eco, nunca redigita (duplicaria).
                     if self._echo_confirm_wait > 0:
@@ -4255,7 +4310,7 @@ class BridgeService:
                         self.guard.log_outbound(
                             "envio_entregue", tentativa=attempt,
                             message_id=message_id, confirmacao="eco_tiktok")
-                        return True, "", False
+                        return True, ""
                     self.counters["erro"] += 1
                     self.last_error = str(exc)
                     self.guard.log_outbound(
@@ -4267,7 +4322,7 @@ class BridgeService:
                     self.note(f"Envio incerto no TikTok: {erro}")
                     if notify:
                         self._notify_agent(display_id, f"Não confirmei o envio no TikTok: {erro}")
-                    return False, erro, False
+                    return False, erro
                 # Retry seguro: só erro explícito 502/503 do TikSocket,
                 # com o MESMO client_id — o TikSocket deduplica por
                 # client_id e confere a bolha antes de redigitar.
@@ -4313,12 +4368,104 @@ class BridgeService:
                 self._guard_logged_out(exc, "ponte-envio")
                 erro = self._friendly_error(exc)
                 self._patch_delivery(entry, "failed", error=erro)
+                # Reenvio automático SEGURO: só falha certa de não
+                # envio entra na fila persistente (502/503 com o
+                # mesmo client_id, que o TikSocket deduplica antes
+                # de redigitar; 404 = nada foi digitado). Timeout/
+                # incerto (status 0) nunca entra — tratado acima.
+                queued = False
+                if (queue_retry and status in (502, 503, 404)
+                        and isinstance(message_id, int)):
+                    queued = self.store.enqueue_send_retry(
+                        client_id, display_id, message_id, chat_id,
+                        content, error=erro,
+                        delay=self._send_retry_delays[0])
+                    if queued:
+                        self.guard.log_outbound(
+                            "envio_reenvio_agendado", status=status,
+                            message_id=message_id,
+                            espera_s=int(self._send_retry_delays[0]))
+                        self.note(
+                            "Reenvio automático agendado: vou tentar "
+                            "de novo sozinho sem duplicar "
+                            f"(mesmo client_id, mensagem {message_id})")
                 if notify:
-                    aviso = f"Não consegui enviar no TikTok: {erro}"
-                    if will_retry:
-                        aviso += " — vou tentar de novo automaticamente."
-                    self._notify_agent(display_id, aviso)
-                return False, erro, True
+                    self._notify_agent(
+                        display_id,
+                        f"Não consegui enviar no TikTok: {erro}"
+                        + (" — vou tentar de novo sozinho em alguns "
+                           "minutos, sem você precisar reenviar."
+                           if queued else ""),
+                    )
+                return False, erro
+
+    def process_send_retries_once(self, now=None, limit=5):
+        """Uma rodada da fila persistente de reenvio seguro.
+
+        Só entra falha certa (ver _send_dm_attempts); aqui repete
+        com o MESMO client_id, espera crescente entre rodadas e
+        limite de rodadas. Sucesso confirma delivered no ATTO e
+        sai da fila; esgotou, falha final visível. Incerto no meio
+        do caminho sai da fila na hora (nunca repete às cegas).
+        """
+        if not self.robot_enabled() or not self.guard.allow_query():
+            return 0
+        if self._sends_active > 0:
+            return 0
+        now = time.time() if now is None else float(now)
+        done = 0
+        for item in self.store.due_send_retries(now=now, limit=limit):
+            if self._sends_active > 0 or not self.robot_enabled():
+                break
+            attempts = int(item["attempts"]) + 1
+            self.guard.log_outbound(
+                "envio_reenvio_tentativa", tentativa=attempts,
+                message_id=item["message_id"],
+                chat_tail=str(item["chat_id"])[-4:])
+            self._send_begin()
+            try:
+                ok, erro = self._send_dm_attempts(
+                    item["display_id"], item["chat_id"], item["content"],
+                    item["message_id"], item["client_id"], notify=False,
+                    queue_retry=False)
+            finally:
+                self._send_end()
+            if ok:
+                self.store.finish_send_retry(item["client_id"])
+                self.note(
+                    "Reenvio automático conseguiu: mensagem "
+                    f"{item['message_id']} entregue no TikTok")
+                done += 1
+                continue
+            uncertain = "não confirmei" in (erro or "") or \
+                "incerto" in (erro or "")
+            if uncertain or attempts >= self._send_retry_max_rounds:
+                self.store.update_send_retry(
+                    item["client_id"], attempts, now, error=erro,
+                    state="failed", now=now)
+                self.guard.log_outbound(
+                    "envio_reenvio_esgotado", tentativa=attempts,
+                    message_id=item["message_id"],
+                    motivo="incerto" if uncertain else "limite")
+                self.note(
+                    "Reenvio automático parou "
+                    f"(mensagem {item['message_id']}): {erro}")
+                self._notify_agent(
+                    item["display_id"],
+                    "Não consegui enviar no TikTok mesmo tentando de "
+                    f"novo sozinho: {erro}. Confira a conversa antes "
+                    "de reenviar na mão, para não duplicar.")
+                continue
+            delay = self._send_retry_delays[
+                min(attempts, len(self._send_retry_delays) - 1)]
+            self.store.update_send_retry(
+                item["client_id"], attempts, now + delay, error=erro,
+                state="pending", now=now)
+            self.note(
+                "Reenvio automático ainda não conseguiu "
+                f"(mensagem {item['message_id']}); próxima tentativa "
+                f"em {int(delay)}s")
+        return done
 
     def _reply_comment(self, display_id, post_id, comment_id, content, message_id):
         # Resposta manual (legado ATTO): automática desligada não

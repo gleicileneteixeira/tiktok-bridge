@@ -1666,10 +1666,14 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "que a pessoa <strong>responder na conversa</strong>, o robô "
          "marca o <strong>visto</strong> nas suas mensagens anteriores "
          "daquela conversa — ela respondeu, então viu.</p>"
-         "<p>Se a pessoa só ler e não responder, o visto ainda não "
-         "aparece: o TikTok não avisa a leitura para o robô, e ele "
-         "não inventa visto sem prova. O aguardando expira em cerca "
-         "de 7 dias, sem apagar conversa nem mensagem.</p>"),
+         "<p>Se a pessoa só ler e não responder, o robô confere o "
+         "<strong>\"Visto\" escrito</strong> que o próprio TikTok "
+         "mostra na conversa e marca o tique do mesmo jeito, numa "
+         "vigia leve só nas conversas aguardando visto. Se ela "
+         "desligou o status de leitura (Read status), o indicador "
+         "não aparece — a falta do visto não prova que ela não leu, "
+         "e o robô não inventa visto sem prova. O aguardando expira "
+         "em cerca de 7 dias, sem apagar conversa nem mensagem.</p>"),
         ("repetidas", "Mensagem antiga não volta como nova",
          "<p>Cada mensagem tem um ID guardado para sempre num banquinho "
          "interno do robô (sem precisar de outro banco). Se o TikTok "

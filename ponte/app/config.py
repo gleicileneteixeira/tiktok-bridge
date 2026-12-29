@@ -240,6 +240,14 @@ class Config:
             values.get("ACCEPT_MESSAGE_REQUESTS", "") or "").strip().lower()
         self.accept_message_requests = _accept_raw not in (
             "0", "false", "no", "nao", "não", "off")
+        # Visto silencioso: vigia leve que confere o "Visto" escrito
+        # na conversa mesmo sem a pessoa responder. Nasce ligada;
+        # desligar aqui para só a vigia (a carona nas leituras que já
+        # acontecem e o visto por resposta continuam).
+        _seen_raw = str(
+            values.get("SEEN_WATCH_ENABLED", "") or "").strip().lower()
+        self.seen_watch_enabled = _seen_raw not in (
+            "0", "false", "no", "nao", "não", "off")
         # Gatilhos da automática (DM e comentários) + tempo/filtros.
         # Padrões preservam o comportamento anterior: DM aciona em
         # qualquer mensagem, comentários por palavra contida, humano

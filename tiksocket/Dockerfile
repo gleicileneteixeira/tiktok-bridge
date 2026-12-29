@@ -33,6 +33,7 @@ RUN apt-get update \
     && git apply /tmp/patches/0006-sessao-nova-contexto-limpo.patch \
     && git apply /tmp/patches/0007-reabre-conversa-no-envio.patch \
     && git apply /tmp/patches/0008-solicitacoes-mensagem-ptbr.patch \
+    && git apply /tmp/patches/0009-visto-escrito.patch \
     && pip install --no-cache-dir /tmp/tiksocket \
     && playwright install chromium \
     && rm -rf /tmp/tiksocket /tmp/patches

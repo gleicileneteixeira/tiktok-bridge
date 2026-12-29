@@ -59,10 +59,16 @@ aparecem depois, quando reconectar.
   aceitar todas também deixa spam entrar. Só solicitação de
   mensagem — login e segurança ele nunca aceita.
 - **Visto (tique):** depois que sua resposta entrega, ela fica
-  aguardando visto. Quando a pessoa responder na conversa, o visto
-  aparece nas suas mensagens anteriores. Se ela só ler e não
-  responder, o visto ainda não aparece — o TikTok não avisa a leitura
-  para o robô, e ele não inventa visto sem prova.
+  aguardando visto. O visto aparece quando a pessoa responder na
+  conversa ou quando o TikTok mostrar o **"Visto" escrito** na
+  conversa, mesmo sem ela responder: o robô confere esse indicador
+  nas leituras que já faz e numa vigia leve (poucas conversas por
+  rodada, só as aguardando visto e sem mensagem não lida sua, para
+  não marcar a dela como lida). Se a pessoa desligou o status de
+  leitura (Read status) no TikTok, o indicador não aparece — aí a
+  falta do visto não prova que ela não leu, e o robô não inventa
+  visto sem prova. A vigia pode ser desligada com
+  `SEEN_WATCH_ENABLED=false`.
 - **Mensagem antiga não volta como nova:** o robô guarda a data/hora
   da última mensagem conhecida de cada conversa e só entrega como
   nova a próxima depois dela. Antiga aparecendo hoje (inclusive de

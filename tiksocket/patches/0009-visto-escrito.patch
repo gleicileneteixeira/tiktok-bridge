@@ -1,0 +1,135 @@
+diff --git a/src/tiksocket/js.py b/src/tiksocket/js.py
+index aa217e7..9425aca 100644
+--- a/src/tiksocket/js.py
++++ b/src/tiksocket/js.py
+@@ -124,10 +124,34 @@ ITEMS_JS = """() => {
+       text: (video ? el.innerText : bubble.innerText).trim().slice(0, 4000), video: !!video, thumb, imgs, sticker,
+       server: more ? more.id : '', warning: warn ? warn.innerHTML.trim().slice(0, 200) : ''});
+   });
++  // Indicador escrito de visto ("Visto"/"Seen") sob a ultima bolha
++  // nossa: elemento de status FORA de qualquer bolha, botao, menu ou
++  // dialogo. Texto digitado pela pessoa mora dentro da bolha e nunca
++  // entra aqui. Conservador: folha visivel, texto curto e exato, com
++  // a bolha imediatamente anterior identificada pela ordem no DOM.
++  const statuses = [];
++  const chatItems = [...list.querySelectorAll('[data-e2e=dm-new-chat-item]')];
++  const seenRe = /^(visto|seen|read|lido|lida)(\\s+(as|às|at))?(\\s+\\d{1,2}:\\d{2})?(\\s+(agora|just now))?$/i;
++  list.querySelectorAll('div, span, p').forEach((el) => {
++    if (el.closest('[data-e2e=dm-new-chat-item], button, [role=button], [role=menu], [role=dialog], a, input, textarea')) return;
++    if ([...el.children].some((c) => !['IMG', 'SVG', 'PATH'].includes(c.tagName))) return;
++    const text = (el.innerText || '').trim().replace(/\\s+/g, ' ');
++    if (!text || text.length > 40 || !seenRe.test(text)) return;
++    const r = el.getBoundingClientRect();
++    if (!r.width || !r.height) return;
++    let after = '';
++    chatItems.forEach((item) => {
++      if (item.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) {
++        const wrap = item.closest('[data-index]');
++        after = wrap ? wrap.dataset.index : '';
++      }
++    });
++    if (after) statuses.push({text, after});
++  });
+   const tip = document.querySelector('[data-e2e=dm-new-request-tip]');
+   const box = document.querySelector('[data-e2e=dm-new-chatbox]');
+   const tail = box ? box.innerText.slice(-600) : '';
+-  return {handle: head ? head.innerText : '', items: out, notice: [tip ? tip.innerText.trim() : '', tail].join('\\n')};
++  return {handle: head ? head.innerText : '', items: out, statuses, notice: [tip ? tip.innerText.trim() : '', tail].join('\\n')};
+ }"""
+ 
+ SCROLL_JS = """(conv) => {
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+index 4adf4e4..b6fc944 100644
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -710,4 +710,4 @@ def _message(chat_id: str, row: dict) -> Message:
+     return Message(id=row["id"], chat_id=chat_id, kind=row.get("kind") or "text", text=row.get("text") or "",
+                    from_me=bool(row.get("from_me")), at=row.get("at"), image=row.get("image") or "",
+                    thumb=row.get("thumb") or "", server_id=row.get("server") or "", reply=bool(row.get("reply")),
+-                   failed=bool(row.get("failed")))
++                   failed=bool(row.get("failed")), read=bool(row.get("read")))
+diff --git a/src/tiksocket/models.py b/src/tiksocket/models.py
+index 9c52dcb..396cc2f 100644
+--- a/src/tiksocket/models.py
++++ b/src/tiksocket/models.py
+@@ -77,6 +77,10 @@ class Message:
+     server_id: str = ""
+     reply: bool = False
+     failed: bool = False
++    # Visto escrito ("Visto"/"Seen") detectado na conversa: a outra
++    # pessoa leu ate esta mensagem nossa. Ausencia nao prova nada
++    # (Read status desligado do outro lado nao mostra indicador).
++    read: bool = False
+ 
+     def to_dict(self) -> dict:
+         return asdict(self)
+diff --git a/src/tiksocket/parse.py b/src/tiksocket/parse.py
+index d6ebacd..6e20ed0 100644
+--- a/src/tiksocket/parse.py
++++ b/src/tiksocket/parse.py
+@@ -22,6 +22,15 @@ CONV = re.compile(r"^0:1:\d+:\d+$")
+ SERVER_ID = re.compile(r"msg-(\d+)")
+ REQUEST_WORDS = ("accepts your message request", "only send up to", "can't send", "cannot send", "not delivered",
+                  "couldn't send", "failed to send")
++# Indicador escrito de visto do TikTok ("Visto", "Seen 23:40"): texto
++# exato e curto, nunca frase. So vale como elemento de status fora da
++# bolha (statuses do ITEMS_JS) ou, dentro da bolha nossa, como ultima
++# linha COM hora -- "Visto" sozinho pode ser texto digitado.
++SEEN_STATUS = re.compile(
++    r"^(visto|seen|read|lido|lida)(\s+(as|às|at))?(\s+\d{1,2}:\d{2})?"
++    r"(\s+(agora|just now))?$", re.I)
++SEEN_LINE_WITH_CLOCK = re.compile(
++    r"^(visto|seen|read|lido|lida)(\s+(as|às|at))?\s+\d{1,2}:\d{2}$", re.I)
+ 
+ 
+ def refused(text: str) -> str:
+@@ -99,10 +108,20 @@ def classify(item: dict, me: str) -> dict:
+     author = (item.get("author") or "").strip().lstrip("/").lstrip("@").lower()
+     mine = bool(me) and author == me.lower().lstrip("@")
+     text, replied = clean_text(item.get("text") or "")
++    read = False
++    if mine and text:
++        lines = text.splitlines()
++        if len(lines) > 1 and SEEN_LINE_WITH_CLOCK.match(lines[-1].strip()):
++            # Indicador colado no fim da nossa bolha pela raspagem:
++            # sai do texto e vira sinal de visto. Linha "Visto" sem
++            # hora fica como texto (pode ter sido digitada).
++            read = True
++            text = "\n".join(lines[:-1]).strip()
+     images = [src for src in item.get("imgs") or [] if src and src.startswith("http")]
+     server = SERVER_ID.search(item.get("server") or "")
+     out = {"id": str(item.get("id") or "")[:64], "from_me": mine, "stamp": item.get("stamp") or "", "reply": replied,
+-           "server": server.group(1) if server else "", "failed": bool((item.get("warning") or "").strip())}
++           "server": server.group(1) if server else "", "failed": bool((item.get("warning") or "").strip()),
++           "read": read}
+     if item.get("video"):
+         out.update(kind="video_share", text=text, thumb=item.get("thumb") or "")
+     elif images and not text:
+@@ -127,6 +146,27 @@ def messages(raw: dict, me: str, now: datetime, limit: int = 40) -> dict:
+         when = parse_stamp(item.pop("stamp"), now)
+         item["at"] = int(when.timestamp()) if when else None
+         unique.append(item)
++    # Visto escrito: status fora da bolha logo depois de uma mensagem
++    # NOSSA marca ela e as nossas anteriores como lidas (acumulativo).
++    # Status depois de mensagem da pessoa, ou texto fora do padrao
++    # exato, nao sinaliza nada -- na duvida, sem visto.
++    read_until = -1
++    by_id = {item["id"]: index for index, item in enumerate(unique)}
++    for status in raw.get("statuses") or []:
++        if not isinstance(status, dict):
++            continue
++        text = " ".join(str(status.get("text") or "").split())
++        index = by_id.get(str(status.get("after") or ""))
++        if index is None or not SEEN_STATUS.match(text):
++            continue
++        if unique[index].get("from_me"):
++            read_until = max(read_until, index)
++    for index, item in enumerate(unique):
++        if item.get("from_me") and item.get("read"):
++            read_until = max(read_until, index)
++    for index, item in enumerate(unique):
++        if item.get("from_me") and index <= read_until:
++            item["read"] = True
+     handle = (raw.get("handle") or "").strip().lstrip("@")
+     return {"handle": handle[:64], "items": unique[-limit:], "notice": (raw.get("notice") or "")[-700:]}
+ 

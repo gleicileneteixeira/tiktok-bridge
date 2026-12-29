@@ -511,6 +511,24 @@ class Store:
                 "tiktok_id", "client_id", "delivered_at", "expires_at")
         return [dict(zip(keys, row)) for row in rows]
 
+    def pending_outbound_read_chats(self, limit=20, now=None):
+        """Conversas (chat_id TikTok) com saída aguardando visto.
+
+        Da aguardando há mais tempo para a mais nova; a vigia do
+        visto silencioso confere poucas por rodada.
+        """
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            self._prune_outbound_read_pending(now)
+            self._conn.commit()
+            rows = self._conn.execute(
+                "SELECT chat_id, MIN(delivered_at) AS oldest"
+                " FROM outbound_read_pending"
+                " WHERE read_at IS NULL AND chat_id != ''"
+                " GROUP BY chat_id ORDER BY oldest LIMIT ?",
+                (max(1, int(limit)),)).fetchall()
+        return [row[0] for row in rows]
+
     def mark_outbound_read(self, display_id, message_id, now=None):
         now = time.time() if now is None else float(now)
         with self._lock:

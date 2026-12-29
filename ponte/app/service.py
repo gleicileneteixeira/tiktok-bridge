@@ -184,6 +184,15 @@ class BridgeService:
         # Visto fase 1: uma marcação por vez, para duas respostas
         # dela ao mesmo tempo não mandarem PATCH read duplicado.
         self._read_patch_lock = threading.Lock()
+        # Visto fase 2 (silencioso): vigia leve só nas conversas com
+        # saída aguardando visto, com descanso por conversa depois de
+        # conferir sem indicador, para não reabrir a mesma conversa
+        # toda hora pesando na sessão.
+        self._seen_watch_last_at = 0.0
+        self._seen_checked_until = {}
+        self._seen_watch_interval = 300.0
+        self._seen_watch_limit = 3
+        self._seen_check_cooldown = 1800.0
         # Entrega por conversa serializada: SSE, resync e aceite de
         # solicitação concorrentes não criam bolha fora de ordem.
         self._dm_chat_locks = {}
@@ -1174,6 +1183,7 @@ class BridgeService:
                     break
                 continue
             messages = self._sort_dm_messages(messages)
+            self._seen_carona(chat_id, messages)
             if not messages:
                 continue
             last = messages[-1]
@@ -1360,6 +1370,16 @@ class BridgeService:
             if (self.robot_enabled() and self.guard.allow_query()
                     and self._sends_active == 0):
                 self.resync()
+                # Visto silencioso: rodada leve a cada poucos minutos,
+                # só conversa aguardando visto e sem não-lida nossa.
+                now = time.monotonic()
+                if now - self._seen_watch_last_at >= \
+                        self._seen_watch_interval:
+                    self._seen_watch_last_at = now
+                    try:
+                        self.check_seen_once()
+                    except Exception as exc:  # noqa: BLE001
+                        self.note(f"Falha na vigia do visto: {exc}")
 
     # -- solicitações de mensagem (aceitar todas) -----------------------
     # Pedido dela (2026-12-28): "você tem uma solicitação de mensagem"
@@ -1488,6 +1508,7 @@ class BridgeService:
                 f"de {chat.get('name') or chat_id}: {exc}")
             return
         messages = self._sort_dm_messages(messages)
+        self._seen_carona(chat_id, messages)
         candidates, allow_fps = self._resync_candidates(chat, messages)
         incoming = [i for i, m in enumerate(messages)
                     if not m.get("from_me") and self._dm_ids(m)]
@@ -1568,8 +1589,10 @@ class BridgeService:
             if self.guard.allow_query():
                 self.guard.mark_authenticated_read(process="ponte-listener")
             chat = (payload or {}).get("chat") or {}
-            for message in self._sort_dm_messages(
-                    (payload or {}).get("messages") or []):
+            upsert_messages = self._sort_dm_messages(
+                (payload or {}).get("messages") or [])
+            self._seen_carona(str(chat.get("id") or ""), upsert_messages)
+            for message in upsert_messages:
                 if isinstance(message, dict) and message.get("from_me"):
                     self._confirm_echo(chat, message)
                 delivered = self.handle_dm_message(chat, message)
@@ -1651,6 +1674,7 @@ class BridgeService:
                 self.note(f"Não consegui ler as mensagens de {chat_id}: {exc}")
                 continue
             messages = self._sort_dm_messages(messages)
+            self._seen_carona(str(chat_id), messages)
             candidates, allow_fps = self._resync_candidates(chat, messages)
             stamps = self._dm_effective_stamps(messages)
             for index, message in enumerate(messages):
@@ -2879,31 +2903,15 @@ class BridgeService:
                 self.note(f"Não consegui confirmar a entrega no ATTO: {exc}")
                 return False
 
-    def _mark_seen_from_reply(self, chat_id, display_id, message,
-                              source="live"):
-        """Visto fase 1, por inferência da resposta dela.
+    def _patch_seen_pending(self, chat_id, pending, motivo, evento):
+        """PATCH read uma vez em cada saída aguardando da lista.
 
-        O TikSocket não expõe sinal de leitura (sem read/seen na
-        mensagem nem evento), então nada de chutar indicador na
-        tela: se ela respondeu na conversa depois da nossa saída
-        entregue, ela viu as anteriores — PATCH read uma vez em
-        cada saída aguardando (acumulativo), registrado no
-        banquinho para não repetir. Só leu e não respondeu: continua
-        aguardando (visto silencioso é fase 2, com prova real do
-        indicador). Não abre conversa para conferir e não marca a
-        conversa dela como lida.
+        Registrado no banquinho para nunca repetir; falha fica
+        visível e a saída continua aguardando para a próxima prova
+        (resposta ou indicador), sem loop nem rajada.
         """
-        stamp = self._dm_stamp(message)
-        reply_at = float(stamp) if stamp else None
-        if source == "resync" and reply_at is None:
-            # Replay sem horário confiável pode ser resposta antiga
-            # entregue tarde: não prova visto de saída posterior.
-            return 0
-        before = reply_at if reply_at is not None else time.time()
         marked = 0
         with self._read_patch_lock:
-            pending = self.store.pending_outbound_reads(
-                chat_id=chat_id, display_id=display_id, before=before)
             for item in pending:
                 source_id = (item.get("source_id")
                              or self.store.get_source_by_display(
@@ -2933,11 +2941,159 @@ class BridgeService:
                 marked += 1
         if marked:
             self.guard.log_outbound(
-                "visto_marcado_resposta", quantidade=marked,
+                evento, quantidade=marked,
                 chat_tail=str(chat_id)[-4:])
             self.note(
                 f"Visto marcado no ATTO em {marked} mensagem(ns): "
-                "a pessoa respondeu na conversa")
+                f"{motivo}")
+        return marked
+
+    def _mark_seen_from_reply(self, chat_id, display_id, message,
+                              source="live"):
+        """Visto fase 1, por inferência da resposta dela.
+
+        Se ela respondeu na conversa depois da nossa saída entregue,
+        ela viu as anteriores — PATCH read uma vez em cada saída
+        aguardando (acumulativo). Não abre conversa para conferir e
+        não marca a conversa dela como lida.
+        """
+        stamp = self._dm_stamp(message)
+        reply_at = float(stamp) if stamp else None
+        if source == "resync" and reply_at is None:
+            # Replay sem horário confiável pode ser resposta antiga
+            # entregue tarde: não prova visto de saída posterior.
+            return 0
+        before = reply_at if reply_at is not None else time.time()
+        pending = self.store.pending_outbound_reads(
+            chat_id=chat_id, display_id=display_id, before=before)
+        return self._patch_seen_pending(
+            chat_id, pending, "a pessoa respondeu na conversa",
+            "visto_marcado_resposta")
+
+    def _mark_seen_from_indicator(self, chat_id, messages):
+        """Visto fase 2: indicador escrito "Visto"/"Seen" na conversa.
+
+        O TikSocket (patch 0009) devolve read=True na nossa mensagem
+        quando o indicador de status aparece logo depois dela (fora
+        da bolha; palavra "visto" digitada não conta). Aqui só marca
+        saída aguardando que casa com a mensagem vista: pelo id do
+        TikTok (acumulativo até ela) ou, sem id casando, entregue até
+        o horário da mensagem vista (+1 min da precisão do TikTok).
+        Sem indicador ou sem casamento confiável, não inventa visto:
+        ausência pode ser só Read status desligado do outro lado.
+        """
+        chat_id = str(chat_id or "")
+        if not chat_id or not messages:
+            return 0
+        read_mine = [m for m in messages
+                     if isinstance(m, dict) and m.get("from_me")
+                     and m.get("read")]
+        if not read_mine:
+            return 0
+        pending = self.store.pending_outbound_reads(chat_id=chat_id)
+        if not pending:
+            return 0
+        read_ids = set()
+        for message in read_mine:
+            for key in ("id", "server_id", "server"):
+                if message.get(key):
+                    read_ids.add(str(message[key]))
+        matched = [p for p in pending
+                   if p.get("tiktok_id")
+                   and str(p["tiktok_id"]) in read_ids]
+        if matched:
+            cutoff = max(p["delivered_at"] for p in matched)
+            chosen = [p for p in pending
+                      if p["delivered_at"] <= cutoff]
+        else:
+            stamps = [float(self._dm_stamp(m)) for m in read_mine
+                      if self._dm_stamp(m)]
+            if not stamps:
+                return 0
+            cutoff = max(stamps) + 60
+            chosen = [p for p in pending
+                      if p["delivered_at"] <= cutoff]
+        if not chosen:
+            return 0
+        return self._patch_seen_pending(
+            chat_id, chosen,
+            "o TikTok mostrou o visto escrito na conversa",
+            "visto_marcado_indicador")
+
+    def _seen_carona(self, chat_id, messages):
+        """Carona: leitura que já abriu a conversa confere o visto.
+
+        Falha aqui nunca trava recebimento/envio: só registra.
+        """
+        try:
+            return self._mark_seen_from_indicator(chat_id, messages)
+        except Exception as exc:  # noqa: BLE001
+            self.note(f"Não consegui conferir o visto escrito: {exc}")
+            return 0
+
+    def seen_watch_enabled(self):
+        return bool(getattr(self.config, "seen_watch_enabled", True))
+
+    def check_seen_once(self, limit=None):
+        """Vigia leve do visto silencioso, uma rodada.
+
+        Só conversa com saída aguardando visto e SEM não-lidas
+        nossas (abrir marcaria a mensagem dela como lida e mostraria
+        para ela que lemos). Poucas por rodada, nunca durante envio,
+        descanso por conversa depois de conferir. A carona nas
+        leituras que já acontecem (resync/painel/envio) continua
+        valendo mesmo com esta vigia desligada.
+        """
+        if not self.robot_enabled() or not self.seen_watch_enabled():
+            return 0
+        if not self.guard.allow_query() or self._sends_active > 0:
+            return 0
+        limit = self._seen_watch_limit if limit is None else limit
+        pending_chats = self.store.pending_outbound_read_chats(limit=20)
+        if not pending_chats:
+            return 0
+        now = time.monotonic()
+        due = [c for c in pending_chats
+               if self._seen_checked_until.get(c, 0) <= now]
+        if not due:
+            return 0
+        try:
+            chats = self.tiktok.chats()
+        except Exception as exc:  # noqa: BLE001
+            if self._guard_logged_out(exc, "ponte-visto"):
+                self.note("Sessão caiu (logged_out): visto parado")
+            return 0
+        unread = {}
+        for chat in chats or []:
+            if isinstance(chat, dict) and chat.get("id"):
+                unread[str(chat["id"])] = bool(chat.get("unread"))
+        marked = 0
+        checked = 0
+        for chat_id in due:
+            if checked >= limit:
+                break
+            if self._sends_active > 0 or not self.robot_enabled():
+                break
+            if chat_id not in unread or unread[chat_id]:
+                # Fora da lista ou com não-lida nossa: não abre.
+                # Descanso curto para não relistar toda hora.
+                self._seen_checked_until[chat_id] = now + 300
+                continue
+            checked += 1
+            self._seen_checked_until[chat_id] = (
+                now + self._seen_check_cooldown)
+            try:
+                messages = self.tiktok.messages(chat_id)
+            except Exception as exc:  # noqa: BLE001 - visível, sem rajada
+                if self._guard_logged_out(exc, "ponte-visto"):
+                    self.note("Sessão caiu (logged_out): visto parado")
+                    break
+                self.note(
+                    "Não consegui conferir o visto de uma conversa: "
+                    f"{exc}")
+                continue
+            marked += self._mark_seen_from_indicator(
+                chat_id, self._sort_dm_messages(messages))
         return marked
 
     def _confirm_echo(self, chat, message):

@@ -2,7 +2,7 @@
 chcp 65001 >nul
 cd /d %~dp0
 echo ============================================
-echo  Robo TikTok no seu computador - instalar
+echo  TikTok Motor no seu computador - instalar
 echo ============================================
 docker --version >nul 2>&1
 if errorlevel 1 (
@@ -19,7 +19,7 @@ set /p AUTO="Quer que o robo ligue sozinho ao ligar o computador? (S/N) "
 if /I "%AUTO%"=="S" powershell -NoProfile -ExecutionPolicy Bypass -File ligar-automatico.ps1 -Acao ligar
 if exist .env (
   echo Ja existe configuracao (.env). Nao vou apagar nada.
-  echo Para ligar, clique em 2-LIGAR.bat
+  echo Para ligar, clique no icone TikTok Motor da area de trabalho.
   pause
   exit /b 0
 )
@@ -34,5 +34,5 @@ echo.
 echo Pronto. Agora abra o arquivo .env no Bloco de Notas
 echo e cole os 3 valores onde esta COLE_AQUI:
 echo identificador da caixa, segredo da caixa e token do tunel.
-echo Salve e depois clique em 2-LIGAR.bat
+echo Salve e depois clique no icone TikTok Motor da area de trabalho.
 pause

@@ -48,7 +48,11 @@ class ArquivosTest(unittest.TestCase):
             "windows/iniciar-automatico.bat",
             "windows/gerar-env.ps1", "windows/criar-atalho.ps1",
             "windows/ligar-automatico.ps1",
-            "windows/docker-compose.yml", "windows/robo-tiktok.ico",
+            "windows/abrir-tiktok-motor.ps1",
+            "windows/gerar-icone.ps1",
+            "windows/docker-compose.yml",
+            # robo-tiktok.ico NÃO é exigido: é binário, não viaja no
+            # Git; nasce na máquina por gerar-icone.ps1.
         ]
         for nome in esperados:
             self.assertTrue((INST / nome).is_file(), nome)

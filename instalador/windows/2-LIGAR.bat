@@ -24,5 +24,6 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo Robo ligado. Agora clique em 4-ABRIR-PAINEL.bat para ler o QR.
+echo Robo ligado. Agora clique no icone TikTok Motor da area
+echo de trabalho para abrir o painel e ler o QR.
 pause

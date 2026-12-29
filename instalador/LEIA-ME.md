@@ -42,25 +42,45 @@ instalador cria sozinho.
    - Se ele disser que falta o Docker, ele abre a página: instale o
      **Docker Desktop**, abra, espere ficar verdinho e clique no
      `1-INSTALAR.bat` de novo.
-   - Ele cria o atalho **Robo TikTok** na área de trabalho, pergunta
-     se quer ligar sozinho ao ligar o computador e cria o `.env`
-     com as chaves novas.
+   - Ele cria o ícone **TikTok Motor** na área de trabalho (com o
+     símbolo do TikTok), pergunta se quer ligar sozinho ao ligar o
+     computador e cria o `.env` com as chaves novas. Se já houver
+     um atalho antigo com outro nome, ele é trocado por este, sem
+     duplicar.
    - Se já existir `.env`, ele **não apaga nada** — instalação de novo
      por cima preserva a configuração.
 3. Abra o arquivo `.env` no Bloco de Notas e cole os 3 valores onde
    está `COLE_AQUI`: identificador da caixa, segredo da caixa e token
    do túnel. Salve.
 4. Desligue o robô antigo da mesma conta (regra de ouro, acima).
-5. Clique em **`2-LIGAR.bat`**. A primeira vez demora alguns minutos
-   baixando as peças. Não feche a janela preta até terminar.
-6. Clique em **`4-ABRIR-PAINEL.bat`**, toque em **Pedir QR** e leia
-   com o TikTok do celular (Perfil → ícone de escanear).
+5. Clique no ícone **TikTok Motor** da área de trabalho. Ele liga o
+   robô (a primeira vez demora alguns minutos baixando as peças; não
+   feche a janela até terminar) e abre o painel. Entre com usuário e
+   senha, toque em **Pedir QR** e leia com o TikTok do celular
+   (Perfil → ícone de escanear).
 
-Para desligar: **`3-DESLIGAR.bat`** (não apaga nada, a sessão fica
-guardada). Ligar sozinho ao ligar o computador:
-**`5-LIGAR-AUTOMATICO.bat`** liga, **`6-NAO-LIGAR-AUTOMATICO.bat`**
-desliga. Seu computador precisa ficar ligado para o robô atender;
-desligou, ele pausa até ligar de novo.
+## No dia a dia: o ícone TikTok Motor
+
+É só clicar no ícone **TikTok Motor** da área de trabalho:
+
+- Se o robô já estiver ligado, ele só abre o painel, rapidinho.
+- Se estiver desligado, ele confere o Docker, liga o robô e abre o
+  painel quando estiver pronto. Se algo faltar (Docker fechado,
+  valor não colado), a janela explica em linguagem simples o que
+  fazer — nada de página morta.
+- **Fechar a aba do painel não desliga o robô.** Ele continua
+  atendendo com a aba fechada.
+- Para desligar de verdade: botão **Desligar robô** no painel ou
+  **`3-DESLIGAR.bat`** na pasta (não apaga nada, a sessão fica
+  guardada).
+- Seu computador precisa ficar ligado para o robô atender;
+  desligou o computador, ele pausa até ligar de novo — aí é só
+  clicar no ícone outra vez.
+
+Ligar sozinho ao ligar o computador: **`5-LIGAR-AUTOMATICO.bat`**
+liga, **`6-NAO-LIGAR-AUTOMATICO.bat`** desliga. O `2-LIGAR.bat` e o
+`4-ABRIR-PAINEL.bat` continuam funcionando como antes; o ícone faz
+os dois de uma vez.
 
 ## Jeito 2 — No seu computador (Linux) ou num servidor
 
@@ -154,6 +174,8 @@ Só depois disso dizemos que funcionou.
 | Arquivo | O que é |
 |---|---|
 | `windows/1-INSTALAR.bat` … `6-NAO-LIGAR-AUTOMATICO.bat` | Instalador Windows, um clique por passo |
+| `windows/abrir-tiktok-motor.ps1` | O que o ícone **TikTok Motor** faz: liga se preciso e abre o painel |
+| `windows/gerar-icone.ps1` | Gera o ícone com o símbolo do TikTok na sua máquina (o desenho não precisa viajar no Git) |
 | `windows/docker-compose.yml` | Robô + ponte + túnel na máquina de casa |
 | `instalar.sh` | Instalador Linux: `--modo maquina` ou `--modo servidor` |
 | `docker-compose.maquina.yml` | Robô + ponte + túnel (Linux, casa) |

@@ -1017,6 +1017,7 @@ class BridgeHTTPServer:
                         comment_dm_notice_text=(form.get("comment_dm_notice_text") or [None])[0],
                         comment_dm_fallback=(form.get("comment_dm_fallback") or [None])[0],
                         comment_like_enabled=(form.get("comment_like_enabled") or [""])[0] == "1",
+                        accept_message_requests=(form.get("accept_message_requests") or [""])[0] == "1",
                         auto_trigger_type=(form.get("auto_trigger_type") or [None])[0],
                         auto_trigger_keywords=(form.get("auto_trigger_keywords") or [None])[0],
                         auto_trigger_regex=(form.get("auto_trigger_regex") or [None])[0],

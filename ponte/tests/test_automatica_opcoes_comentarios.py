@@ -70,11 +70,15 @@ class TestAutomaticaDMOpcoes(unittest.TestCase):
         service, tiktok = _service()
         _enable(service, "primeira")
         chats = [{"id": "velha"}, {"id": "nova"}]
+        agora = time.time()
         tiktok.messages.side_effect = lambda cid: (
-            [{"id": "a", "from_me": False, "text": "oi"},
-             {"id": "b", "from_me": False, "text": "quero"}]
+            [{"id": "a", "from_me": False, "text": "oi",
+              "at": agora - 30 * 24 * 3600},
+             {"id": "b", "from_me": False, "text": "quero",
+              "at": agora - 30 * 24 * 3600 + 60}]
             if cid == "velha" else
-            [{"id": "c", "from_me": False, "text": "oi"}])
+            [{"id": "c", "from_me": False, "text": "oi",
+              "at": agora - 60}])
         self.assertEqual(service.scan_auto_message_backlog(chats), 1)
         time.sleep(0.15)
         sent = [c[0][0] for c in tiktok.send_message.call_args_list]

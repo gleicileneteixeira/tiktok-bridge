@@ -215,7 +215,8 @@ class TestCaixinhaUnificada(unittest.TestCase):
         tiktok.send_message.reset_mock()
         chats = [{"id": "a"}, {"id": "b"}, {"id": "c"}]
         tiktok.messages.side_effect = lambda cid: [
-            {"id": cid + "1", "from_me": cid == "c", "text": "oi"}]
+            {"id": cid + "1", "from_me": cid == "c", "text": "oi",
+             "at": time.time() - 60}]
         self.assertEqual(service.scan_auto_message_backlog(chats), 2)
         # Rescan não reseta nem duplica quem já aguarda.
         self.assertEqual(service.scan_auto_message_backlog(chats), 0)

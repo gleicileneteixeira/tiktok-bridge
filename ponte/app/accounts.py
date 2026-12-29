@@ -147,6 +147,9 @@ class AccountManager:
             threading.Thread(target=service.comment_loop,
                              name=f"conta-{session}-comentarios",
                              daemon=True).start()
+            threading.Thread(target=service.requests_loop,
+                             name=f"conta-{session}-solicitacoes",
+                             daemon=True).start()
         return service
 
     def _build_service(self, account, secret=""):

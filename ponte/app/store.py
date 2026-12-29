@@ -70,6 +70,38 @@ CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+-- Saídas já entregues no TikTok aguardando o "visto" no ATTO
+-- (fase 1: visto inferido quando a pessoa responde na conversa).
+-- Diferente de delivered, esta tabela EXPIRA (~7 dias): ela não é
+-- registro anti-replay, é só a fila do tique de visto. Apagar daqui
+-- nunca apaga ID de entrega nem volume.
+CREATE TABLE IF NOT EXISTS outbound_read_pending (
+    display_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    chat_id TEXT NOT NULL DEFAULT '',
+    source_id TEXT NOT NULL DEFAULT '',
+    tiktok_id TEXT NOT NULL DEFAULT '',
+    client_id TEXT NOT NULL DEFAULT '',
+    delivered_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    read_at REAL,
+    PRIMARY KEY (display_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_outbound_read_pending_chat
+    ON outbound_read_pending (chat_id, read_at, delivered_at);
+-- Fronteira de histórico por conversa: mensagem original até aqui é
+-- passado já registrado; não entra no ATTO como se fosse de hoje.
+CREATE TABLE IF NOT EXISTS dm_frontiers (
+    chat_id TEXT PRIMARY KEY,
+    frontier_at REAL NOT NULL,
+    updated_at TEXT NOT NULL
+);
+-- Webhook de saída já processado (anti-replay atravessa reinício;
+-- antes era só memória e replay após reiniciar reenviava a bolha).
+CREATE TABLE IF NOT EXISTS outbound_webhooks (
+    message_id INTEGER PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
 """
 
 # Tabelas do alicerce multi-conta/multi-conexão (API + painel).
@@ -397,6 +429,140 @@ class Store:
                         " OR chatwoot_message_id = 0)",
                         (chatwoot_message_id, kind, tiktok_id))
             self._conn.commit()
+
+    # -- visto (read) das saídas entregues, fase 1 ----------------------
+    # A saída entregue fica aguardando aqui (atravessa reinício no
+    # volume) até a pessoa responder na conversa: aí a ponte manda
+    # PATCH read uma vez e marca read_at, sem repetir. Sem resposta,
+    # expira em ~7 dias e sai da fila — sem inventar visto e sem
+    # tocar na tabela delivered (IDs para sempre).
+
+    OUTBOUND_READ_TTL_SECONDS = 7 * 24 * 3600
+
+    def save_outbound_read_pending(self, chat_id, display_id, message_id,
+                                   source_id="", tiktok_id="",
+                                   client_id="", now=None,
+                                   ttl_seconds=None):
+        if not display_id or not isinstance(message_id, int):
+            return False
+        now = time.time() if now is None else float(now)
+        ttl = (self.OUTBOUND_READ_TTL_SECONDS if ttl_seconds is None
+               else float(ttl_seconds))
+        with self._lock:
+            self._prune_outbound_read_pending(now)
+            self._conn.execute(
+                "INSERT OR IGNORE INTO outbound_read_pending"
+                " (display_id, message_id, chat_id, source_id, tiktok_id,"
+                "  client_id, delivered_at, expires_at, read_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+                (display_id, message_id, str(chat_id or ""),
+                 str(source_id or ""), str(tiktok_id or ""),
+                 str(client_id or ""), now, now + ttl))
+            # Eco/retorno podem confirmar duas vezes: completa o que
+            # faltava, mas nunca ressuscita quem já virou visto.
+            self._conn.execute(
+                "UPDATE outbound_read_pending SET"
+                " chat_id = CASE WHEN chat_id = '' THEN ? ELSE chat_id END,"
+                " source_id = CASE WHEN source_id = '' THEN ?"
+                "   ELSE source_id END,"
+                " tiktok_id = CASE WHEN tiktok_id = '' THEN ?"
+                "   ELSE tiktok_id END,"
+                " client_id = CASE WHEN client_id = '' THEN ?"
+                "   ELSE client_id END"
+                " WHERE display_id = ? AND message_id = ?"
+                " AND read_at IS NULL",
+                (str(chat_id or ""), str(source_id or ""),
+                 str(tiktok_id or ""), str(client_id or ""),
+                 display_id, message_id))
+            self._conn.commit()
+            return True
+
+    def _prune_outbound_read_pending(self, now):
+        # Só esta fila expira; delivered/IDs nunca são apagados aqui.
+        self._conn.execute(
+            "DELETE FROM outbound_read_pending WHERE expires_at <= ?",
+            (float(now),))
+
+    def pending_outbound_reads(self, chat_id="", display_id=None,
+                               before=None, now=None):
+        """Saídas aguardando visto desta conversa, da mais antiga p/ nova.
+
+        Casa por display_id (conversa do ATTO) ou chat_id (TikTok):
+        o id do chat pode ter sido resolvido/trocado no envio.
+        `before` limita às entregues antes daquele instante (a
+        resposta dela só prova visto do que já tinha saído).
+        """
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            self._prune_outbound_read_pending(now)
+            self._conn.commit()
+            rows = self._conn.execute(
+                "SELECT display_id, message_id, chat_id, source_id,"
+                " tiktok_id, client_id, delivered_at, expires_at"
+                " FROM outbound_read_pending"
+                " WHERE read_at IS NULL"
+                " AND ((? IS NOT NULL AND display_id = ?)"
+                "      OR (? != '' AND chat_id = ?))"
+                " AND (? IS NULL OR delivered_at < ?)"
+                " ORDER BY delivered_at, message_id",
+                (display_id, display_id, str(chat_id or ""),
+                 str(chat_id or ""), before, before)).fetchall()
+        keys = ("display_id", "message_id", "chat_id", "source_id",
+                "tiktok_id", "client_id", "delivered_at", "expires_at")
+        return [dict(zip(keys, row)) for row in rows]
+
+    def mark_outbound_read(self, display_id, message_id, now=None):
+        now = time.time() if now is None else float(now)
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE outbound_read_pending SET read_at = ?"
+                " WHERE display_id = ? AND message_id = ?"
+                " AND read_at IS NULL",
+                (now, display_id, message_id))
+            self._conn.commit()
+            return cursor.rowcount > 0
+
+    def discard_outbound_read_pending(self, display_id, message_id):
+        """Saída que virou falha não aguarda visto."""
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM outbound_read_pending"
+                " WHERE display_id = ? AND message_id = ?"
+                " AND read_at IS NULL",
+                (display_id, message_id))
+            self._conn.commit()
+
+    def get_dm_frontier(self, chat_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT frontier_at FROM dm_frontiers WHERE chat_id = ?",
+                (str(chat_id),)).fetchone()
+            return row[0] if row else None
+
+    def set_dm_frontier(self, chat_id, frontier_at):
+        if not chat_id or not frontier_at:
+            return
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO dm_frontiers (chat_id, frontier_at, updated_at)"
+                " VALUES (?, ?, ?)"
+                " ON CONFLICT(chat_id) DO UPDATE SET"
+                " frontier_at = MAX(frontier_at, excluded.frontier_at),"
+                " updated_at = excluded.updated_at",
+                (str(chat_id), float(frontier_at), _now()))
+            self._conn.commit()
+
+    def claim_outbound_webhook(self, message_id):
+        """True só na primeira vez; replay do mesmo webhook é False."""
+        if not isinstance(message_id, int):
+            return True
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT OR IGNORE INTO outbound_webhooks"
+                " (message_id, created_at) VALUES (?, ?)",
+                (message_id, _now()))
+            self._conn.commit()
+            return cursor.rowcount > 0
 
     def get_conversation(self, tiktok_chat_id):
         with self._lock:

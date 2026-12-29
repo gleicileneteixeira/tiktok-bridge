@@ -192,6 +192,26 @@ class TikSocketClient:
         data = self._request("GET", self._account_path("/chats"))
         return data.get("chats", []) if isinstance(data, dict) else []
 
+    def message_requests(self):
+        """Solicitações de mensagem paradas (GET /requests).
+
+        Endpoint real do TikSocket fixado: devolve {"requests": [...]}
+        com id/nome/prévia/não-lida de cada solicitação.
+        """
+        data = self._request("GET", self._account_path("/requests"))
+        return data.get("requests", []) if isinstance(data, dict) else []
+
+    def accept_request(self, chat_id):
+        """Aceita UMA solicitação de mensagem (POST /requests/{chat}).
+
+        Só solicitação de mensagem — nunca login/segurança. O
+        TikSocket abre a solicitação, clica Aceitar/Accept e confere
+        que o botão sumiu; falha volta como erro visível.
+        """
+        path = self._account_path(
+            f"/requests/{urllib.parse.quote(str(chat_id), safe='')}")
+        return self._request("POST", path, {}, timeout=SEND_TIMEOUT_SECONDS)
+
     def messages(self, chat_id):
         path = self._account_path(f"/chats/{urllib.parse.quote(str(chat_id), safe='')}/messages")
         data = self._request("GET", path)

@@ -89,7 +89,8 @@ class TestReplayDm(unittest.TestCase):
         service.store.set_state("auto_message_last_at:0:1:111:222", "0")
         tiktok.chats.return_value = [dict(CHAT)]
         tiktok.messages.return_value = [
-            {"id": "m1", "kind": "text", "text": "Oi", "from_me": False}]
+            {"id": "m1", "kind": "text", "text": "Oi", "from_me": False,
+             "at": time.time() - 60}]
         service._last_backlog_scan_at = 0
         service.resync(force=True)
         service.resync()  # rajada: coalescido, zero leitura nova

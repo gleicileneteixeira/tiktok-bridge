@@ -65,6 +65,7 @@ def main():
     threading.Thread(target=service.sse_loop, name="sse", daemon=True).start()
     threading.Thread(target=service.watchdog_loop, name="vigia-dm", daemon=True).start()
     threading.Thread(target=service.comment_loop, name="comentarios", daemon=True).start()
+    threading.Thread(target=service.requests_loop, name="solicitacoes", daemon=True).start()
     if not service.comments_enabled:
         service.note("Comentários automáticos desligados no painel: nenhuma varredura até ligar em Fluxo/Automação")
     BridgeHTTPServer(config, service, account_manager=manager).start()

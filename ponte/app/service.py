@@ -127,6 +127,14 @@ class BridgeService:
         # Acorda a varredura de comentários na hora em que ela liga a
         # automática no painel, sem esperar o próximo ciclo/reiniciar.
         self._comment_wake = threading.Event()
+        # Solicitações de mensagem: vigia leve aceita todas (inclusive
+        # as já paradas) para a DM cair no ATTO. Falha por conversa
+        # entra em descanso para não martelar a mesma solicitação.
+        self._requests_wake = threading.Event()
+        self._requests_failed_until = {}
+        self._requests_last_error = ""
+        self._requests_limit_per_round = 10
+        self._requests_pause_seconds = 2.0
         # Trava de status real: "Conectado" só após leitura autenticada
         # recente; logged_out para consultas e avisa uma vez (ordem da
         # Gleice, 2026-12-24). Aviso único vai para a equipe no Chatwoot.
@@ -173,6 +181,13 @@ class BridgeService:
         # dele. Incerto nunca repete: espera o eco, sem duplicar.
         self._echo_lock = threading.Lock()
         self._patch_lock = threading.Lock()
+        # Visto fase 1: uma marcação por vez, para duas respostas
+        # dela ao mesmo tempo não mandarem PATCH read duplicado.
+        self._read_patch_lock = threading.Lock()
+        # Entrega por conversa serializada: SSE, resync e aceite de
+        # solicitação concorrentes não criam bolha fora de ordem.
+        self._dm_chat_locks = {}
+        self._dm_chat_locks_guard = threading.Lock()
         self._echo_pending = {}
         self._echo_confirm_wait = 8.0
         self._echo_ttl = 600.0
@@ -270,6 +285,7 @@ class BridgeService:
             "comment_dm_notice_text")
         comment_dm_fallback = self.store.get_state("comment_dm_fallback")
         comment_like = self.store.get_state("comment_like_enabled")
+        accept_requests = self.store.get_state("accept_message_requests")
         stored = {key: self.store.get_state(key) for key in (
             "auto_trigger_type", "auto_trigger_keywords",
             "auto_trigger_regex", "comment_trigger_type",
@@ -412,6 +428,11 @@ class BridgeService:
             "comment_like_enabled": (
                 bool(getattr(self.config, "comment_like_enabled", True))
                 if comment_like is None else comment_like == "1"),
+            # Aceitar solicitações de mensagem: nasce ligado (pedido
+            # dela); a tela manda e pode desligar.
+            "accept_message_requests": (
+                bool(getattr(self.config, "accept_message_requests", True))
+                if accept_requests is None else accept_requests == "1"),
             "comments_enabled": self.comments_enabled,
             "robot_enabled": self.robot_enabled(),
             # Gatilhos + tempo/filtros (DM e comentários).
@@ -525,6 +546,10 @@ class BridgeService:
             current["comment_like_enabled"]
             if trigger_options.get("comment_like_enabled") is None
             else bool(trigger_options["comment_like_enabled"]))
+        accept_requests = (
+            current["accept_message_requests"]
+            if trigger_options.get("accept_message_requests") is None
+            else bool(trigger_options["accept_message_requests"]))
         # Gatilhos/tempo/filtros: campo ausente mantém o atual.
         from .triggers import (
             normalize_trigger_type, parse_ignore_list, validate_regex)
@@ -645,6 +670,8 @@ class BridgeService:
         self.store.set_state("comment_dm_fallback", comment_dm_fallback)
         self.store.set_state(
             "comment_like_enabled", "1" if comment_like else "0")
+        self.store.set_state(
+            "accept_message_requests", "1" if accept_requests else "0")
         self.store.set_state("auto_trigger_type", trigger_type)
         self.store.set_state(
             "auto_trigger_keywords", "\n".join(trigger_keywords))
@@ -679,6 +706,8 @@ class BridgeService:
             self.store.set_state("auto_example_unknown_saved", "1")
         # Ligou/desligou comentários no painel: acorda a varredura já.
         self._comment_wake.set()
+        # Idem solicitações: ligou, aceita as paradas sem esperar.
+        self._requests_wake.set()
         if not auto_enabled:
             self._cancel_all_auto_messages()
         else:
@@ -1144,10 +1173,15 @@ class BridgeService:
                 if self._guard_logged_out(exc, "ponte-auto-backlog", suspect=True):
                     break
                 continue
-            messages = [m for m in (messages or []) if isinstance(m, dict)]
+            messages = self._sort_dm_messages(messages)
             if not messages:
                 continue
             last = messages[-1]
+            if not last.get("from_me") and (
+                    not self._dm_stamp(last) or self._is_old_dm(last)):
+                # Antiga ou sem horário confiável só aparecendo na
+                # varredura não é mensagem nova: automática não dispara.
+                continue
             if last.get("from_me"):
                 self._human_replied(chat_id, last.get("text"))
                 # Conversa com resposta nossa não é primeira: registra
@@ -1327,6 +1361,156 @@ class BridgeService:
                     and self._sends_active == 0):
                 self.resync()
 
+    # -- solicitações de mensagem (aceitar todas) -----------------------
+    # Pedido dela (2026-12-28): "você tem uma solicitação de mensagem"
+    # e a DM não aparece enquanto não aceita — havia 115 paradas.
+    # Caminho real do TikSocket fixado: GET /requests lista e
+    # POST /requests/{chat} aceita (patch 0008 traduz os rótulos
+    # pt-BR "Solicitações de mensagem"/"Aceitar"). Só solicitação de
+    # mensagem, nunca login/segurança.
+
+    def accept_requests_enabled(self):
+        stored = self.store.get_state("accept_message_requests")
+        if stored is not None:
+            return stored == "1"
+        return bool(getattr(self.config, "accept_message_requests", True))
+
+    def requests_loop(self, interval_seconds=120):
+        """Vigia leve: aceita as paradas e as novas, em rodadas.
+
+        Rodada cheia (bateu o limite) volta logo para continuar a
+        fila das antigas; rodada vazia espera o intervalo normal.
+        """
+        while not self._stop.is_set():
+            accepted = 0
+            try:
+                accepted = self.accept_message_requests_once()
+            except Exception as exc:  # noqa: BLE001 - vigia não morre
+                self.note(f"Falha na vigia de solicitações: {exc}")
+            wait = 15 if accepted >= self._requests_limit_per_round \
+                else interval_seconds
+            self._requests_wake.wait(wait)
+            self._requests_wake.clear()
+
+    def accept_message_requests_once(self, limit=None):
+        """Uma rodada: lista, aceita até o limite, resync no fim.
+
+        Devolve quantas aceitou. Respeita robô desligado, logged_out
+        e envio ativo; falha fica visível nos eventos (sem virar
+        conversa) e a conversa que falhou descansa 30 min para não
+        martelar a mesma solicitação.
+        """
+        if not self.robot_enabled() or not self.accept_requests_enabled():
+            return 0
+        if not self.guard.allow_query() or self._sends_active > 0:
+            return 0
+        limit = self._requests_limit_per_round if limit is None else limit
+        try:
+            requests = self.tiktok.message_requests()
+        except Exception as exc:  # noqa: BLE001
+            if self._guard_logged_out(exc, "ponte-solicitacoes"):
+                self.note(
+                    "Sessão caiu (logged_out): solicitações paradas")
+                return 0
+            message = str(exc)
+            if "no message requests" in message.lower():
+                # Sem entrada de solicitações na tela = nenhuma
+                # parada; não é erro para repetir nos eventos.
+                return 0
+            if message != self._requests_last_error:
+                self._requests_last_error = message
+                self.note(
+                    f"Não consegui listar as solicitações de mensagem: {exc}")
+            return 0
+        self._requests_last_error = ""
+        if not isinstance(requests, list) or not requests:
+            return 0
+        now = time.monotonic()
+        accepted = []
+        for chat in requests:
+            if len(accepted) >= limit:
+                break
+            if self._sends_active > 0 or not self.robot_enabled():
+                break
+            if not isinstance(chat, dict):
+                continue
+            chat_id = str(chat.get("id") or "")
+            if not chat_id:
+                continue
+            if self._requests_failed_until.get(chat_id, 0) > now:
+                continue
+            try:
+                self.tiktok.accept_request(chat_id)
+            except Exception as exc:  # noqa: BLE001 - visível, sem travar
+                if self._guard_logged_out(exc, "ponte-solicitacoes"):
+                    self.note(
+                        "Sessão caiu (logged_out) aceitando solicitação")
+                    break
+                self._requests_failed_until[chat_id] = now + 1800
+                self.guard.log_outbound(
+                    "solicitacao_aceite_falhou", chat_tail=chat_id[-4:])
+                self.note(
+                    "Não consegui aceitar a solicitação de "
+                    f"{chat.get('name') or chat_id}: {exc}")
+                continue
+            accepted.append(chat)
+            self.guard.log_outbound(
+                "solicitacao_aceita", chat_tail=chat_id[-4:])
+            if self._requests_pause_seconds > 0:
+                self._stop.wait(self._requests_pause_seconds)
+        if accepted:
+            names = ", ".join(
+                str(c.get("name") or c.get("id")) for c in accepted[:5])
+            self.note(
+                f"Solicitações de mensagem aceitas: {len(accepted)} "
+                f"({names}{'...' if len(accepted) > 5 else ''}); "
+                "sincronizando para cair no ATTO")
+            # Resync entrega as não lidas sem duplicar (IDs no
+            # banquinho barram as já entregues).
+            self.resync(force=True)
+            for chat in accepted:
+                chat_id = str(chat.get("id") or "")
+                if chat_id and not self.store.get_conversation(chat_id):
+                    # Já estava lida no TikTok (resync só pega não
+                    # lidas) ou conversa nova: entrega a cauda direto.
+                    self._deliver_accepted_request(chat)
+        return len(accepted)
+
+    def _deliver_accepted_request(self, chat):
+        chat_id = str(chat.get("id") or "")
+        if not chat_id:
+            return
+        try:
+            messages = self.tiktok.messages(chat_id)
+        except Exception as exc:  # noqa: BLE001
+            self.note(
+                "Aceitei a solicitação, mas não consegui ler a conversa "
+                f"de {chat.get('name') or chat_id}: {exc}")
+            return
+        messages = self._sort_dm_messages(messages)
+        candidates, allow_fps = self._resync_candidates(chat, messages)
+        incoming = [i for i, m in enumerate(messages)
+                    if not m.get("from_me") and self._dm_ids(m)]
+        # Sem âncora conhecida, só a cauda (últimas 5 recebidas):
+        # a solicitação aparece no ATTO sem inundar com histórico
+        # inteiro de conversa antiga.
+        if len(candidates) > 5 and len(candidates) == len(incoming):
+            candidates = set(incoming[-5:])
+        stamps = self._dm_effective_stamps(messages)
+        for index, message in enumerate(messages):
+            if message.get("from_me"):
+                self._confirm_echo(chat, message)
+                continue
+            if index not in candidates:
+                # Sem horário não registra como histórico definitivo:
+                # leitura futura com horário ainda pode entregar.
+                if stamps[index] is not None:
+                    self._baseline_dm(chat_id, message)
+                continue
+            self.handle_dm_message(
+                chat, message, source="resync",
+                allow_fingerprints=allow_fps)
+
     def handle_event(self, event, payload):
         if not self.robot_enabled():
             return
@@ -1384,7 +1568,8 @@ class BridgeService:
             if self.guard.allow_query():
                 self.guard.mark_authenticated_read(process="ponte-listener")
             chat = (payload or {}).get("chat") or {}
-            for message in (payload or {}).get("messages") or []:
+            for message in self._sort_dm_messages(
+                    (payload or {}).get("messages") or []):
                 if isinstance(message, dict) and message.get("from_me"):
                     self._confirm_echo(chat, message)
                 delivered = self.handle_dm_message(chat, message)
@@ -1465,8 +1650,9 @@ class BridgeService:
                     return
                 self.note(f"Não consegui ler as mensagens de {chat_id}: {exc}")
                 continue
-            messages = [m for m in (messages or []) if isinstance(m, dict)]
+            messages = self._sort_dm_messages(messages)
             candidates, allow_fps = self._resync_candidates(chat, messages)
+            stamps = self._dm_effective_stamps(messages)
             for index, message in enumerate(messages):
                 if message.get("from_me"):
                     self._confirm_echo(chat, message)
@@ -1476,8 +1662,11 @@ class BridgeService:
                     # registra os aliases, nunca entrega de novo. Era
                     # assim que uma mensagem antiga (entregue por outra
                     # ponte/versão, sem registro nesta base, ou com id
-                    # instável) reaparecia entre as novas.
-                    self._baseline_dm(str(chat_id), message)
+                    # instável) reaparecia entre as novas. Sem horário
+                    # não registra definitivo: leitura futura com
+                    # horário ainda pode entregar.
+                    if stamps[index] is not None:
+                        self._baseline_dm(str(chat_id), message)
                     continue
                 self.handle_dm_message(
                     chat, message, source="resync",
@@ -1497,26 +1686,40 @@ class BridgeService:
         fingerprint) é a âncora — tudo até ela é histórico, só o que
         vem depois é candidato (backlog legítimo continua entrando,
         mesmo repetindo texto de mensagem antiga). Sem âncora nenhuma
-        (base vazia/conversa nova), o contador de não lidas limita a
-        cauda: só as últimas `unread` recebidas são candidatas.
-        Sem âncora e sem contador numérico, mantém o comportamento
-        antigo (todas candidatas) para não perder backlog legítimo.
+        (conversa vista pela primeira vez, ex.: solicitação antiga
+        aceita), só a cauda recente entra: contador de não lidas ou,
+        sem contador (unread é só sim/não no TikSocket), as últimas
+        5 recebidas — nunca o histórico inteiro como se fosse hoje.
+
+        Antiga de verdade (horário original há mais de 24 h, ou antes
+        da fronteira registrada) nunca é candidata: o ATTO carimbaria
+        a hora da entrega e ela pareceria de hoje (caso 2026-12-28,
+        antigas carimbadas 22:02). Fica registrada como histórico,
+        com evento visível, e só o que vem depois entra.
         """
         chat_id = str(chat.get("id") or "")
         incoming = [i for i, m in enumerate(messages)
                     if not m.get("from_me") and self._dm_ids(m)]
         anchor = None
+        seen_fps = set()
         for index in incoming:
             message = messages[index]
-            known_ids = (self._dm_ids(message)
-                         + self._dm_fingerprints(chat_id, message))
+            fps = self._dm_fingerprints(chat_id, message)
+            known_ids = self._dm_ids(message) + fps
+            # Repetição legítima do mesmo texto/minuto aparece duas
+            # vezes na lista com ids diferentes: a segunda não vira
+            # âncora só pelo fingerprint igual ao da primeira.
+            repeated_in_list = bool(seen_fps.intersection(fps))
+            seen_fps.update(fps)
+            if repeated_in_list and not any(
+                    self.store.was_delivered("dm", x)
+                    for x in self._dm_ids(message)):
+                continue
             if any(self.store.was_delivered("dm", x) for x in known_ids):
                 anchor = index
         if anchor is not None:
             candidates = {i for i in incoming if i > anchor}
         else:
-            candidates = None
-        if candidates is None:
             unread = chat.get("unread")
             if isinstance(unread, bool):
                 unread = None
@@ -1525,7 +1728,55 @@ class BridgeService:
             if isinstance(unread, int) and unread >= 1:
                 candidates = set(incoming[-unread:])
             else:
-                candidates = set(incoming)
+                candidates = set(incoming[-5:])
+        stamps = self._dm_effective_stamps(messages)
+        frontier = self.store.get_dm_frontier(chat_id)
+        cutoff = time.time() - self.OLD_DM_HOLD_SECONDS
+        held = []
+        held_no_stamp = []
+        for index in sorted(candidates):
+            stamp = stamps[index]
+            if stamp is None and anchor is None:
+                # Sem horário confiável e sem posição depois da última
+                # conhecida, aparecer agora não prova que é nova.
+                held_no_stamp.append(index)
+            elif stamp is not None and (
+                    stamp < cutoff
+                    or (frontier is not None and (
+                        stamp < frontier
+                        or (stamp == frontier and anchor is None)))):
+                # Fronteira da Gleice: só a próxima DEPOIS da última
+                # conhecida entra; anterior/igual é histórico. Igual
+                # só entra com posição depois da âncora, porque o
+                # horário do TikTok tem precisão de minuto.
+                held.append(index)
+        if held_no_stamp:
+            candidates -= set(held_no_stamp)
+            self.guard.log_outbound(
+                "historico_sem_horario_segurado",
+                quantidade=len(held_no_stamp),
+                chat_tail=chat_id[-4:])
+            self.note(
+                f"{len(held_no_stamp)} mensagem(ns) sem horário "
+                f"confiável de {chat.get('name') or chat_id} "
+                "segurada(s): não entram como novas só por "
+                "aparecerem agora")
+        if held:
+            candidates -= set(held)
+            unknown_held = [
+                i for i in held
+                if not any(self.store.was_delivered("dm", x) for x in
+                           self._dm_ids(messages[i]))]
+            if unknown_held:
+                self.guard.log_outbound(
+                    "historico_antigo_segurado",
+                    quantidade=len(unknown_held),
+                    chat_tail=chat_id[-4:])
+                self.note(
+                    f"Histórico antigo segurado: {len(unknown_held)} "
+                    f"mensagem(ns) antiga(s) de {chat.get('name') or chat_id} "
+                    "registrada(s) sem entrar no ATTO como se fosse de "
+                    "hoje; só mensagem nova depois da fronteira entra")
         # Fingerprint de mensagem do histórico não barra candidata
         # depois da fronteira repetindo o mesmo texto ("oi" de novo é
         # mensagem nova legítima; a posição na conversa prova). Já
@@ -1545,6 +1796,9 @@ class BridgeService:
             return
         aliases = ids + self._dm_fingerprints(chat_id, message)
         self.store.mark_history_baseline("dm", aliases)
+        stamp = self._dm_stamp(message)
+        if stamp:
+            self.store.set_dm_frontier(chat_id, float(stamp))
 
     # -- DM chegando ------------------------------------------------------
 
@@ -1568,7 +1822,11 @@ class BridgeService:
         passava. Formato não reconhecido (ex.: rótulo relativo) é
         instável por natureza: fica fora, como se não houvesse.
         """
-        for key in ("created_at", "timestamp", "time", "ts", "sent_at"):
+        # "at" é o horário original que o TikSocket devolve (epoch,
+        # precisão de minuto, do separador da conversa). Ele era
+        # ignorado: fingerprint/visto/ordem ficavam sem horário.
+        for key in ("at", "created_at", "timestamp", "time", "ts",
+                    "sent_at"):
             value = (message or {}).get(key)
             if value in (None, ""):
                 continue
@@ -1607,7 +1865,18 @@ class BridgeService:
         só, ressuscite replay de mensagem já entregue.
         """
         fingerprints = [cls._dm_fingerprint(chat_id, message)]
-        for key in ("created_at", "timestamp", "time", "ts", "sent_at"):
+        # Legado sem horário: bases gravadas quando "at" (único
+        # horário do TikSocket) era ignorado. Só nesse caso, para
+        # repetição legítima do mesmo texto em outro dia não cair.
+        if (message or {}).get("at") not in (None, "") and not any(
+                (message or {}).get(key) not in (None, "")
+                for key in ("created_at", "timestamp", "time", "ts",
+                            "sent_at")):
+            no_stamp = cls._dm_fingerprint(chat_id, message, stamp="")
+            if no_stamp not in fingerprints:
+                fingerprints.append(no_stamp)
+        for key in ("at", "created_at", "timestamp", "time", "ts",
+                    "sent_at"):
             if (message or {}).get(key) not in (None, ""):
                 legacy = cls._dm_fingerprint(
                     chat_id, message, stamp=str(message[key]))
@@ -1616,6 +1885,57 @@ class BridgeService:
                 break
         return fingerprints
 
+    # Mensagem original mais velha que isto não entra no ATTO como
+    # se fosse de agora (o ATTO carimba a hora da criação): fica
+    # registrada como histórico, com evento visível, e só o que vem
+    # depois da fronteira entra. Caso 2026-12-28: antigas de dias
+    # atrás caíram carimbadas 22:02 e ela respondeu achando que era
+    # de hoje.
+    OLD_DM_HOLD_SECONDS = 24 * 3600
+
+    @classmethod
+    def _dm_effective_stamps(cls, messages):
+        """Horário original por mensagem, herdando o do bloco.
+
+        O TikTok só carimba alguns separadores (precisão de minuto);
+        mensagem agrupada sem horário herda o último conhecido, e as
+        primeiras sem horário herdam o primeiro conhecido seguinte.
+        """
+        stamps = []
+        last = None
+        for message in messages:
+            stamp = cls._dm_stamp(message)
+            value = float(stamp) if stamp else None
+            if value is not None:
+                last = value
+            stamps.append(value if value is not None else last)
+        first = next((s for s in stamps if s is not None), None)
+        return [s if s is not None else first for s in stamps]
+
+    @classmethod
+    def _sort_dm_messages(cls, messages):
+        """Ordem cronológica original estável.
+
+        Ordena pelo horário original efetivo e, no empate (mesmo
+        minuto/sem horário), mantém a ordem da conversa como veio
+        do TikTok. Sem horário nenhum, não mexe em nada.
+        """
+        messages = [m for m in (messages or []) if isinstance(m, dict)]
+        stamps = cls._dm_effective_stamps(messages)
+        if all(s is None for s in stamps):
+            return messages
+        return [m for _, m in sorted(
+            enumerate(messages),
+            key=lambda pair: (stamps[pair[0]] or 0, pair[0]))]
+
+    @classmethod
+    def _is_old_dm(cls, message, now=None):
+        stamp = cls._dm_stamp(message)
+        if not stamp:
+            return False
+        now = time.time() if now is None else now
+        return float(stamp) < now - cls.OLD_DM_HOLD_SECONDS
+
     @classmethod
     def _dm_episode(cls, chat_id, message):
         ids = cls._dm_ids(message)
@@ -1623,6 +1943,25 @@ class BridgeService:
 
     def handle_dm_message(self, chat, message, source="live",
                           allow_fingerprints=()):
+        """Entrega serializada por conversa (ordem estável)."""
+        chat_id = ""
+        if isinstance(message, dict):
+            chat_id = str((chat or {}).get("id")
+                          or message.get("chat_id") or "")
+        if not chat_id:
+            return self._handle_dm_message(
+                chat, message, source=source,
+                allow_fingerprints=allow_fingerprints)
+        with self._dm_chat_locks_guard:
+            lock = self._dm_chat_locks.setdefault(
+                chat_id, threading.Lock())
+        with lock:
+            return self._handle_dm_message(
+                chat, message, source=source,
+                allow_fingerprints=allow_fingerprints)
+
+    def _handle_dm_message(self, chat, message, source="live",
+                           allow_fingerprints=()):
         """Entrega uma DM uma única vez. Devolve True só se entregou
         agora (replay/duplicata devolve False e não agenda nada)."""
         if not isinstance(message, dict):
@@ -1646,6 +1985,25 @@ class BridgeService:
         if any(self.store.was_delivered("dm", x) for x in check_ids):
             # Grava aliases para o próximo replay cair em qualquer id.
             self.store.claim_delivered("dm", check_ids, ids + fingerprints)
+            return False
+        _stamp_raw = self._dm_stamp(message)
+        stamp = float(_stamp_raw) if _stamp_raw else None
+        frontier = self.store.get_dm_frontier(chat_id)
+        if self._is_old_dm(message) or (
+                stamp and frontier is not None and stamp < frontier):
+            # Antiga desconhecida (replay/histórico/solicitação velha)
+            # ou anterior à fronteira da última conhecida:
+            # registra como histórico com a data original na fronteira
+            # e NÃO injeta no ATTO carimbada de agora, nem dispara
+            # automática/notificação como nova.
+            self._baseline_dm(chat_id, message)
+            self.guard.log_outbound(
+                "historico_antigo_segurado", quantidade=1,
+                chat_tail=chat_id[-4:])
+            self.note(
+                "Histórico antigo segurado: mensagem antiga de "
+                f"{chat.get('name') or chat_id} registrada sem entrar "
+                "no ATTO como se fosse de hoje")
             return False
         kind = message.get("kind") or "text"
         text = (message.get("text") or "").strip()
@@ -1708,10 +2066,21 @@ class BridgeService:
             self.last_error = str(exc)
             self.note(f"Falha ao entregar DM {msg_id}: {exc}")
             return False
+        if stamp:
+            # Fronteira avança para a última conhecida entregue.
+            self.store.set_dm_frontier(chat_id, stamp)
         self.counters["dm_recebida"] += 1
         self.last_dm_at = self._now()
         self.record_message("recebida", chat_id, text, name)
         self.note(f"DM entregue no Chatwoot ({msg_id})")
+        # Visto fase 1: ela respondeu nesta conversa, então viu as
+        # nossas saídas entregues antes dela. Nunca trava nem desfaz
+        # o recebimento se o PATCH read falhar.
+        try:
+            self._mark_seen_from_reply(chat_id, display_id, message,
+                                       source=source)
+        except Exception as exc:  # noqa: BLE001 - visto nunca trava DM
+            self.note(f"Não consegui marcar o visto no ATTO: {exc}")
         return True
 
     def _download_image(self, url):
@@ -2332,6 +2701,9 @@ class BridgeService:
                     self.guard.log_outbound("webhook_duplicado_ignorado", message_id=message_id)
                     return
                 self._outbound_seen.add(message_id)
+        # Anti-replay persistente: mesmo webhook depois de reiniciar a
+        # ponte não reenvia a mesma bolha (era só memória). Só reserva
+        # quando vai enviar de verdade, abaixo.
         self.guard.log_outbound(
             "webhook_recebido", tipo=tipo, message_id=message_id,
             display_id=display_id, chars=len(content),
@@ -2343,6 +2715,10 @@ class BridgeService:
                 "(sessão caiu) e as consultas estão paradas até a retomada "
                 "manual na página de status.",
             )
+            return
+        if not self.store.claim_outbound_webhook(message_id):
+            self.guard.log_outbound(
+                "webhook_duplicado_ignorado", message_id=message_id)
             return
         if tipo == "dm":
             if content and attrs.get("tiktok_chat_id"):
@@ -2447,6 +2823,7 @@ class BridgeService:
             if entry is None:
                 entry = {
                     "chat_id": str(chat_id or ""), "text": self._norm_text(content),
+                    "client_id": str(client_id or ""),
                     "display_id": display_id, "message_id": message_id,
                     "event": threading.Event(), "confirmed": False,
                     "patched": False, "expires": now + self._echo_ttl,
@@ -2474,12 +2851,94 @@ class BridgeService:
                 self.chatwoot.update_message_status(
                     source_id, display_id, message_id, status,
                     external_source_id=external_source_id, external_error=error)
+                if status == "delivered":
+                    # Entregue aguarda visto no banquinho (fase 1):
+                    # atravessa reinício, expira em ~7 dias, e só
+                    # vira read quando a pessoa responder. Falha ao
+                    # guardar não desfaz a entrega já confirmada.
+                    try:
+                        self.store.save_outbound_read_pending(
+                            entry.get("chat_id"), display_id, message_id,
+                            source_id=source_id,
+                            tiktok_id=external_source_id or "",
+                            client_id=entry.get("client_id") or "")
+                    except Exception as exc:  # noqa: BLE001
+                        self.note(
+                            "Entrega confirmada, mas não consegui guardar "
+                            f"o aguardando-visto: {exc}")
+                elif status == "failed":
+                    try:
+                        self.store.discard_outbound_read_pending(
+                            display_id, message_id)
+                    except Exception:  # noqa: BLE001
+                        pass
                 return True
             except Exception as exc:  # noqa: BLE001 - log visível
                 with self._echo_lock:
                     entry["patched"] = False
                 self.note(f"Não consegui confirmar a entrega no ATTO: {exc}")
                 return False
+
+    def _mark_seen_from_reply(self, chat_id, display_id, message,
+                              source="live"):
+        """Visto fase 1, por inferência da resposta dela.
+
+        O TikSocket não expõe sinal de leitura (sem read/seen na
+        mensagem nem evento), então nada de chutar indicador na
+        tela: se ela respondeu na conversa depois da nossa saída
+        entregue, ela viu as anteriores — PATCH read uma vez em
+        cada saída aguardando (acumulativo), registrado no
+        banquinho para não repetir. Só leu e não respondeu: continua
+        aguardando (visto silencioso é fase 2, com prova real do
+        indicador). Não abre conversa para conferir e não marca a
+        conversa dela como lida.
+        """
+        stamp = self._dm_stamp(message)
+        reply_at = float(stamp) if stamp else None
+        if source == "resync" and reply_at is None:
+            # Replay sem horário confiável pode ser resposta antiga
+            # entregue tarde: não prova visto de saída posterior.
+            return 0
+        before = reply_at if reply_at is not None else time.time()
+        marked = 0
+        with self._read_patch_lock:
+            pending = self.store.pending_outbound_reads(
+                chat_id=chat_id, display_id=display_id, before=before)
+            for item in pending:
+                source_id = (item.get("source_id")
+                             or self.store.get_source_by_display(
+                                 item["display_id"]))
+                if not source_id:
+                    self.note(
+                        "Visto aguardando sem source_id da conversa "
+                        f"{item['display_id']}; não marquei read")
+                    continue
+                try:
+                    self.chatwoot.update_message_status(
+                        source_id, item["display_id"], item["message_id"],
+                        "read",
+                        external_source_id=item.get("tiktok_id") or None)
+                except Exception as exc:  # noqa: BLE001 - visível, sem rajada
+                    # Continua aguardando: próxima resposta dela tenta
+                    # de novo uma vez, sem loop nem travar recebimento.
+                    self.guard.log_outbound(
+                        "visto_patch_falhou", message_id=item["message_id"],
+                        chat_tail=str(chat_id)[-4:])
+                    self.note(
+                        "Não consegui marcar o visto no ATTO "
+                        f"(mensagem {item['message_id']}): {exc}")
+                    continue
+                self.store.mark_outbound_read(
+                    item["display_id"], item["message_id"])
+                marked += 1
+        if marked:
+            self.guard.log_outbound(
+                "visto_marcado_resposta", quantidade=marked,
+                chat_tail=str(chat_id)[-4:])
+            self.note(
+                f"Visto marcado no ATTO em {marked} mensagem(ns): "
+                "a pessoa respondeu na conversa")
+        return marked
 
     def _confirm_echo(self, chat, message):
         """Eco from_me casa por client_id explícito ou chat+texto."""

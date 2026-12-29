@@ -232,6 +232,14 @@ class Config:
             values.get("COMMENT_LIKE_ENABLED", "") or "").strip().lower()
         self.comment_like_enabled = _like_raw not in (
             "0", "false", "no", "nao", "não", "off")
+        # Aceitar automaticamente as solicitações de mensagem para a
+        # DM cair no ATTO (pedido dela, 2026-12-28; havia 115 paradas).
+        # Nasce ligado; ela desliga em Fluxo/Automação. Aviso: aceitar
+        # todas também deixa spam entrar.
+        _accept_raw = str(
+            values.get("ACCEPT_MESSAGE_REQUESTS", "") or "").strip().lower()
+        self.accept_message_requests = _accept_raw not in (
+            "0", "false", "no", "nao", "não", "off")
         # Gatilhos da automática (DM e comentários) + tempo/filtros.
         # Padrões preservam o comportamento anterior: DM aciona em
         # qualquer mensagem, comentários por palavra contida, humano

@@ -138,6 +138,8 @@ a.badge:hover { text-decoration:none; border-color:var(--blue); color:#fff; }
   border-bottom-left-radius:5px; }
 .msg .who { display:block; font-size:11px; font-weight:700; letter-spacing:.04em;
   text-transform:uppercase; opacity:.72; margin-bottom:3px; }
+.msg-time { display:block; text-align:right; font-size:11px; opacity:.72;
+  margin-top:3px; }
 textarea, input[type=text], input[type=password], input:not([type]) { width:100%;
   background:rgba(7,10,20,.8); color:var(--text); border:1px solid #33436a;
   border-radius:12px; padding:11px 13px; font:inherit; }
@@ -430,6 +432,54 @@ PANEL_STYLE = _STYLE
 
 def _esc(value):
     return html.escape(str(value if value is not None else ""))
+
+
+def _msg_stamp(msg):
+    for key in ("at", "created_at", "timestamp", "time", "ts", "sent_at"):
+        value = msg.get(key) if isinstance(msg, dict) else None
+        try:
+            stamp = float(value)
+        except (TypeError, ValueError):
+            continue
+        if stamp > 1e12:
+            stamp /= 1000.0
+        if stamp > 0:
+            return stamp
+    return None
+
+
+def _sort_messages(messages):
+    """Ordem cronológica original estável; sem horário herda o bloco."""
+    if not isinstance(messages, list):
+        return messages
+    stamps, last = [], None
+    for msg in messages:
+        stamp = _msg_stamp(msg)
+        if stamp is not None:
+            last = stamp
+        stamps.append(last)
+    nxt = None
+    for index in range(len(messages) - 1, -1, -1):
+        if stamps[index] is None:
+            stamps[index] = nxt
+        else:
+            nxt = stamps[index]
+    if all(s is None for s in stamps):
+        return messages
+    return [m for _, m in sorted(
+        enumerate(messages), key=lambda p: (stamps[p[0]] or 0, p[0]))]
+
+
+def _msg_time_html(msg):
+    stamp = _msg_stamp(msg)
+    if not stamp:
+        return ""
+    when = time.localtime(stamp)
+    today = time.localtime()
+    label = time.strftime("%H:%M", when)
+    if (when.tm_year, when.tm_yday) != (today.tm_year, today.tm_yday):
+        label = time.strftime("%d/%m ", when) + label
+    return f"<span class='msg-time'>{label}</span>"
 
 
 # Simbolo real do TikTok: a nota oficial com as copias ciano
@@ -880,7 +930,7 @@ class LocalUI:
             cache = self._messages_cache.get(key)
             if not force and cache and time.time() - cache["at"] < 5:
                 return cache["data"]
-        data = (self._client or _client()).messages(chat_id)
+        data = _sort_messages((self._client or _client()).messages(chat_id))
         with self._lock:
             self._messages_cache[key] = {"at": time.time(), "data": data}
         return data
@@ -1204,7 +1254,7 @@ def _render_page(params):
                 text = "[imagem]" if kind == "image" else f"[{kind}]"
             who = "Você" if from_me else "Contato"
             css = "me" if from_me else "them"
-            parts.append(f"<div class='msg {css}'><span class='who'>{who}</span>{_esc(text)}</div>")
+            parts.append(f"<div class='msg {css}'><span class='who'>{who}</span>{_esc(text)}{_msg_time_html(msg)}</div>")
         parts.append("</div>")
         parts.append(
             f"<form method='post' action='/enviar-dm'>"
@@ -1598,12 +1648,44 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "ser bloqueado pela privacidade da pessoa, e link pode ser "
          "filtrado pelo TikTok. Por isso o aviso no comentário também "
          "chama para o WhatsApp.</p>"),
+        ("solicitacoes", "Solicitações de mensagem",
+         "<p>Quem nunca falou com a conta cai em <strong>Solicitações "
+         "de mensagem</strong> no TikTok, e a DM não aparece no ATTO "
+         "enquanto não aceitar. Em <strong>Fluxo/Automação</strong>, "
+         "com a opção ligada (ela já nasce ligada), o robô aceita "
+         "todas — inclusive as já paradas — em rodadas pequenas, "
+         "registra nos eventos e sincroniza para a mensagem cair no "
+         "ATTO com nome da pessoa, sem duplicar as já entregues.</p>"
+         "<p>Só solicitação de <strong>mensagem</strong>: login, "
+         "código e segurança ele nunca aceita. "
+         "<strong>Aviso:</strong> aceitar todas também deixa spam "
+         "entrar; desmarque a opção se preferir aceitar na mão.</p>"),
+        ("visto", "Visto (tique) no ATTO",
+         "<p>Quando você responde pelo ATTO e a mensagem entrega no "
+         "TikTok, ela fica <strong>aguardando visto</strong>. Assim "
+         "que a pessoa <strong>responder na conversa</strong>, o robô "
+         "marca o <strong>visto</strong> nas suas mensagens anteriores "
+         "daquela conversa — ela respondeu, então viu.</p>"
+         "<p>Se a pessoa só ler e não responder, o visto ainda não "
+         "aparece: o TikTok não avisa a leitura para o robô, e ele "
+         "não inventa visto sem prova. O aguardando expira em cerca "
+         "de 7 dias, sem apagar conversa nem mensagem.</p>"),
         ("repetidas", "Mensagem antiga não volta como nova",
          "<p>Cada mensagem tem um ID guardado para sempre num banquinho "
          "interno do robô (sem precisar de outro banco). Se o TikTok "
          "mostrar a conversa antiga de novo, o robô reconhece o ID e "
          "não injeta como nova. Não apague a pasta/volume do robô: é lá "
-         "que os IDs moram.</p>"),
+         "que os IDs moram.</p>"
+         "<p>Além do ID, vale a <strong>fronteira por conversa</strong>: "
+         "o robô guarda a data/hora da última mensagem conhecida e só "
+         "entrega como nova a próxima <strong>depois</strong> dela. "
+         "Mensagem anterior — mesmo de mês passado aparecendo hoje, ou "
+         "de solicitação antiga aceita — fica registrada como "
+         "histórico, com aviso nos eventos, sem entrar no ATTO "
+         "carimbada como se fosse de hoje e sem disparar automática. "
+         "Sem horário confiável, aparecer agora também não vira "
+         "mensagem nova. Na aba DMs, cada bolha mostra a hora "
+         "original do TikTok.</p>"),
         ("multi-contas", "Multi-contas no mesmo robô",
          "<p>Não precisa instalar robô novo por conta: em "
          "Configurações, <strong>Adicionar conta</strong> com nome, @, "
@@ -1705,6 +1787,7 @@ def render_caixinha_page(params, service=None, ui=None):
         "comment_auto_mode": "comentario", "comment_dm_text": "",
         "comment_dm_notice_text": "", "comment_dm_fallback": "nenhum",
         "comment_like_enabled": True,
+        "accept_message_requests": True,
         "comment_dm_display_text": "\n".join(DEFAULT_COMMENT_DM_TEXTS),
         "comment_dm_notice_display_text": "\n".join(
             DEFAULT_COMMENT_DM_NOTICE_TEXTS),
@@ -1935,6 +2018,28 @@ def render_caixinha_page(params, service=None, ui=None):
                 + (" checked" if enter_to_send else "")
                 + "> Enviar com Enter (Shift+Enter quebra linha)</label><br><br>"
             )
+            parts.append("<h3>Solicitações de mensagem" + _help_html(
+                "Solicitações de mensagem",
+                "Quem nunca falou com a conta cai em <strong>Solicitações "
+                "de mensagem</strong> no TikTok e a DM não aparece no ATTO "
+                "enquanto não aceitar. Ligado, o robô aceita todas — "
+                "inclusive as já paradas — em rodadas pequenas, e depois "
+                "sincroniza para a mensagem cair no ATTO sem duplicar. "
+                "Só solicitação de mensagem; login e segurança ele nunca "
+                "aceita. <strong>Aviso:</strong> aceitar todas também "
+                "deixa spam entrar; desmarque se preferir aceitar na mão.")
+                + "</h3>")
+            parts.append(
+                "<label><input type='checkbox' "
+                "name='accept_message_requests' value='1'"
+                + (" checked" if settings.get(
+                    "accept_message_requests", True) else "")
+                + "> Aceitar automaticamente todas as solicitações de "
+                "mensagem (inclusive as já paradas) para a DM cair no "
+                "ATTO</label>"
+                "<div class='banner err'>Aviso: aceitar todas também "
+                "deixa <strong>spam</strong> entrar no ATTO. Desmarque "
+                "para voltar a aceitar na mão no TikTok.</div>")
             parts.append("<h3>Automática no DM" + _help_html(
                 "Automática no DM",
                 "Se a pessoa mandar DM e ninguém responder dentro do prazo, "
@@ -2470,7 +2575,7 @@ def render_caixinha_page(params, service=None, ui=None):
                 css = "me" if from_me else "them"
                 parts.append(
                     f"<div class='msg {css}'><span class='who'>{who}</span>"
-                    f"{_esc(text)}</div>"
+                    f"{_esc(text)}{_msg_time_html(msg)}</div>"
                 )
             parts.append("</div>")
             parts.append(

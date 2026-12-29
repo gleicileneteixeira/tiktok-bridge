@@ -51,6 +51,25 @@ aparecem depois, quando reconectar.
 - **Comentário não vira conversa** no Chatwoot: com a automática
   ligada, a resposta vai direto no comentário do TikTok. A primeira
   leitura ignora comentários antigos; depois confere a cada ~5 min.
+- **Solicitações de mensagem:** quem nunca falou com a conta cai em
+  Solicitações no TikTok e a DM não aparece enquanto não aceitar. O
+  robô aceita todas automaticamente (inclusive as já paradas), em
+  rodadas pequenas, e a mensagem cai no Chatwoot sem duplicar. Dá
+  para desligar em **Fluxo/Automação** no painel do robô. Aviso:
+  aceitar todas também deixa spam entrar. Só solicitação de
+  mensagem — login e segurança ele nunca aceita.
+- **Visto (tique):** depois que sua resposta entrega, ela fica
+  aguardando visto. Quando a pessoa responder na conversa, o visto
+  aparece nas suas mensagens anteriores. Se ela só ler e não
+  responder, o visto ainda não aparece — o TikTok não avisa a leitura
+  para o robô, e ele não inventa visto sem prova.
+- **Mensagem antiga não volta como nova:** o robô guarda a data/hora
+  da última mensagem conhecida de cada conversa e só entrega como
+  nova a próxima depois dela. Antiga aparecendo hoje (inclusive de
+  solicitação antiga aceita) fica registrada como histórico, com
+  aviso nos eventos, sem entrar no Chatwoot carimbada de hoje e sem
+  disparar automática. Na aba DMs do painel, a bolha mostra a hora
+  original do TikTok.
 
 ## Riscos — leia com calma
 

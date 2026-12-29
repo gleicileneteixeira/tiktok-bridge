@@ -9,6 +9,7 @@ entregava qualquer mensagem que o registro local não conhecesse
 import os
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -66,13 +67,15 @@ class TestReplayMensagemAntiga(unittest.TestCase):
 
     def test_sem_ancora_so_cauda_nao_lida_entra(self):
         service, tiktok, chatwoot = _service()
+        agora = time.time()
         history = [
-            dict(ANTIGA),
+            dict(ANTIGA, at=agora - 30 * 24 * 3600),
             {"id": "v2", "kind": "text", "text": "obrigada",
-             "from_me": False},
-            {"id": "n1", "kind": "text", "text": "Oi", "from_me": False},
+             "from_me": False, "at": agora - 3600},
+            {"id": "n1", "kind": "text", "text": "Oi", "from_me": False,
+             "at": agora - 120},
             {"id": "n2", "kind": "text", "text": "tudo bem?",
-             "from_me": False},
+             "from_me": False, "at": agora - 60},
         ]
         tiktok.chats.return_value = [dict(CHAT, unread=2)]
         tiktok.messages.return_value = history
@@ -101,11 +104,14 @@ class TestReplayMensagemAntiga(unittest.TestCase):
 
     def test_horario_em_formatos_diferentes_mesmo_fingerprint(self):
         service, _, chatwoot = _service()
+        base = int(time.time()) - 3600
+        from datetime import datetime, timezone
+        iso = datetime.fromtimestamp(base, timezone.utc).isoformat()
         msg = {"id": "m1", "kind": "text", "text": "Oi", "from_me": False,
-               "timestamp": 1766750000000}  # ms
+               "timestamp": base * 1000}  # ms
         self.assertTrue(service.handle_dm_message(CHAT, msg))
         # Replay com id instável e o mesmo instante em segundos/ISO.
-        for stamp in (1766750000, "2025-12-26T11:53:20+00:00"):
+        for stamp in (base, iso):
             replay = {"id": "m999", "kind": "text", "text": "Oi",
                       "from_me": False, "timestamp": stamp}
             self.assertFalse(
@@ -113,7 +119,7 @@ class TestReplayMensagemAntiga(unittest.TestCase):
         self.assertEqual(chatwoot.create_message.call_count, 1)
         # Mesmo texto em outro instante é mensagem nova: entrega.
         nova = {"id": "m1000", "kind": "text", "text": "Oi",
-                "from_me": False, "timestamp": 1766753600}
+                "from_me": False, "timestamp": base + 1800}
         self.assertTrue(
             service.handle_dm_message(CHAT, nova, source="resync"))
         self.assertEqual(chatwoot.create_message.call_count, 2)
@@ -143,10 +149,13 @@ class TestBanquinhoSqliteParaSempre(unittest.TestCase):
 
     def test_historico_permanente_atravessa_reinicio_e_falha(self):
         service, tiktok, chatwoot = _service()
-        nova = {"id": "n1", "kind": "text", "text": "Oi", "from_me": False}
+        agora = time.time()
+        nova = {"id": "n1", "kind": "text", "text": "Oi", "from_me": False,
+                "at": agora - 60}
         self.assertTrue(service.handle_dm_message(CHAT, nova))
         tiktok.chats.return_value = [dict(CHAT)]
-        tiktok.messages.return_value = [dict(ANTIGA), dict(nova)]
+        tiktok.messages.return_value = [
+            dict(ANTIGA, at=agora - 30 * 24 * 3600), dict(nova)]
         service.resync(force=True)
         self.assertEqual(_texts(chatwoot), ["Oi"])
         # Falha de entrega repetindo o fingerprint do histórico não

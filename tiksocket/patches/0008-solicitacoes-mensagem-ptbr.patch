@@ -1,0 +1,104 @@
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+index 277f611..4adf4e4 100644
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -551,7 +551,7 @@ class Messenger:
+         page = self.page
+         await self._open_inbox()
+         entry = page.locator("[data-e2e*=request], div, span, a").filter(
+-            has_text=re.compile(r"^\s*(Message requests|Requests)\b", re.I)).first
++            has_text=re.compile(r"^\s*(Message requests|Requests|Solicita[çc][õo]es de mensagem|Solicita[çc][õo]es|Pedidos de mensagem)\b", re.I)).first
+         if not await entry.count():
+             raise NotSupported("TikTok web shows no message requests for this account")
+         await human.click(entry, timeout=6000)
+@@ -570,6 +570,8 @@ class Messenger:
+     async def _answer_request(self, chat_id: str, label: str) -> None:
+         if not parse.CONV.match(chat_id or ""):
+             raise BadInput("bad chat id")
++        # Aceitar solicitacao e varredura: nunca disputa com envio.
++        await SEND_PRIORITY.wait_idle("accept-request")
+         async with self.lock:
+             page = await self._page()
+             await self._open_requests()
+@@ -578,11 +580,11 @@ class Messenger:
+                 raise NotFound(f"request {chat_id} not found")
+             await human.click(target, timeout=6000)
+             await page.wait_for_timeout(1500)
+-            button = page.locator("button, [role=button]").filter(has_text=re.compile(rf"^\s*{label}\s*$", re.I)).first
++            button = page.locator("button, [role=button]").filter(has_text=re.compile(rf"^\s*(?:{label})\s*$", re.I)).first
+             if not await button.count():
+                 raise PageChanged(f"{label} button not found")
+             await human.click(button, timeout=5000)
+-            confirm = page.locator("[role=dialog] button").filter(has_text=re.compile(rf"^\s*{label}\s*$", re.I)).first
++            confirm = page.locator("[role=dialog] button").filter(has_text=re.compile(rf"^\s*(?:{label})\s*$", re.I)).first
+             if await confirm.count():
+                 await human.click(confirm, timeout=5000)
+             await page.wait_for_timeout(2000)
+@@ -591,10 +593,10 @@ class Messenger:
+                 raise ActionFailed(f"TikTok did not {label.lower()} the request")
+ 
+     async def accept_request(self, chat_id: str) -> None:
+-        await self._answer_request(chat_id, "Accept")
++        await self._answer_request(chat_id, "Accept|Aceitar")
+ 
+     async def delete_request(self, chat_id: str) -> None:
+-        await self._answer_request(chat_id, "Delete")
++        await self._answer_request(chat_id, "Delete|Excluir|Apagar")
+ 
+     async def _hover(self, chat_id: str, message_id: str):
+         await self._open_chat(chat_id)
+diff --git a/src/tiksocket/parse.py b/src/tiksocket/parse.py
+index 39627a8..d6ebacd 100644
+--- a/src/tiksocket/parse.py
++++ b/src/tiksocket/parse.py
+@@ -7,6 +7,11 @@ MONTHS = {name: i for i, name in enumerate(
+     ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
+      "december"], start=1)}
+ DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
++MONTHS_PT = {name: i for i, name in enumerate(
++    ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro",
++     "novembro", "dezembro"], start=1)}
++DAYS_PT = ["segunda", "terca", "quarta", "quinta", "sexta", "sabado", "domingo"]
++FULL_PT = re.compile(r"(\d{1,2})\s+de\s+([a-z]+)\s+de\s+(\d{4})")
+ CLOCK = re.compile(r"(\d{1,2}):(\d{2})")
+ FULL = re.compile(r"([A-Za-z]+)\s+(\d{1,2}),\s*(\d{4})")
+ SHORT_DATE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
+@@ -35,6 +40,16 @@ def parse_stamp(raw: str, now: datetime) -> datetime | None:
+     clock = CLOCK.search(text)
+     hour, minute = (int(clock.group(1)), int(clock.group(2))) if clock else (12, 0)
+     lower = text.lower()
++    plain = lower.translate(str.maketrans("áàâãéêíóôõúç", "aaaaeeiooouc"))
++    full_pt = FULL_PT.search(plain)
++    if full_pt and full_pt.group(2) in MONTHS_PT:
++        try:
++            found = now.replace(year=int(full_pt.group(3)), month=MONTHS_PT[full_pt.group(2)],
++                                day=int(full_pt.group(1)), hour=hour, minute=minute,
++                                second=0, microsecond=0)
++        except ValueError:
++            return None
++        return min(found, now)
+     full = FULL.search(text)
+     if full and full.group(1).lower() in MONTHS:
+         try:
+@@ -46,16 +61,18 @@ def parse_stamp(raw: str, now: datetime) -> datetime | None:
+     short = SHORT_DATE.search(text)
+     if short:
+         try:
+-            found = now.replace(year=int(short.group(3)), month=int(short.group(1)), day=int(short.group(2)),
++            first, second = int(short.group(1)), int(short.group(2))
++            month, day = (second, first) if first > 12 else (first, second)
++            found = now.replace(year=int(short.group(3)), month=month, day=day,
+                                 hour=hour, minute=minute, second=0, microsecond=0)
+         except ValueError:
+             return None
+         return min(found, now)
+     base = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+-    if lower.startswith("yesterday"):
++    if lower.startswith("yesterday") or plain.startswith("ontem"):
+         return base - timedelta(days=1)
+     for index, name in enumerate(DAYS):
+-        if lower.startswith(name):
++        if lower.startswith(name) or plain.startswith(DAYS_PT[index]):
+             back = (now.weekday() - index) % 7 or 7
+             return base - timedelta(days=back)
+     if clock:

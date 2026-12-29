@@ -32,6 +32,7 @@ RUN apt-get update \
     && git apply /tmp/patches/0005-fila-envio-prioridade.patch \
     && git apply /tmp/patches/0006-sessao-nova-contexto-limpo.patch \
     && git apply /tmp/patches/0007-reabre-conversa-no-envio.patch \
+    && git apply /tmp/patches/0008-refresh-inbox-periodico.patch \
     && git apply /tmp/patches/0008-solicitacoes-mensagem-ptbr.patch \
     && git apply /tmp/patches/0009-visto-escrito.patch \
     && pip install --no-cache-dir /tmp/tiksocket \

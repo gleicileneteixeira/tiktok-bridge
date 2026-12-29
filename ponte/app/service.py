@@ -1697,6 +1697,44 @@ class BridgeService:
         finally:
             self._resync_lock.release()
 
+    @staticmethod
+    def _chat_signature(chat):
+        raw = "|".join(str(chat.get(k) or "") for k in ("preview", "date", "name"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    def _last_online_at(self):
+        raw = self.store.get_state("last_online_at")
+        try:
+            return float(raw) if raw else None
+        except (TypeError, ValueError):
+            return None
+
+    def _dm_hold_cutoff(self, now=None):
+        """Corte de mensagem velha, estendido quando o PC ficou desligado.
+
+        Normalmente só entra mensagem das últimas 24 h (o ATTO carimba a
+        hora da entrega). Se a ponte ficou off-line, mensagem que chegou
+        nesse intervalo entra ao voltar, mesmo depois de 24 h, até o
+        teto de CATCHUP_MAX_SECONDS (fim de semana ligado de novo).
+        """
+        now = time.time() if now is None else now
+        cutoff = now - self.OLD_DM_HOLD_SECONDS
+        last = self._last_online_at()
+        if last is not None and 0 < last < now:
+            cutoff = min(cutoff, last - self.CATCHUP_MARGIN_SECONDS)
+        return max(cutoff, now - self.CATCHUP_MAX_SECONDS)
+
+    def _chat_has_news(self, chat):
+        if chat.get("unread"):
+            return True
+        chat_id = str(chat.get("id") or "")
+        if not chat_id:
+            return False
+        stored = self.store.get_state(f"chat_sig:{chat_id}")
+        if stored is None:
+            return False
+        return stored != self._chat_signature(chat)
+
     def _resync_once(self):
         try:
             chats = self.tiktok.chats()
@@ -1714,23 +1752,35 @@ class BridgeService:
             return False
         # Todo mundo aguardando resposta entra na automática de espera.
         self.scan_auto_message_backlog(chats, throttle=True)
+        visited = set()
+        failed_chats = set()
+        pending_chats = set()
+        interrupted = False
         for chat in chats:
             if self._sends_active > 0:
+                interrupted = True
                 break
-            if not isinstance(chat, dict) or not chat.get("unread"):
+            if not isinstance(chat, dict):
                 continue
-            chat_id = chat.get("id")
+            chat_id = str(chat.get("id") or "")
             if not chat_id:
+                continue
+            visited.add(chat_id)
+            # Olha conversa não lida ou com prévia/data mudada desde o
+            # último resync: pega mensagem que chegou com o PC desligado
+            # mesmo se o TikTok já tirou o "não lida" (lida no celular).
+            if not self._chat_has_news(chat):
                 continue
             try:
                 messages = self.tiktok.messages(chat_id)
             except Exception as exc:  # noqa: BLE001
                 if self._guard_logged_out(exc, "ponte-resync"):
-                    return
+                    return False
                 self.note(f"Não consegui ler as mensagens de {chat_id}: {exc}")
+                failed_chats.add(chat_id)
                 continue
             messages = self._sort_dm_messages(messages)
-            self._seen_carona(str(chat_id), messages)
+            self._seen_carona(chat_id, messages)
             candidates, allow_fps = self._resync_candidates(chat, messages)
             stamps = self._dm_effective_stamps(messages)
             for index, message in enumerate(messages):
@@ -1746,11 +1796,37 @@ class BridgeService:
                     # não registra definitivo: leitura futura com
                     # horário ainda pode entregar.
                     if stamps[index] is not None:
-                        self._baseline_dm(str(chat_id), message)
+                        self._baseline_dm(chat_id, message)
                     continue
                 self.handle_dm_message(
                     chat, message, source="resync",
                     allow_fingerprints=allow_fps)
+            if any(
+                    not message.get("from_me")
+                    and not any(self.store.was_delivered("dm", x)
+                                for x in self._dm_ids(message))
+                    for index, message in enumerate(messages)
+                    if index in candidates):
+                pending_chats.add(chat_id)
+        # Guarda a prévia/data atual como assinatura só quando a conversa
+        # foi conferida (ou não tinha novidade): falha de leitura/entrega
+        # continua marcada para o próximo resync tentar de novo.
+        for chat in chats:
+            if not isinstance(chat, dict):
+                continue
+            chat_id = str(chat.get("id") or "")
+            if not chat_id or chat_id not in visited:
+                continue
+            if chat_id in failed_chats or chat_id in pending_chats:
+                continue
+            sig = self._chat_signature(chat)
+            key = f"chat_sig:{chat_id}"
+            if self.store.get_state(key) != sig:
+                self.store.set_state(key, sig)
+        # "Último sinal de vida" só avança quando a rodada conferiu tudo:
+        # desligar o PC à noite mantém o corte da madrugada para a volta.
+        if not interrupted and not failed_chats and not pending_chats:
+            self.store.set_state("last_online_at", str(time.time()))
         return True
 
     def _resync_candidates(self, chat, messages):
@@ -1797,6 +1873,7 @@ class BridgeService:
                 continue
             if any(self.store.was_delivered("dm", x) for x in known_ids):
                 anchor = index
+        stamps = self._dm_effective_stamps(messages)
         if anchor is not None:
             candidates = {i for i in incoming if i > anchor}
         else:
@@ -1805,13 +1882,23 @@ class BridgeService:
                 unread = None
             elif isinstance(unread, str) and unread.strip().isdigit():
                 unread = int(unread.strip())
+            candidates = set()
             if isinstance(unread, int) and unread >= 1:
                 candidates = set(incoming[-unread:])
-            else:
+            now = time.time()
+            last = self._last_online_at()
+            if last is not None:
+                # Depois de ficar off-line, tudo que chegou desde o
+                # último sinal de vida entra (dentro do teto de recuperação).
+                since = max(last - self.CATCHUP_MARGIN_SECONDS,
+                            now - self.CATCHUP_MAX_SECONDS)
+                candidates.update(
+                    i for i in incoming
+                    if stamps[i] is not None and stamps[i] >= since)
+            if not candidates:
                 candidates = set(incoming[-5:])
-        stamps = self._dm_effective_stamps(messages)
         frontier = self.store.get_dm_frontier(chat_id)
-        cutoff = time.time() - self.OLD_DM_HOLD_SECONDS
+        cutoff = self._dm_hold_cutoff()
         held = []
         held_no_stamp = []
         for index in sorted(candidates):
@@ -1972,6 +2059,11 @@ class BridgeService:
     # atrás caíram carimbadas 22:02 e ela respondeu achando que era
     # de hoje.
     OLD_DM_HOLD_SECONDS = 24 * 3600
+    # Recuperação depois de ficar off-line (PC desligado à noite ou no
+    # fim de semana): mensagem chegou entre o último sinal de vida e a
+    # volta entra mesmo com mais de 24 h, até este teto.
+    CATCHUP_MAX_SECONDS = 7 * 24 * 3600
+    CATCHUP_MARGIN_SECONDS = 5 * 60
 
     @classmethod
     def _dm_effective_stamps(cls, messages):
@@ -2009,12 +2101,14 @@ class BridgeService:
             key=lambda pair: (stamps[pair[0]] or 0, pair[0]))]
 
     @classmethod
-    def _is_old_dm(cls, message, now=None):
+    def _is_old_dm(cls, message, now=None, cutoff=None):
         stamp = cls._dm_stamp(message)
         if not stamp:
             return False
-        now = time.time() if now is None else now
-        return float(stamp) < now - cls.OLD_DM_HOLD_SECONDS
+        if cutoff is None:
+            now = time.time() if now is None else now
+            cutoff = now - cls.OLD_DM_HOLD_SECONDS
+        return float(stamp) < cutoff
 
     @classmethod
     def _dm_episode(cls, chat_id, message):
@@ -2069,7 +2163,7 @@ class BridgeService:
         _stamp_raw = self._dm_stamp(message)
         stamp = float(_stamp_raw) if _stamp_raw else None
         frontier = self.store.get_dm_frontier(chat_id)
-        if self._is_old_dm(message) or (
+        if self._is_old_dm(message, cutoff=self._dm_hold_cutoff()) or (
                 stamp and frontier is not None and stamp < frontier):
             # Antiga desconhecida (replay/histórico/solicitação velha)
             # ou anterior à fronteira da última conhecida:

@@ -3,17 +3,21 @@
 Fluxos:
 - DM chegando: SSE messages.upsert -> contato + conversa + mensagem no
   Chatwoot (API pública). Imagem recebida vai como anexo.
-- Comentário chegando: automática ligada no painel (Fluxo/Automação)
-  ou COMMENTS_ENABLED=true faz o poll de 5 min varrer notificações e
-  vídeos recentes e responder direto no TikTok. Comentário NUNCA cria
-  contato/conversa/mensagem no ATTO (decisão dela, 2026-12-28).
+- Comentário chegando: a leitura é SEMPRE viva (poll de 5 min +
+  aba Comentários), mesmo com a automática desligada — desligada só
+  não responde sozinho. Cada comentário fica no banquinho com estado
+  (novo/aguardando/respondido/antigo/ignorado/sem gatilho/falha).
+  Automática ligada responde direto no TikTok, no período escolhido
+  ao ligar (24h/7/30 dias ou só daqui para frente). Comentário NUNCA
+  cria contato/conversa/mensagem no ATTO (decisão dela, 2026-12-28).
 - Resposta saindo: webhook message_created do Chatwoot -> envia no TikTok.
   DM só aceita texto; resposta de comentário só aceita até 150 caracteres.
 
 Regras de segurança do fluxo:
 - mensagem só é marcada como entregue depois que o Chatwoot confirma;
-- na primeira varredura, comentários antigos são marcados como vistos sem
-  responder (senão a primeira ligada responderia comentário velho);
+- na primeira varredura, comentário antigo demais (>30 dias) é antigo
+  ignorado; recente sem resposta nossa vira backlog “aguardando” e só
+  responde no período escolhido por ela ou no botão do backlog;
 - a ponte nunca envia nada que a agente não tenha digitado, e nunca toca
   em seguir/postar. Curtir só no fluxo comentário -> DM, se ela deixar
   a opção ligada na tela (comentário da pessoa e a própria resposta).
@@ -127,6 +131,10 @@ class BridgeService:
         # Acorda a varredura de comentários na hora em que ela liga a
         # automática no painel, sem esperar o próximo ciclo/reiniciar.
         self._comment_wake = threading.Event()
+        # Rodada de automática de comentários: no máximo 10 envios por
+        # varredura/ingestão, resto fica aguardando visível.
+        self._comment_auto_round_left = 10
+        self._comment_auto_round_limit = 10
         # Solicitações de mensagem: vigia leve aceita todas (inclusive
         # as já paradas) para a DM cair no ATTO. Falha por conversa
         # entra em descanso para não martelar a mesma solicitação.
@@ -294,6 +302,7 @@ class BridgeService:
             "comment_dm_notice_text")
         comment_dm_fallback = self.store.get_state("comment_dm_fallback")
         comment_like = self.store.get_state("comment_like_enabled")
+        comment_period = self.store.get_state("comment_auto_period_days")
         accept_requests = self.store.get_state("accept_message_requests")
         stored = {key: self.store.get_state(key) for key in (
             "auto_trigger_type", "auto_trigger_keywords",
@@ -442,7 +451,16 @@ class BridgeService:
             "accept_message_requests": (
                 bool(getattr(self.config, "accept_message_requests", True))
                 if accept_requests is None else accept_requests == "1"),
+            # Período ao ligar: 0 = só daqui para frente (padrão seguro,
+            # nada de backlog sozinho), 1/7/30 = pegar sem resposta
+            # nossa dentro do período, em rodadas com limite.
+            # Nenhum período padrão na primeira vez: None = ela ainda
+            # não escolheu; ligar sem marcar é recusado na tela.
+            "comment_auto_period_days": self._normalize_comment_period(
+                getattr(self.config, "comment_auto_period_days", None)
+                if comment_period is None else comment_period),
             "comments_enabled": self.comments_enabled,
+            "comment_auto_enabled_panel": self._comment_auto_panel_enabled(),
             "robot_enabled": self.robot_enabled(),
             # Gatilhos + tempo/filtros (DM e comentários).
             "auto_trigger_type": normalize_trigger_type(
@@ -559,6 +577,10 @@ class BridgeService:
             current["accept_message_requests"]
             if trigger_options.get("accept_message_requests") is None
             else bool(trigger_options["accept_message_requests"]))
+        comment_period = self._normalize_comment_period(
+            current["comment_auto_period_days"]
+            if trigger_options.get("comment_auto_period_days") is None
+            else trigger_options["comment_auto_period_days"])
         # Gatilhos/tempo/filtros: campo ausente mantém o atual.
         from .triggers import (
             normalize_trigger_type, parse_ignore_list, validate_regex)
@@ -622,6 +644,12 @@ class BridgeService:
             raise ValueError(
                 "escreva ao menos uma palavra-chave para a automática "
                 "de comentários")
+        if comment_enabled and comment_period is None:
+            raise ValueError(
+                "escolha de qual tempo pegar os comentários: últimas "
+                "24 horas, últimos 7 dias, últimos 30 dias ou só daqui "
+                "para frente — sem marcar, a automática não liga, para "
+                "não responder comentário antigo sem querer")
         if comment_enabled and comment_mode == "comentario" \
                 and not comment_texts:
             raise ValueError(
@@ -681,6 +709,9 @@ class BridgeService:
             "comment_like_enabled", "1" if comment_like else "0")
         self.store.set_state(
             "accept_message_requests", "1" if accept_requests else "0")
+        if comment_period is not None:
+            self.store.set_state(
+                "comment_auto_period_days", str(comment_period))
         self.store.set_state("auto_trigger_type", trigger_type)
         self.store.set_state(
             "auto_trigger_keywords", "\n".join(trigger_keywords))
@@ -2149,22 +2180,254 @@ class BridgeService:
 
     @property
     def comments_enabled(self):
-        # Painel manda: automática de comentários ligada em
-        # Fluxo/Automação liga a varredura mesmo com
-        # COMMENTS_ENABLED=false no ambiente/stack. A flag do
-        # ambiente continua podendo ligar a leitura manual.
-        return bool(getattr(self.config, "comments_enabled", False)
-                    or self._comment_auto_panel_enabled())
+        # Leitura de comentários é SEMPRE viva (pedido 2026-12-29):
+        # automática desligada só não responde sozinho, nunca esconde
+        # comentário chegando. COMMENTS_ENABLED=false não trava mais
+        # nem a leitura nem a aba.
+        return True
+
+    @property
+    def comment_auto_enabled(self):
+        return self._comment_auto_panel_enabled()
+
+    COMMENT_BACKLOG_MAX_DAYS = 30
+
+    @staticmethod
+    def _normalize_comment_period(value):
+        """0/1/7/30 dias, ou None = ainda não escolheu (sem padrão)."""
+        if value in (None, ""):
+            return None
+        try:
+            days = int(float(value))
+        except (TypeError, ValueError):
+            return None
+        return days if days in (0, 1, 7, 30) else None
+
+    def _ensure_comment_frontier(self):
+        """Fronteira da primeira leitura de comentários.
+
+        Antes dela é backlog/antigo; depois é comentário novo. Base
+        antiga já bootstrapped sem fronteira: fronteira 0 (a primeira
+        varredura já passou, o que aparecer é novo).
+        """
+        raw = self.store.get_state("comments_frontier_at")
+        if raw is not None:
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                pass
+        frontier = 0.0 if self._comments_bootstrapped else time.time()
+        self.store.set_state("comments_frontier_at", str(frontier))
+        return frontier
+
+    @staticmethod
+    def _comment_field(comment, *keys):
+        for key in keys:
+            value = (comment or {}).get(key)
+            if value not in (None, ""):
+                return str(value)
+        return ""
+
+    @classmethod
+    def _comment_stamp(cls, comment):
+        stamp = cls._dm_stamp(comment)
+        return float(stamp) if stamp else None
+
+    def _comment_has_own_reply(self, comment):
+        """Resposta nossa já existe na thread deste comentário?
+
+        O TikSocket atual não expõe as respostas do comentário de
+        forma conhecida; se algum campo vier (replies/thread/flags),
+        conferimos procurando nossa conta. Sem campo, quem manda é o
+        banquinho (já respondidos) — sem fingir certeza.
+        """
+        if not isinstance(comment, dict):
+            return False
+        for key in ("replied_by_me", "has_my_reply", "answered_by_me",
+                    "is_answered", "has_reply_from_me"):
+            if comment.get(key) in (True, 1, "1", "true"):
+                return True
+        mine = str(self._my_username or "").strip().lstrip("@").lower()
+        for key in ("replies", "thread", "answers", "children",
+                    "reply_list", "sub_comments"):
+            replies = comment.get(key)
+            if isinstance(replies, dict):
+                replies = (replies.get("comments")
+                           or replies.get("items") or [])
+            if not isinstance(replies, list):
+                continue
+            for reply in replies:
+                if not isinstance(reply, dict):
+                    continue
+                if reply.get("from_me") or reply.get("is_self") \
+                        or reply.get("self"):
+                    return True
+                author = self._comment_field(
+                    reply, "author", "username", "unique_id")
+                if mine and author.strip().lstrip("@").lower() == mine:
+                    return True
+        return False
+
+    def _comment_trigger(self, text, settings):
+        from .triggers import match_trigger
+        return match_trigger(
+            text, settings.get("comment_trigger_type"),
+            settings.get("comment_auto_keywords"),
+            settings.get("comment_trigger_regex"))
+
+    def _comment_within_period(self, record, period_days, now=None):
+        if period_days is None:
+            return False
+        now = time.time() if now is None else float(now)
+        if float(period_days) <= 0:
+            return bool(record.get("after_frontier"))
+        stamp = record.get("comment_at") or record.get("first_seen_at")
+        return bool(stamp and stamp >= now - float(period_days) * 86400)
+
+    def comment_panel_data(self, filtro="todos"):
+        settings = self.caixinha_settings()
+        period = settings.get("comment_auto_period_days")
+        return {
+            "filtro": filtro,
+            "records": self.store.comment_inbox_list(
+                filtro, period_days=period),
+            "counts": self.store.comment_inbox_counts(
+                period_days=period),
+            "backlog_count": len(self.store.comment_backlog(
+                limit=1000, period_days=period)),
+            "period_days": period,
+            "auto_enabled": bool(settings.get("comment_auto_enabled")),
+        }
+
+    def record_comments_data(self, comments_data):
+        """Ingere a leitura da aba no banquinho (conta escolhida)."""
+        self._comment_auto_round_left = self._comment_auto_round_limit
+        self._ensure_comment_frontier()
+        for post in (comments_data or {}).get("posts") or []:
+            if not isinstance(post, dict):
+                continue
+            post_id = self._comment_field(
+                post, "id", "post_id", "aweme_id", "video_id")
+            comments = post.get("comments") or []
+            if isinstance(comments, dict):
+                comments = (comments.get("comments")
+                            or comments.get("items") or [])
+            for comment in comments if isinstance(comments, list) else []:
+                self.handle_comment(
+                    comment, post_id,
+                    self._comment_field(post, "url", "share_url",
+                                        "web_url") or None,
+                    caption=self._comment_field(
+                        post, "caption", "description", "desc", "title"))
+        if not self._comments_bootstrapped:
+            self._comments_bootstrapped = True
+            self.store.set_state("comments_bootstrapped", "1")
+
+    def respond_comment_backlog(self, limit=10):
+        """Botão dela: responder aguardando com gatilho, em rodada.
+
+        Respeita período escolhido, modo comentário×DM+aviso,
+        curtidas, uma por pessoa/vídeo e já respondido nunca repete.
+        Nada aqui roda sozinho: só pelo clique dela.
+        """
+        settings = self.caixinha_settings()
+        period = settings.get("comment_auto_period_days")
+        limit = max(1, min(int(limit or 10), 20))
+        rows = self.store.comment_backlog(
+            limit=limit, period_days=period)
+        total = len(self.store.comment_backlog(
+            limit=1000, period_days=period))
+        sent = failed = skipped = 0
+        for row in rows:
+            comment = {
+                "id": row["comment_id"], "author": row["author"],
+                "author_nickname": row["nickname"], "text": row["text"],
+                "at": row.get("comment_at"),
+            }
+            plan = self._comment_auto_plan(
+                comment, row["post_id"], force=True,
+                allow_retry=row["state"] == "falha")
+            if not plan:
+                skipped += 1
+                if self.store.get_state(
+                        f"comment_auto_replied:{row['comment_id']}"):
+                    self.store.set_comment_state(
+                        row["comment_id"], "respondido",
+                        reason="já respondido (banquinho)",
+                        replied_at=time.time())
+                continue
+            if self._send_comment_auto(plan):
+                sent += 1
+            else:
+                failed += 1
+            # Pausa curta entre envios da rodada (ritmo do TikTok).
+            time.sleep(0.2)
+        self.note(
+            f"Backlog de comentários: {sent} respondido(s), "
+            f"{failed} falha(s), {skipped} pulado(s) nesta rodada; "
+            f"{max(total - sent, 0)} aguardando no período")
+        return {"sent": sent, "failed": failed, "skipped": skipped,
+                "total": total, "limit": limit}
+
+    def dismiss_comment_backlog(self):
+        count = self.store.dismiss_comment_backlog()
+        self.store.set_state("comments_frontier_at", str(time.time()))
+        self.note(
+            f"Backlog de comentários deixado para trás ({count}): "
+            "só daqui para frente")
+        return count
+
+    def reply_comment_manual(self, post_id, comment_id, text,
+                             author="", nickname="", comment_text="",
+                             caption="", post_url=""):
+        """Resposta manual na aba: marca respondido, automática não repete."""
+        text = str(text or "").strip()
+        if not post_id or not comment_id or not text:
+            raise ValueError("dados do comentário ou texto faltando")
+        if len(text) > COMMENT_MAX_CHARS:
+            raise ValueError(
+                f"resposta tinha {len(text)} caracteres; o TikTok só "
+                f"aceita até {COMMENT_MAX_CHARS} em comentário")
+        existing = self.store.get_comment_inbox(comment_id)
+        if existing and existing["state"] == "respondido":
+            raise ValueError(
+                "este comentário já está marcado como respondido; "
+                "não envio de novo para não duplicar")
+        self._send_begin()
+        try:
+            result = self.tiktok.reply_comment(post_id, comment_id, text)
+        finally:
+            self._send_end()
+        self.counters["enviada"] += 1
+        self.last_send_at = self._now()
+        now = time.time()
+        self.store.set_state(f"comment_auto_replied:{comment_id}", str(now))
+        if author:
+            self.store.set_state(
+                f"comment_auto_person:{post_id}:{author.lower()}",
+                str(now))
+        if existing is None:
+            self.store.upsert_comment_inbox({
+                "comment_id": comment_id, "post_id": post_id,
+                "post_url": post_url, "caption": caption,
+                "author": author, "nickname": nickname,
+                "text": comment_text, "first_seen_at": now,
+                "last_seen_at": now, "state": "respondido",
+                "has_trigger": False, "reason": "respondido manual",
+                "replied_at": now, "after_frontier": True})
+        else:
+            self.store.set_comment_state(
+                comment_id, "respondido", reason="respondido manual",
+                replied_at=now)
+        self.store.mark_delivered("comment", comment_id, None)
+        self.note(f"Resposta manual de comentário enviada ({comment_id})")
+        return result
 
     def comment_loop(self):
-        # Thread sempre viva (barata): desligada, só espera ser
-        # acordada pelo painel; ligada, varre já e depois a cada
-        # COMMENT_POLL_SECONDS (padrão 300 = 5 min).
+        # Thread sempre viva: varre já e depois a cada
+        # COMMENT_POLL_SECONDS (padrão 300 = 5 min), registrando os
+        # comentários mesmo com a automática desligada.
         while not self._stop.is_set():
-            if not self.comments_enabled:
-                self._comment_wake.wait(5)
-                self._comment_wake.clear()
-                continue
             try:
                 self.poll_comments()
             except Exception as exc:  # noqa: BLE001
@@ -2175,8 +2438,10 @@ class BridgeService:
             self._comment_wake.clear()
 
     def poll_comments(self):
-        if not self.comments_enabled or not self.robot_enabled():
+        if not self.robot_enabled():
             return
+        self._comment_auto_round_left = self._comment_auto_round_limit
+        self._ensure_comment_frontier()
         if not self.guard.allow_query():
             return
         now = time.monotonic()
@@ -2232,8 +2497,11 @@ class BridgeService:
                         post_id = post.get("id")
                         if post_id:
                             self._deliver_post_comments(
-                                post_id, post.get("url"), seen_posts
-                            )
+                                post_id, post.get("url"), seen_posts,
+                                caption=(post.get("caption")
+                                         or post.get("description")
+                                         or post.get("desc")
+                                         or post.get("title") or ""))
         except Exception as exc:  # noqa: BLE001
             if self._guard_logged_out(exc, "ponte-poll", suspect=True):
                 return
@@ -2241,7 +2509,13 @@ class BridgeService:
         if not self._comments_bootstrapped:
             self._comments_bootstrapped = True
             self.store.set_state("comments_bootstrapped", "1")
-            self.note("Primeira varredura de comentários concluída (antigos ignorados)")
+            counts = self.store.comment_inbox_counts(
+                period_days=self.caixinha_settings().get(
+                    "comment_auto_period_days"))
+            self.note(
+                "Primeira varredura de comentários concluída: "
+                f"{counts.get('aguardando', 0)} aguardando resposta, "
+                f"{counts.get('antigos', 0)} antigos ignorados")
 
     def _fetch_my_username(self):
         if not self.guard.allow_query():
@@ -2260,9 +2534,8 @@ class BridgeService:
             self._my_username = username
         return username
 
-    def _deliver_post_comments(self, post_id, post_url, seen_posts):
-        if not self.comments_enabled:
-            return
+    def _deliver_post_comments(self, post_id, post_url, seen_posts,
+                               caption=""):
         post_key = str(post_id)
         if post_key in seen_posts:
             return
@@ -2288,7 +2561,8 @@ class BridgeService:
             except Exception:  # noqa: BLE001
                 post_url = None
         for comment in comments:
-            self.handle_comment(comment, post_id, post_url)
+            self.handle_comment(comment, post_id, post_url,
+                                caption=caption)
 
     def _is_blocked(self, text):
         lowered = text.lower()
@@ -2306,23 +2580,23 @@ class BridgeService:
         from .triggers import match_trigger
         return match_trigger(text, "contem", keywords)
 
-    def _comment_auto_plan(self, comment, post_id):
+    def _comment_auto_plan(self, comment, post_id, force=False,
+                           allow_retry=False):
         """Plano da automática de comentário, ou None.
 
-        Só existe com a automática ligada no painel (que também liga
-        a varredura). A resposta vai DIRETO no TikTok e nenhuma
-        conversa é criada no ATTO. Sem plano (sem gatilho, ignorado,
-        palavra de saída, já respondido), o comentário é só marcado
-        como visto — nunca vai para o ATTO.
+        Automática ligada, ou force=True no botão do backlog dela.
+        A resposta vai DIRETO no TikTok e nenhuma conversa é criada
+        no ATTO. Sem plano (sem gatilho, ignorado, palavra de saída,
+        já respondido), o comentário fica registrado na aba — nunca
+        vai para o ATTO.
         """
-        if not self.comments_enabled:
-            return None
         settings = self.caixinha_settings()
-        if not settings["comment_auto_enabled"]:
+        if not settings["comment_auto_enabled"] and not force:
             return None
-        comment_id = str((comment or {}).get("id") or "")
-        text = str((comment or {}).get("text") or "").strip()
-        username = str((comment or {}).get("author") or "").strip().lstrip("@")
+        comment_id = self._comment_field(comment, "id", "comment_id", "cid")
+        text = self._comment_field(comment, "text", "content", "comment").strip()
+        username = self._comment_field(
+            comment, "author", "username", "unique_id").strip().lstrip("@")
         if not comment_id or not post_id or not text:
             return None
         from .triggers import is_ignored, match_trigger
@@ -2379,17 +2653,18 @@ class BridgeService:
         person_key = (
             f"comment_auto_person:{str(post_id)}:"
             f"{username.lower() or comment_id}")
-        if self.store.get_state(claim_key):
+        if self.store.get_state(claim_key) and not allow_retry:
             return None
         person_at = self.store.get_state(person_key)
-        if person_at:
+        if person_at and not allow_retry:
             try:
                 fresh = expire <= 0 or time.time() - float(person_at) <= expire
             except (TypeError, ValueError):
                 fresh = True
             if fresh:
                 return None
-        nickname = str(comment.get("author_nickname") or "").strip()
+        nickname = self._comment_field(
+            comment, "author_nickname", "nickname", "name").strip()
         def _render(version_list, max_chars, mark):
             out = []
             for version in version_list:
@@ -2497,6 +2772,12 @@ class BridgeService:
                 self._like_comment_best_effort(
                     plan, own_id, "minha própria resposta")
             return result
+        def _mark(state, reason="", error=""):
+            if self.store.get_comment_inbox(plan["comment_id"]):
+                self.store.set_comment_state(
+                    plan["comment_id"], state, reason=reason,
+                    error=error,
+                    replied_at=time.time() if state == "respondido" else None)
         def _do_send():
             self._send_begin()
             try:
@@ -2510,7 +2791,8 @@ class BridgeService:
                         "Automática de comentário enviada direto no TikTok "
                         f"(gatilho '{plan['keyword']}', comentário "
                         f"{plan['comment_id']}, sem conversa no ATTO)")
-                    return
+                    _mark("respondido", "respondido automático")
+                    return True
                 # Fluxo comentário -> DM. Ordem obrigatória:
                 # curtir a pessoa (sem travar) -> DM pelo @ ->
                 # só com DM confirmado, aviso no comentário ->
@@ -2583,6 +2865,9 @@ class BridgeService:
                                 "Plano B enviado no comentário "
                                 "chamando para o WhatsApp "
                                 f"(comentário {plan['comment_id']})")
+                            _mark("respondido",
+                                  "plano B no comentário")
+                            return True
                         except Exception as exc:  # noqa: BLE001
                             self.counters["erro"] += 1
                             self.last_error = str(exc)
@@ -2593,7 +2878,9 @@ class BridgeService:
                                 f"{self._friendly_error(exc)}")
                             self._guard_logged_out(
                                 exc, "ponte-comentario-auto")
-                    return
+                    _mark("falha", "falha ao responder",
+                          self._friendly_error(dm_error))
+                    return False
                 # DM confirmado: agora sim o aviso no comentário.
                 try:
                     _reply_and_like(plan["notice"], "aviso no comentário")
@@ -2606,11 +2893,15 @@ class BridgeService:
                         f"{self._friendly_error(exc)} — não vou "
                         "reenviar o DM para não duplicar")
                     self._guard_logged_out(exc, "ponte-comentario-auto")
-                    return
+                    _mark("falha", "DM enviado, aviso falhou",
+                          self._friendly_error(exc))
+                    return False
                 _close_if_needed()
+                _mark("respondido", "DM + aviso no comentário")
                 self.note(
                     "Aviso 'te enviei no DM' postado no comentário "
                     f"{plan['comment_id']} (sem conversa no ATTO)")
+                return True
             except Exception as exc:  # noqa: BLE001 - falha visível, sem retry
                 self.counters["erro"] += 1
                 self.last_error = str(exc)
@@ -2619,58 +2910,139 @@ class BridgeService:
                     f"(gatilho '{plan['keyword']}', comentário "
                     f"{plan['comment_id']}): {self._friendly_error(exc)}")
                 self._guard_logged_out(exc, "ponte-comentario-auto")
+                _mark("falha", "falha ao responder",
+                      self._friendly_error(exc))
+                return False
             finally:
                 self._send_end()
         if wait > 0:
             timer = threading.Timer(wait, _do_send)
             timer.daemon = True
             timer.start()
-        else:
-            _do_send()
-        return True
+            return True
+        return bool(_do_send())
 
     def _maybe_comment_auto_reply(self, comment, post_id):
         plan = self._comment_auto_plan(comment, post_id)
         return bool(plan and self._send_comment_auto(plan))
 
-    def handle_comment(self, comment, post_id, post_url):
+    def handle_comment(self, comment, post_id, post_url, caption=""):
+        """Registra comentário na aba e responde só quando deve.
+
+        Leitura sempre viva: automática desligada registra e mostra,
+        sem responder. Backlog recente sem resposta nossa fica
+        aguardando; só responde no período escolhido ao ligar ou no
+        botão dela. Antigo demais (>30 dias) é antigo ignorado.
+        Nunca cria contato/conversa/mensagem no ATTO.
+        """
         if not isinstance(comment, dict):
-            return
-        comment_id = str(comment.get("id") or "")
-        if not comment_id:
-            return
-        if self.store.was_delivered("comment", comment_id):
-            return
-        text = (comment.get("text") or "").strip()
-        if not text:
-            return
-        if not self._comments_bootstrapped:
-            # Primeira varredura: marca como visto sem responder
-            # comentário antigo.
-            self.store.mark_delivered("comment", comment_id, None)
-            return
-        if self._is_blocked(text):
-            self.store.mark_delivered("comment", comment_id, None)
-            self.note(f"Comentário {comment_id} ignorado (palavra bloqueada)")
-            return
-        plan = self._comment_auto_plan(comment, post_id)
-        if plan:
-            # Automática responde DIRETO no TikTok, sem criar conversa
-            # no ATTO (nem contato).
-            self.store.mark_delivered("comment", comment_id, None)
+            return None
+        comment_id = self._comment_field(comment, "id", "comment_id", "cid")
+        text = self._comment_field(
+            comment, "text", "content", "comment").strip()
+        if not comment_id or not text:
+            return None
+        username = self._comment_field(
+            comment, "author", "username", "unique_id").strip().lstrip("@")
+        nickname = self._comment_field(
+            comment, "author_nickname", "nickname", "name")
+        stamp = self._comment_stamp(comment)
+        now = time.time()
+        frontier = self._ensure_comment_frontier()
+        settings = self.caixinha_settings()
+        period = settings.get("comment_auto_period_days")
+        keyword = self._comment_trigger(text, settings)
+        own = bool(comment.get("from_me") or comment.get("is_self")
+                   or comment.get("self")
+                   or (username and self._my_username
+                       and username.lower()
+                       == str(self._my_username).lower()))
+        existing = self.store.get_comment_inbox(comment_id)
+        after_frontier = bool(
+            (stamp is not None and stamp > frontier)
+            or (stamp is None and self._comments_bootstrapped
+                and existing is None))
+        # Estado inicial/classificação.
+        state, reason = "novo", ""
+        if own:
+            state, reason = "ignorado", "comentário da própria conta"
+        elif self._comment_has_own_reply(comment) or self.store.get_state(
+                f"comment_auto_replied:{comment_id}"):
+            state, reason = "respondido", "já tem resposta nossa"
+        elif self._is_blocked(text):
+            state, reason = "ignorado", "palavra bloqueada"
+        else:
+            from .triggers import is_ignored
+            if is_ignored((comment_id, username, post_id),
+                          settings.get("auto_ignore_list")):
+                state, reason = "ignorado", "na lista de ignorados"
+            elif self._auto_finish_match(text, settings):
+                state, reason = "ignorado", "palavra de saída"
+                self.store.set_state(
+                    f"comment_auto_closed:{username.lower() or comment_id}",
+                    str(now))
+            elif stamp is not None and stamp < now - \
+                    self.COMMENT_BACKLOG_MAX_DAYS * 86400:
+                state, reason = "antigo", "antigo demais (mais de 30 dias)"
+            elif not keyword:
+                state, reason = "sem_gatilho", "sem palavra-chave"
+            elif not after_frontier:
+                state, reason = (
+                    "aguardando",
+                    "backlog sem resposta nossa, aguardando sua escolha")
+            else:
+                state, reason = "aguardando", "novo, aguardando resposta"
+        record, created = self.store.upsert_comment_inbox({
+            "comment_id": comment_id, "post_id": str(post_id or ""),
+            "post_url": post_url or "", "caption": caption or "",
+            "author": username, "nickname": nickname, "text": text,
+            "comment_at": stamp,
+            "first_seen_at": (existing or {}).get("first_seen_at") or now,
+            "last_seen_at": now, "state": state,
+            "has_trigger": bool(keyword), "keyword": keyword or "",
+            "reason": reason, "error": "",
+            "replied_at": now if state == "respondido" else None,
+            "after_frontier": after_frontier})
+        if created:
             self.counters["comentario_recebido"] += 1
             self.last_comment_at = self._now()
-            self._send_comment_auto(plan)
-            return
-        # Sem gatilho/ignorado/já respondido: marca como visto e
-        # pronto. Comentário não aparece no ATTO/Chatwoot (decisão
-        # dela, 2026-12-28) — nem contato, nem conversa, nem mensagem.
         self.store.mark_delivered("comment", comment_id, None)
-        self.counters["comentario_recebido"] += 1
-        self.last_comment_at = self._now()
-        self.note(
-            f"Comentário {comment_id} visto sem automática "
-            "(sem gatilho; não foi para o ATTO)")
+        if record["state"] in ("respondido", "antigo", "ignorado"):
+            return record
+        # Elegível para automática agora?
+        auto_on = bool(settings.get("comment_auto_enabled"))
+        is_backlog = not record.get("after_frontier")
+        catch_up = bool(
+            auto_on and period and float(period) > 0
+            and self._comment_within_period(record, period, now=now))
+        fresh = bool(auto_on and record.get("after_frontier")
+                     and created)
+        # Comentário já aguardando de leitura anterior só entra no
+        # catch-up do período escolhido; ligar depois sem período
+        # (só daqui para frente) não responde backlog sozinho.
+        if not (fresh or catch_up):
+            return record
+        if self._comment_auto_round_left <= 0:
+            if record["state"] not in ("aguardando", "falha"):
+                self.store.set_comment_state(
+                    comment_id, "aguardando",
+                    reason="aguardando próxima rodada (limite por rodada)")
+            return self.store.get_comment_inbox(comment_id)
+        plan = self._comment_auto_plan(comment, post_id)
+        if not plan:
+            # Sem plano: pessoa já respondida neste vídeo sai do
+            # aguardando; resto fica como classificado.
+            person_key = (
+                f"comment_auto_person:{str(post_id)}:"
+                f"{username.lower() or comment_id}")
+            if keyword and self.store.get_state(person_key):
+                self.store.set_comment_state(
+                    comment_id, "ignorado",
+                    reason="pessoa já respondida neste vídeo")
+            return self.store.get_comment_inbox(comment_id)
+        self._comment_auto_round_left -= 1
+        self._send_comment_auto(plan)
+        return self.store.get_comment_inbox(comment_id)
 
     # -- resposta saindo (webhook do Chatwoot) -----------------------------
 
@@ -3254,18 +3626,8 @@ class BridgeService:
                 return False, erro
 
     def _reply_comment(self, display_id, post_id, comment_id, content, message_id):
-        if not self.comments_enabled:
-            self.counters["erro"] += 1
-            self.last_error = "comentários automáticos desligados no painel"
-            self.guard.log_outbound(
-                "envio_falhou", motivo="comentarios_desligados",
-                message_id=message_id)
-            self.note("Resposta de comentário NÃO enviada: comentários automáticos desligados no painel")
-            self._notify_agent(
-                display_id,
-                "Não consegui enviar no TikTok: os comentários estão "
-                "desligados no painel (Fluxo/Automação).")
-            return
+        # Resposta manual (legado ATTO): automática desligada não
+        # bloqueia responder na mão; marca respondido no banquinho.
         if not post_id or not comment_id:
             self.counters["erro"] += 1
             self.guard.log_outbound("envio_falhou", motivo="sem_identificador_comentario", message_id=message_id)
@@ -3281,11 +3643,25 @@ class BridgeService:
             return
         if not content:
             return
+        existing = self.store.get_comment_inbox(comment_id)
+        if existing and existing["state"] == "respondido":
+            self._notify_agent(
+                display_id,
+                "Este comentário já está marcado como respondido; "
+                "não enviei de novo para não duplicar.")
+            return
         self._send_begin()
         try:
             self.tiktok.reply_comment(post_id, comment_id, content)
             self.counters["enviada"] += 1
             self.last_send_at = self._now()
+            now = time.time()
+            self.store.set_state(
+                f"comment_auto_replied:{comment_id}", str(now))
+            if existing:
+                self.store.set_comment_state(
+                    comment_id, "respondido",
+                    reason="respondido manual", replied_at=now)
             self.note(f"Resposta de comentário enviada no TikTok ({comment_id})")
         except Exception as exc:  # noqa: BLE001
             self.counters["erro"] += 1
@@ -3297,7 +3673,6 @@ class BridgeService:
             )
         finally:
             self._send_end()
-
     def _notify_agent(self, display_id, text):
         """Cria uma mensagem de entrada na conversa para a agente ver."""
         if not display_id:

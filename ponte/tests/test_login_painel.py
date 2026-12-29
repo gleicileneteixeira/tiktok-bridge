@@ -237,8 +237,8 @@ class TestLoginHttp(unittest.TestCase):
             self.assertIn("Sair do painel", page, path)
             # Senha só no bonequinho: um formulário por página.
             self.assertEqual(page.count("name='nova_senha'"), 1, path)
-            self.assertIn("3 · Fluxo/Automação", page, path)
-            self.assertIn("4 · Configurações", page, path)
+            self.assertIn("4 · Fluxo/Automação", page, path)
+            self.assertIn("5 · Configurações", page, path)
         # Configurações: contas, sem fluxo/automação nem cartão senha.
         _, _, body = self._req(
             "GET", "/caixinha?aba=configuracoes", {"Cookie": cookie})

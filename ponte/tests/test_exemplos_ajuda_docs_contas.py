@@ -86,7 +86,8 @@ class TestExemplosEditaveis(unittest.TestCase):
         self.assertEqual(settings["auto_unknown_texts"], [])
         self.assertFalse(settings["auto_message_enabled"])
         self.assertFalse(settings["comment_auto_enabled"])
-        self.assertFalse(settings["comments_enabled"])
+        # Leitura sempre viva; exemplo sozinho não responde nada.
+        self.assertTrue(settings["comments_enabled"])
         self.assertFalse(service._schedule_auto_message(
             "c1", episode="m1", text="oi"))
         tiktok.send_message.assert_not_called()

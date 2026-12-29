@@ -198,7 +198,7 @@ class TestComentarioDiretoSemATTO(unittest.TestCase):
         service, tiktok, chatwoot = _service(COMMENTS_ENABLED="true")
         service._comments_bootstrapped = True
         service.update_caixinha_settings(
-            True, False, "", comment_auto_enabled=True,
+            True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
             comment_auto_keywords="kit, preço",
             comment_auto_text="Oi! Me chama no WhatsApp 31 99177-7947.",
             **options)
@@ -248,7 +248,7 @@ class TestComentarioDiretoSemATTO(unittest.TestCase):
         service, tiktok, chatwoot = _service()  # COMMENTS_ENABLED=false
         service._comments_bootstrapped = True
         service.update_caixinha_settings(
-            True, False, "", comment_auto_enabled=True,
+            True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
             comment_auto_keywords="kit",
             comment_auto_text="Oi! WhatsApp 31 99177-7947.")
         # COMMENTS_ENABLED=false, mas ligou no painel: plano existe,

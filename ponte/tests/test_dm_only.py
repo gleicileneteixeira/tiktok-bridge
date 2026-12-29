@@ -1,8 +1,8 @@
-"""Comentários automáticos desligados por padrão (2026-12-28).
+"""Leitura de comentários sempre viva; automática desligada por padrão.
 
-Sem rede: mocks provam que nenhuma varredura é chamada por padrão,
-que DM segue intacta e que ligar no painel (ou COMMENTS_ENABLED=true)
-liga a varredura sem mandar comentário para o ATTO.
+Sem rede: mocks provam que comentário chegando é registrado/mostrado
+mesmo desligado, sem responder sozinho nem mandar para o ATTO, e que
+DM segue intacta.
 """
 import os
 import sys
@@ -33,21 +33,32 @@ def _service(**overrides):
 
 
 class TestDmOnly(unittest.TestCase):
-    def test_padrao_comentarios_desligados(self):
+    def test_padrao_automatica_desligada_leitura_viva(self):
         service, _, _ = _service()
         self.assertFalse(service.config.comments_enabled)
-        self.assertFalse(service.comments_enabled)
+        self.assertTrue(service.comments_enabled)  # leitura sempre viva
+        self.assertFalse(service.comment_auto_enabled)
 
-    def test_nenhuma_varredura_comentario_video_notificacao(self):
-        service, tiktok, _ = _service()
+    def test_varredura_registra_sem_responder_desligada(self):
+        service, tiktok, chatwoot = _service()
+        service.guard.mark_authenticated_read(process="teste")
+        service.update_caixinha_settings(
+            True, False, "", comment_auto_enabled=False,
+            comment_auto_keywords="kit, quero",
+            comment_auto_text="Oi! Me chama no WhatsApp.")
         service._my_username = "gleicy.cnh"
+        tiktok.notifications.return_value = []
+        tiktok.user_posts.return_value = [{"id": "123", "url": ""}]
+        tiktok.post_comments.return_value = [
+            {"id": "c1", "author": "maria", "text": "quero o kit"}]
         service.poll_comments()
-        service._deliver_post_comments("123", None, set())
-        tiktok.notifications.assert_not_called()
-        tiktok.user_posts.assert_not_called()
-        tiktok.post_comments.assert_not_called()
-        tiktok.post.assert_not_called()
-        tiktok.me.assert_not_called()
+        tiktok.notifications.assert_called_once()
+        tiktok.post_comments.assert_called_once()
+        tiktok.reply_comment.assert_not_called()
+        record = service.store.get_comment_inbox("c1")
+        self.assertEqual(record["state"], "aguardando")
+        chatwoot.ensure_contact.assert_not_called()
+        chatwoot.create_message.assert_not_called()
 
     def test_dm_receber_e_responder_intacta(self):
         service, tiktok, chatwoot = _service()
@@ -72,7 +83,7 @@ class TestDmOnly(unittest.TestCase):
         tiktok.user_posts.assert_not_called()
         tiktok.post_comments.assert_not_called()
 
-    def test_resposta_comentario_desligada_falha_visivel_sem_chamar(self):
+    def test_resposta_manual_comentario_desligada_envia_e_marca(self):
         service, tiktok, chatwoot = _service()
         service.store.save_display_map(9, "tiktok-user-maria")
         service.handle_outbound({
@@ -83,17 +94,15 @@ class TestDmOnly(unittest.TestCase):
                 "tiktok_post_id": "123",
                 "tiktok_comment_id": "456"}},
         })
-        tiktok.reply_comment.assert_not_called()
-        self.assertEqual(service.counters["enviada"], 0)
-        self.assertEqual(service.counters["erro"], 1)
-        chatwoot.create_message.assert_called_once()
-        self.assertIn("desligados no painel", chatwoot.create_message.call_args[0][2])
-        events = [e["event"] for e in service.guard.events]
-        self.assertIn("envio_falhou", events)
+        # Manual não é automática: envia e marca já respondido.
+        tiktok.reply_comment.assert_called_once_with("123", "456", "Obrigada!")
+        self.assertEqual(service.counters["enviada"], 1)
+        self.assertEqual(service.counters["erro"], 0)
 
-    def test_env_true_tambem_liga(self):
+    def test_env_true_leitura_viva(self):
         service, tiktok, _ = _service(COMMENTS_ENABLED="true")
         self.assertTrue(service.comments_enabled)
+        service.guard.mark_authenticated_read(process="teste")
         tiktok.notifications.return_value = []
         tiktok.user_posts.return_value = []
         service._my_username = "gleicy.cnh"

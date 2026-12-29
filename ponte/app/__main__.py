@@ -3,9 +3,9 @@
 Sobe:
 - a escuta de DMs (SSE do TikSocket, com reconexão);
 - o servidor HTTP (webhook do Chatwoot + página de status);
-- o poll de comentários (thread sempre viva, só varre com a automática
-  ligada no painel ou COMMENTS_ENABLED=true; responde direto no TikTok,
-  sem criar conversa no ATTO).
+- o poll de comentários (thread sempre viva para leitura, mesmo com
+  a automática desligada; ligada, responde direto no TikTok no
+  período escolhido, sem criar conversa no ATTO).
 
 Se a configuração estiver incompleta, o processo morre na hora e diz o
 que falta. Se o TikSocket estiver fora do ar na largada, a ponte sobe
@@ -66,8 +66,8 @@ def main():
     threading.Thread(target=service.watchdog_loop, name="vigia-dm", daemon=True).start()
     threading.Thread(target=service.comment_loop, name="comentarios", daemon=True).start()
     threading.Thread(target=service.requests_loop, name="solicitacoes", daemon=True).start()
-    if not service.comments_enabled:
-        service.note("Comentários automáticos desligados no painel: nenhuma varredura até ligar em Fluxo/Automação")
+    if not service.comment_auto_enabled:
+        service.note("Automática de comentários desligada: leitura viva na aba Comentários, sem responder sozinho")
     BridgeHTTPServer(config, service, account_manager=manager).start()
 
 

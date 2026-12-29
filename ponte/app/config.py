@@ -143,11 +143,10 @@ class Config:
         except (TypeError, ValueError):
             self.max_accounts = 3
         self.data_dir = values.get("BRIDGE_DATA_DIR", "/data")
-        # Varredura de comentários: COMMENTS_ENABLED=true liga a
-        # leitura, mas quem manda é o painel — automática de
-        # comentários ligada em Fluxo/Automação varre e responde
-        # direto no TikTok mesmo com esta flag false (2026-12-28).
-        # Comentário nunca cria conversa no ATTO.
+        # Leitura de comentários é sempre viva (2026-12-29):
+        # COMMENTS_ENABLED=false não esconde comentário nem a aba.
+        # Automática ligada no painel responde direto no TikTok no
+        # período escolhido ao ligar. Comentário nunca vai ao ATTO.
         self.comments_enabled = str(
             values.get("COMMENTS_ENABLED", "false")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")

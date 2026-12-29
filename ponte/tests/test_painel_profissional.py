@@ -49,8 +49,8 @@ class TestPainelProfissional(unittest.TestCase):
         for marker in ("brand-mark", "class='tabs'", ".tab.active",
                        "card-head", "--grad"):
             self.assertIn(marker, page)
-        for label in ("1 · Principal", "2 · DMs", "3 · Fluxo/Automação",
-                      "4 · Configurações", "5 · Comentários"):
+        for label in ("1 · Principal", "2 · DMs", "4 · Fluxo/Automação",
+                      "5 · Configurações", "3 · Comentários"):
             self.assertIn(label, page)
         self.assertIn(f"tab active' aria-current='page' href=", page)
         self.assertIn(active_label, page)
@@ -88,7 +88,7 @@ class TestPainelProfissional(unittest.TestCase):
     def test_fluxo_profissional_e_funcoes(self):
         page = cx.render_caixinha_page({"aba": ["fluxo"]},
                                        self.service, self.ui)
-        self._assert_designed(page, "3 · Fluxo/Automação")
+        self._assert_designed(page, "4 · Fluxo/Automação")
         for text in ("flow-step", "Salvar fluxo/automação",
                      "Enviar com Enter", "Automática no DM",
                      "Automática nos comentários",
@@ -101,7 +101,7 @@ class TestPainelProfissional(unittest.TestCase):
     def test_configuracoes_contas_sem_senha_nem_fluxo(self):
         page = cx.render_caixinha_page({"aba": ["configuracoes"]},
                                        self.service, self.ui)
-        self._assert_designed(page, "4 · Configurações")
+        self._assert_designed(page, "5 · Configurações")
         self.assertIn("Contas do TikTok (multi-contas)", page)
         self.assertIn("bonequinho de usuário no topo", page)
         # Senha só no bonequinho do topo, nunca no cartão.
@@ -110,16 +110,21 @@ class TestPainelProfissional(unittest.TestCase):
         self.assertNotIn("name='auto_message_text'", page)
 
     def test_comentarios_profissional_e_desligado(self):
+        # Automação desligada: aba viva, só mostrando sem responder.
+        self.tiktok.me.return_value = {
+            "profile": {"username": "gleicy.cnh"}}
+        self.tiktok.user_posts.return_value = []
         page = cx.render_caixinha_page({"aba": ["comentarios"]},
                                        self.service, self.ui)
-        self._assert_designed(page, "5 · Comentários")
-        self.assertIn("Comentários automáticos desligados. Ligue em",
+        self._assert_designed(page, "3 · Comentários")
+        self.assertIn("Automação desligada — só mostrando, sem responder",
                       page)
+        self.assertIn("Aguardando resposta (0)", page)
         self.assertIn("empty-icon", page)
 
     def test_comentarios_aparecem_na_aba_pela_conta_do_painel(self):
         self.service.update_caixinha_settings(
-            True, False, "", comment_auto_enabled=True,
+            True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
             comment_auto_keywords="kit, quero",
             comment_auto_text="Oi! Me chama no WhatsApp.")
         self.tiktok.me.return_value = {

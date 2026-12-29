@@ -130,7 +130,7 @@ class TestAutomaticaDMOpcoes(unittest.TestCase):
             service.caixinha_settings()["auto_message_enabled"])
         settings = service.update_caixinha_settings(
             True, True, "Chama no WhatsApp", auto_mode="primeira",
-            comment_auto_enabled=True,
+            comment_auto_enabled=True, comment_auto_period_days=0,
             comment_auto_keywords="kit, quero",
             comment_auto_text="Oi! Me chama no WhatsApp.")
         self.assertTrue(settings["auto_message_enabled"])
@@ -157,7 +157,7 @@ class TestAutomaticaComentarios(unittest.TestCase):
             COMMENTS_ENABLED="true" if comments_enabled else "false")
         service._comments_bootstrapped = True
         service.update_caixinha_settings(
-            True, False, "", comment_auto_enabled=True,
+            True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
             comment_auto_keywords="kit, preço, valor",
             comment_auto_text="Oi! Me chama no WhatsApp 31 99177-7947.")
         return service, tiktok
@@ -177,11 +177,12 @@ class TestAutomaticaComentarios(unittest.TestCase):
         service.chatwoot.ensure_contact.assert_not_called()
         service.chatwoot.ensure_conversation.assert_not_called()
         service.chatwoot.create_message.assert_not_called()
-        # Desligar no painel desliga a varredura de novo.
+        # Desligar no painel para a automática, leitura continua viva.
         service.update_caixinha_settings(
             True, False, "", comment_auto_enabled=False,
             comment_auto_keywords="kit", comment_auto_text="Oi")
-        self.assertFalse(service.comments_enabled)
+        self.assertFalse(service.comment_auto_enabled)
+        self.assertTrue(service.comments_enabled)
         service.stop()
 
     def test_com_varredura_ligada_responde_uma_vez_por_pessoa_video(self):
@@ -216,11 +217,11 @@ class TestAutomaticaComentarios(unittest.TestCase):
         service, _ = _service()
         with self.assertRaises(ValueError):
             service.update_caixinha_settings(
-                True, False, "", comment_auto_enabled=True,
+                True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
                 comment_auto_keywords="", comment_auto_text="Oi")
         with self.assertRaises(ValueError):
             service.update_caixinha_settings(
-                True, False, "", comment_auto_enabled=True,
+                True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
                 comment_auto_keywords="kit", comment_auto_text="x" * 151)
         service.stop()
 

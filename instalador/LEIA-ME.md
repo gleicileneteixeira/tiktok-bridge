@@ -13,8 +13,10 @@ servidor) ainda estiver ligado na mesma conta, desligue ele antes de
 ligar o novo. Dois robôs na mesma conta derrubam um ao outro.
 
 O login é por QR code, igual televisão: **a senha nunca é guardada**.
-Comentários automáticos nascem desligados; ligue no painel em
-Fluxo/Automação para responder direto no TikTok, sem ir ao ATTO. Até 3 contas no mesmo robô
+A aba Comentários mostra os comentários chegando mesmo com a
+automática desligada. Automática nasce desligada; ao ligar no
+painel em Fluxo/Automação, escolha o período (24h/7/30 dias ou só
+daqui para frente) para responder direto no TikTok, sem ir ao ATTO. Até 3 contas no mesmo robô
 vai bem; mais que isso pesa na máquina.
 
 ## O que você precisa ter em mãos

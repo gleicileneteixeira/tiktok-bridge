@@ -459,6 +459,12 @@ class BridgeHTTPServer:
                 if parsed.path == "/caixinha/responder-comentario":
                     self._handle_caixinha_reply_comment()
                     return
+                if parsed.path == "/caixinha/responder-aguardando-comentarios":
+                    self._handle_caixinha_comment_backlog()
+                    return
+                if parsed.path == "/caixinha/comentarios-so-daqui-pra-frente":
+                    self._handle_caixinha_comment_dismiss()
+                    return
                 self._send_json(404, {"error": "not_found"})
 
             # -- página de status ----------------------------------------
@@ -913,29 +919,7 @@ class BridgeHTTPServer:
             def _handle_caixinha_comments(self):
                 if not self._caixinha_auth_or_401():
                     return
-                if not service.comments_enabled:
-                    # Desligado no painel: nenhuma varredura de comentários.
-                    self._send(
-                        403,
-                        "<!DOCTYPE html><html lang='pt-BR'><head>"
-                        "<meta charset='utf-8'>"
-                        "<meta name='viewport' content='width=device-width, "
-                        "initial-scale=1'>"
-                        "<title>Comentários desligados</title>" + FAVICON_LINK
-                        + f"<style>{PANEL_STYLE}</style></head><body>"
-                        "<header>" + _brand_html(
-                            "Comentários desligados",
-                            "Motor TikTok · painel do robô")
-                        + _top_links_html("/caixinha?aba=comentarios")
-                        + "</header>"
-                        "<main>" + _tabs_html("comentarios")
-                        + "<section class='card'>"
-                        + _empty_html("Ligue os comentários automáticos em Fluxo/Automação.")
-                        + "<p><a class='btn-link btn-primary' href='/caixinha'>"
-                        "Voltar para a Caixinha</a></p></section>"
-                        "</main></body></html>",
-                    )
-                    return
+                # Sempre viva para leitura, automática ligada ou não.
                 params = parse_qs(urlparse(self.path).query)
                 try:
                     page = render_comments_page(params, _current(), self._ui())
@@ -1017,6 +1001,7 @@ class BridgeHTTPServer:
                         comment_dm_notice_text=(form.get("comment_dm_notice_text") or [None])[0],
                         comment_dm_fallback=(form.get("comment_dm_fallback") or [None])[0],
                         comment_like_enabled=(form.get("comment_like_enabled") or [""])[0] == "1",
+                        comment_auto_period_days=(form.get("comment_auto_period_days") or [None])[0],
                         accept_message_requests=(form.get("accept_message_requests") or [""])[0] == "1",
                         auto_trigger_type=(form.get("auto_trigger_type") or [None])[0],
                         auto_trigger_keywords=(form.get("auto_trigger_keywords") or [None])[0],
@@ -1050,9 +1035,11 @@ class BridgeHTTPServer:
                     return
                 form = parse_qs(self._read_body().decode("utf-8", "replace"))
                 posts_limit = (form.get("posts") or ["3"])[0]
+                filtro = (form.get("filtro") or ["todos"])[0]
                 conta = (parse_qs(urlparse(self.path).query)
                          .get("conta") or [None])[0]
-                back = {"aba": "comentarios", "posts": posts_limit}
+                back = {"aba": "comentarios", "posts": posts_limit,
+                        "filtro": filtro}
                 if conta:
                     back["conta"] = conta
                 if not service.robot_enabled():
@@ -1061,42 +1048,69 @@ class BridgeHTTPServer:
                         "erro": "Robô desligado no painel; toque em "
                                 "Ligar robô para responder."}))
                     return
-                if not service.comments_enabled:
-                    self._redirect("/caixinha?" + urlencode({
-                        **back,
-                        "erro": "Comentários desligados — ligue em "
-                                "Fluxo/Automação."}))
-                    return
-                post_id = (form.get("post_id") or [""])[0].strip()
-                comment_id = (form.get("comment_id") or [""])[0].strip()
-                text = (form.get("text") or [""])[0].strip()
                 query = dict(back)
-                if not post_id or not comment_id or not text:
-                    query["erro"] = "dados do comentário ou texto faltando"
-                elif len(text) > 150:
+                try:
+                    service.reply_comment_manual(
+                        (form.get("post_id") or [""])[0].strip(),
+                        (form.get("comment_id") or [""])[0].strip(),
+                        (form.get("text") or [""])[0].strip(),
+                        author=(form.get("author") or [""])[0].strip(),
+                        nickname=(form.get("nickname") or [""])[0].strip(),
+                        comment_text=(form.get("comment_text") or [""])[0],
+                        caption=(form.get("caption") or [""])[0],
+                        post_url=(form.get("post_url") or [""])[0])
+                    query["aviso"] = (
+                        "Resposta de comentário enviada e marcada como "
+                        "já respondido")
+                except Exception as exc:  # noqa: BLE001 - falha visível
+                    service.counters["erro"] += 1
+                    service.last_error = str(exc)
+                    service._guard_logged_out(exc, "caixinha-comentario")
                     query["erro"] = (
-                        f"resposta tinha {len(text)} caracteres; o TikTok só "
-                        "aceita até 150 em comentário"
-                    )
-                else:
-                    try:
-                        service._send_begin()
-                        try:
-                            service.tiktok.reply_comment(post_id, comment_id, text)
-                        finally:
-                            service._send_end()
-                        service.counters["enviada"] += 1
-                        service.last_send_at = service._now()
-                        query["aviso"] = "Resposta de comentário enviada"
-                    except Exception as exc:  # noqa: BLE001 - falha visível
-                        service.counters["erro"] += 1
-                        service.last_error = str(exc)
-                        service._guard_logged_out(exc, "caixinha-comentario")
-                        query["erro"] = (
-                            "Não consegui responder o comentário: "
-                            f"{service._friendly_error(exc)}"
-                        )
+                        "Não consegui responder o comentário: "
+                        f"{service._friendly_error(exc)}")
                 self._redirect("/caixinha?" + urlencode(query))
+
+            def _handle_caixinha_comment_backlog(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                conta = (parse_qs(urlparse(self.path).query)
+                         .get("conta") or [None])[0]
+                back = {"aba": "comentarios", "filtro": "aguardando"}
+                if conta:
+                    back["conta"] = conta
+                if not service.robot_enabled():
+                    self._redirect("/caixinha?" + urlencode({
+                        **back, "erro": "Robô desligado no painel; "
+                        "toque em Ligar robô para responder."}))
+                    return
+                try:
+                    limit = int((form.get("limit") or ["10"])[0])
+                except ValueError:
+                    limit = 10
+                result = service.respond_comment_backlog(limit=limit)
+                back["aviso"] = (
+                    f"Rodada do backlog: {result['sent']} respondido(s), "
+                    f"{result['failed']} falha(s), "
+                    f"{result['skipped']} pulado(s) de "
+                    f"{result['total']} aguardando no período")
+                self._redirect("/caixinha?" + urlencode(back))
+
+            def _handle_caixinha_comment_dismiss(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                self._read_body()
+                conta = (parse_qs(urlparse(self.path).query)
+                         .get("conta") or [None])[0]
+                back = {"aba": "comentarios", "filtro": "todos"}
+                if conta:
+                    back["conta"] = conta
+                count = service.dismiss_comment_backlog()
+                back["aviso"] = (
+                    f"{count} aguardando deixado(s) para trás: "
+                    "só daqui para frente")
+                self._redirect("/caixinha?" + urlencode(back))
 
             # -- cadastro da caixa (endpoint do Chatwoot) ----------------
 

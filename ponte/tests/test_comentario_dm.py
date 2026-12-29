@@ -51,7 +51,7 @@ def _service(**overrides):
 
 def _enable_dm(service, fallback="nenhum", like=True):
     return service.update_caixinha_settings(
-        True, False, "", comment_auto_enabled=True,
+        True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
         comment_auto_keywords="kit, quero",
         comment_auto_text="Oi, {usuario}! Me chama no WhatsApp 31 99177-7947.",
         comment_auto_mode="dm",
@@ -187,7 +187,7 @@ class TestComentarioDM(unittest.TestCase):
     def test_modo_antigo_intacto_sem_dm_sem_curtida(self):
         service, tiktok = _service()
         service.update_caixinha_settings(
-            True, False, "", comment_auto_enabled=True,
+            True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
             comment_auto_keywords="kit",
             comment_auto_text="Oi! Me chama no WhatsApp.")
         settings = service.caixinha_settings()
@@ -219,13 +219,13 @@ class TestComentarioDM(unittest.TestCase):
         service, _ = _service()
         with self.assertRaises(ValueError):
             service.update_caixinha_settings(
-                True, False, "", comment_auto_enabled=True,
+                True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
                 comment_auto_keywords="kit", comment_auto_text="Oi",
                 comment_auto_mode="dm", comment_dm_text="",
                 comment_dm_notice_text="Te enviei no DM")
         with self.assertRaises(ValueError):
             service.update_caixinha_settings(
-                True, False, "", comment_auto_enabled=True,
+                True, False, "", comment_auto_enabled=True, comment_auto_period_days=0,
                 comment_auto_keywords="kit", comment_auto_text="",
                 comment_auto_mode="dm", comment_dm_text="Oi no DM",
                 comment_dm_notice_text="Te enviei no DM",

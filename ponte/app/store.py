@@ -102,6 +102,33 @@ CREATE TABLE IF NOT EXISTS outbound_webhooks (
     message_id INTEGER PRIMARY KEY,
     created_at TEXT NOT NULL
 );
+-- Caixa de comentários do painel: leitura sempre viva, mesmo com a
+-- automática desligada. Cada comentário visto fica registrado com
+-- estado (novo/aguardando/respondido/antigo/ignorado/sem_gatilho/
+-- falha) para filtro, backlog e anti-repetição atravessarem
+-- reinício. Comentário nunca vai para o ATTO.
+CREATE TABLE IF NOT EXISTS comment_inbox (
+    comment_id TEXT PRIMARY KEY,
+    post_id TEXT NOT NULL DEFAULT '',
+    post_url TEXT NOT NULL DEFAULT '',
+    caption TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    nickname TEXT NOT NULL DEFAULT '',
+    text TEXT NOT NULL DEFAULT '',
+    comment_at REAL,
+    first_seen_at REAL NOT NULL,
+    last_seen_at REAL NOT NULL,
+    state TEXT NOT NULL DEFAULT 'novo',
+    has_trigger INTEGER NOT NULL DEFAULT 0,
+    keyword TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    replied_at REAL,
+    after_frontier INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_comment_inbox_state
+    ON comment_inbox (state, has_trigger, first_seen_at);
 """
 
 # Tabelas do alicerce multi-conta/multi-conexão (API + painel).
@@ -581,6 +608,183 @@ class Store:
                 (message_id, _now()))
             self._conn.commit()
             return cursor.rowcount > 0
+
+    # -- caixa de comentários (aba sempre viva + backlog) ---------------
+
+    _COMMENT_KEYS = (
+        "comment_id", "post_id", "post_url", "caption", "author",
+        "nickname", "text", "comment_at", "first_seen_at",
+        "last_seen_at", "state", "has_trigger", "keyword", "reason",
+        "error", "replied_at", "after_frontier")
+
+    def get_comment_inbox(self, comment_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT comment_id, post_id, post_url, caption, author,"
+                " nickname, text, comment_at, first_seen_at,"
+                " last_seen_at, state, has_trigger, keyword, reason,"
+                " error, replied_at, after_frontier FROM comment_inbox"
+                " WHERE comment_id = ?", (str(comment_id),)).fetchone()
+        return dict(zip(self._COMMENT_KEYS, row)) if row else None
+
+    def upsert_comment_inbox(self, record):
+        """Grava/atualiza comentário visto sem ressuscitar terminal.
+
+        Quem já está respondido/antigo/ignorado continua assim numa
+        releitura (só last_seen e dados de exibição atualizam); os
+        demais estados podem evoluir conforme a classificação nova.
+        Devolve (registro, criado_agora).
+        """
+        now = float(record.get("first_seen_at") or time.time())
+        with self._lock:
+            existing = self.get_comment_inbox(record["comment_id"])
+            if existing is None:
+                self._conn.execute(
+                    "INSERT INTO comment_inbox (comment_id, post_id,"
+                    " post_url, caption, author, nickname, text,"
+                    " comment_at, first_seen_at, last_seen_at, state,"
+                    " has_trigger, keyword, reason, error, replied_at,"
+                    " after_frontier, updated_at) VALUES"
+                    " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (str(record["comment_id"]),
+                     str(record.get("post_id") or ""),
+                     str(record.get("post_url") or ""),
+                     str(record.get("caption") or ""),
+                     str(record.get("author") or ""),
+                     str(record.get("nickname") or ""),
+                     str(record.get("text") or ""),
+                     record.get("comment_at"), now,
+                     float(record.get("last_seen_at") or now),
+                     str(record.get("state") or "novo"),
+                     1 if record.get("has_trigger") else 0,
+                     str(record.get("keyword") or ""),
+                     str(record.get("reason") or ""),
+                     str(record.get("error") or ""),
+                     record.get("replied_at"),
+                     1 if record.get("after_frontier") else 0, _now()))
+                self._conn.commit()
+                return self.get_comment_inbox(record["comment_id"]), True
+            terminal = existing["state"] in (
+                "respondido", "antigo", "ignorado")
+            state = existing["state"] if terminal else str(
+                record.get("state") or existing["state"])
+            self._conn.execute(
+                "UPDATE comment_inbox SET"
+                " post_id = CASE WHEN ? != '' THEN ? ELSE post_id END,"
+                " post_url = CASE WHEN ? != '' THEN ? ELSE post_url END,"
+                " caption = CASE WHEN ? != '' THEN ? ELSE caption END,"
+                " author = CASE WHEN ? != '' THEN ? ELSE author END,"
+                " nickname = CASE WHEN ? != '' THEN ? ELSE nickname END,"
+                " text = CASE WHEN ? != '' THEN ? ELSE text END,"
+                " comment_at = COALESCE(comment_at, ?),"
+                " last_seen_at = ?, state = ?,"
+                " has_trigger = ?, keyword = ?,"
+                " reason = CASE WHEN ? THEN reason ELSE ? END,"
+                " error = CASE WHEN ? THEN error ELSE ? END,"
+                " after_frontier = MAX(after_frontier, ?),"
+                " updated_at = ? WHERE comment_id = ?",
+                (str(record.get("post_id") or ""),
+                 str(record.get("post_id") or ""),
+                 str(record.get("post_url") or ""),
+                 str(record.get("post_url") or ""),
+                 str(record.get("caption") or ""),
+                 str(record.get("caption") or ""),
+                 str(record.get("author") or ""),
+                 str(record.get("author") or ""),
+                 str(record.get("nickname") or ""),
+                 str(record.get("nickname") or ""),
+                 str(record.get("text") or ""),
+                 str(record.get("text") or ""),
+                 record.get("comment_at"),
+                 float(record.get("last_seen_at") or now), state,
+                 1 if record.get("has_trigger") else 0,
+                 str(record.get("keyword") or ""),
+                 1 if terminal else 0, str(record.get("reason") or ""),
+                 1 if terminal else 0, str(record.get("error") or ""),
+                 1 if record.get("after_frontier") else 0, _now(),
+                 str(record["comment_id"])))
+            self._conn.commit()
+            return self.get_comment_inbox(record["comment_id"]), False
+
+    def set_comment_state(self, comment_id, state, reason="",
+                          error="", replied_at=None):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE comment_inbox SET state = ?, reason = ?,"
+                " error = ?, replied_at = COALESCE(?, replied_at),"
+                " updated_at = ? WHERE comment_id = ?",
+                (str(state), str(reason or ""), str(error or ""),
+                 replied_at, _now(), str(comment_id)))
+            self._conn.commit()
+        return self.get_comment_inbox(comment_id)
+
+    def comment_inbox_list(self, filtro="todos", limit=200,
+                           period_days=None, now=None):
+        """Lista filtrada, recentes primeiro (hora original/chegada)."""
+        now = time.time() if now is None else float(now)
+        where, args = "", []
+        if filtro == "novos":
+            where = (" WHERE state IN ('novo', 'aguardando', 'falha')"
+                     " AND after_frontier = 1")
+        elif filtro == "aguardando":
+            where = (" WHERE state IN ('aguardando', 'falha')"
+                     " AND has_trigger = 1")
+            if period_days is not None:
+                if float(period_days) <= 0:
+                    where += " AND after_frontier = 1"
+                else:
+                    where += (" AND COALESCE(comment_at, first_seen_at)"
+                              " >= ?")
+                    args.append(now - float(period_days) * 86400)
+        elif filtro == "gatilho":
+            where = (" WHERE has_trigger = 1"
+                     " AND state NOT IN ('antigo', 'ignorado')")
+        elif filtro == "respondidos":
+            where = " WHERE state = 'respondido'"
+        elif filtro == "antigos":
+            where = " WHERE state = 'antigo'"
+        elif filtro == "sem_gatilho":
+            where = (" WHERE state IN ('sem_gatilho', 'ignorado')"
+                     " OR (has_trigger = 0 AND state = 'novo')")
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT comment_id, post_id, post_url, caption, author,"
+                " nickname, text, comment_at, first_seen_at,"
+                " last_seen_at, state, has_trigger, keyword, reason,"
+                " error, replied_at, after_frontier FROM comment_inbox"
+                + where
+                + " ORDER BY COALESCE(comment_at, first_seen_at) DESC,"
+                  " first_seen_at DESC LIMIT ?",
+                (*args, max(1, min(int(limit), 1000)))).fetchall()
+        return [dict(zip(self._COMMENT_KEYS, row)) for row in rows]
+
+    def comment_inbox_counts(self, period_days=None, now=None):
+        counts = {}
+        for filtro in ("todos", "novos", "aguardando", "gatilho",
+                       "respondidos", "antigos", "sem_gatilho"):
+            counts[filtro] = len(self.comment_inbox_list(
+                filtro, limit=1000, period_days=period_days, now=now))
+        return counts
+
+    def comment_backlog(self, limit=10, period_days=None, now=None,
+                        oldest_first=True):
+        rows = self.comment_inbox_list(
+            "aguardando", limit=1000, period_days=period_days, now=now)
+        rows.sort(key=lambda r: (
+            r.get("comment_at") or r.get("first_seen_at") or 0))
+        if not oldest_first:
+            rows.reverse()
+        return rows[:max(1, int(limit))]
+
+    def dismiss_comment_backlog(self, period_days=None, now=None):
+        """“Só daqui para frente”: aguardando vira ignorado registrado."""
+        rows = self.comment_inbox_list(
+            "aguardando", limit=1000, period_days=None, now=now)
+        for row in rows:
+            self.set_comment_state(
+                row["comment_id"], "ignorado",
+                reason="deixado para trás: só daqui para frente")
+        return len(rows)
 
     def get_conversation(self, tiktok_chat_id):
         with self._lock:

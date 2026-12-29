@@ -1398,7 +1398,150 @@ def _comments_list_html(comments_data, limit_posts=3,
     return "".join(parts)
 
 
-def _render_comments_page(params, ui=None):
+_COMMENT_FILTERS = (
+    ("todos", "Todos"), ("novos", "Novos"),
+    ("aguardando", "Aguardando resposta"), ("gatilho", "Com gatilho"),
+    ("respondidos", "Já respondidos"), ("antigos", "Antigos ignorados"),
+    ("sem_gatilho", "Sem gatilho/ignorados"),
+)
+_COMMENT_STATE_LABELS = {
+    "novo": "Novo", "aguardando": "Aguardando resposta",
+    "respondido": "Já respondido", "antigo": "Antigo ignorado",
+    "ignorado": "Ignorado", "sem_gatilho": "Sem gatilho",
+    "falha": "Falha ao responder",
+}
+
+
+def _comment_time_label(record):
+    stamp = record.get("comment_at") or record.get("first_seen_at")
+    if not stamp:
+        return ""
+    when = time.localtime(stamp)
+    today = time.localtime()
+    label = time.strftime("%H:%M", when)
+    if (when.tm_year, when.tm_yday) != (today.tm_year, today.tm_yday):
+        label = time.strftime("%d/%m/%Y ", when) + label
+    prefix = "" if record.get("comment_at") else "visto "
+    return f"<span class='msg-time'>{prefix}{label}</span>"
+
+
+def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
+                        action="/caixinha/responder-comentario",
+                        conta=None, limit_posts=3):
+    """Aba Comentários sempre viva: filtros, backlog e estados."""
+    counts = data.get("counts") or {}
+    records = data.get("records") or []
+    period = data.get("period_days")
+    parts = []
+    if data.get("auto_enabled"):
+        period_label = {
+            0: "só daqui para frente", 1: "últimas 24 horas",
+            7: "últimos 7 dias", 30: "últimos 30 dias",
+        }.get(period, "período ainda não escolhido")
+        parts.append(
+            "<div class='banner ok'>Automação ligada — responde "
+            "sozinho quem tiver gatilho e estiver sem resposta nossa "
+            f"({period_label}), em rodadas de até 10. "
+            "Não aparece no ATTO.</div>")
+    else:
+        parts.append(
+            "<div class='banner'>Automação desligada — só mostrando, "
+            "sem responder. Os comentários continuam chegando aqui "
+            "para você ver e responder na mão se quiser.</div>")
+    backlog = data.get("backlog_count") or 0
+    if backlog:
+        backlog_action = _comments_url(
+            "/caixinha/responder-aguardando-comentarios", conta=conta)
+        dismiss_action = _comments_url(
+            "/caixinha/comentarios-so-daqui-pra-frente", conta=conta)
+        parts.append(
+            "<div class='banner err'><strong>"
+            f"{backlog} comentário(s) aguardando resposta</strong> "
+            "com gatilho e sem resposta nossa no período escolhido. "
+            "Nada responde sozinho sem você mandar: escolha responder "
+            "agora em rodada ou deixar só daqui para frente."
+            f"<form method='post' action='{_esc(backlog_action)}'>"
+            "<label>Responder agora até "
+            "<select name='limit'>"
+            "<option value='5'>5</option>"
+            "<option value='10' selected>10</option>"
+            "<option value='20'>20</option></select> "
+            "aguardando nesta rodada</label> "
+            "<button type='submit'>Responder aguardando agora</button>"
+            "</form>"
+            f"<form method='post' action='{_esc(dismiss_action)}'>"
+            "<button type='submit'>Deixar só daqui para frente "
+            "(não responder os aguardando)</button></form></div>")
+    parts.append("<nav class='chips' aria-label='Filtros de comentários'>")
+    for key, label in _COMMENT_FILTERS:
+        css = "chip active" if key == filtro else "chip"
+        href = _comments_url(base, filtro=key, posts=limit_posts,
+                             conta=conta)
+        parts.append(
+            f"<a class='{css}' href='{_esc(href)}'>{label} "
+            f"({counts.get(key, 0)})</a>")
+    parts.append("</nav>")
+    if not records:
+        parts.append(_empty_html(
+            "Nenhum comentário neste filtro ainda. A leitura continua "
+            "viva: quando chegar comentário, ele aparece aqui."))
+        return "".join(parts)
+    form_action = _comments_url(action, conta=conta)
+    for record in records:
+        author = record.get("nickname") or (
+            f"@{record['author']}" if record.get("author") else "TikTok")
+        if record.get("nickname") and record.get("author"):
+            author = f"{record['nickname']} (@{record['author']})"
+        state = record.get("state") or "novo"
+        parts.append("<div class='comment'>")
+        parts.append(
+            f"<div class='author'>{_avatar_html(author)}"
+            f"<span>{_esc(author)}</span>"
+            f"<span class='pill'>{_esc(_COMMENT_STATE_LABELS.get(state, state))}</span>"
+            f"{_comment_time_label(record)}</div>")
+        if record.get("caption") or record.get("post_url"):
+            label = record.get("caption") or record.get("post_url")
+            if record.get("post_url"):
+                parts.append(
+                    f"<a class='link' href='{_esc(record['post_url'])}' "
+                    f"target='_blank' rel='noopener'>Vídeo: "
+                    f"{_esc(label)}</a>")
+            else:
+                parts.append(
+                    f"<div class='link muted'>Vídeo: {_esc(label)}</div>")
+        parts.append(f"<div class='text'>{_esc(record.get('text'))}</div>")
+        meta = []
+        if record.get("keyword"):
+            meta.append(f"gatilho: {record['keyword']}")
+        if record.get("reason"):
+            meta.append(record["reason"])
+        if record.get("error"):
+            meta.append(f"erro: {record['error']}")
+        if meta:
+            parts.append(
+                f"<p class='muted'>{_esc(' · '.join(meta))}</p>")
+        if state != "respondido":
+            parts.append(
+                f"<form method='post' action='{_esc(form_action)}' "
+                f"onsubmit=\"return (this.text.value.trim().length > 0 && this.text.value.length <= {COMMENT_MAX_CHARS});\">"
+                f"<input type='hidden' name='post_id' value='{_esc(record.get('post_id'))}'>"
+                f"<input type='hidden' name='comment_id' value='{_esc(record.get('comment_id'))}'>"
+                f"<input type='hidden' name='posts' value='{_esc(limit_posts)}'>"
+                f"<input type='hidden' name='filtro' value='{_esc(filtro)}'>"
+                f"<input type='hidden' name='author' value='{_esc(record.get('author'))}'>"
+                f"<input type='hidden' name='nickname' value='{_esc(record.get('nickname'))}'>"
+                f"<input type='hidden' name='comment_text' value='{_esc(record.get('text'))}'>"
+                f"<input type='hidden' name='caption' value='{_esc(record.get('caption'))}'>"
+                f"<input type='hidden' name='post_url' value='{_esc(record.get('post_url'))}'>"
+                f"<textarea name='text' maxlength='{COMMENT_MAX_CHARS}' "
+                f"placeholder='Responder comentário (máx. {COMMENT_MAX_CHARS} caracteres)...' required></textarea>"
+                f"<div class='counter'>máximo {COMMENT_MAX_CHARS} caracteres</div>"
+                "<button type='submit'>Responder comentário</button></form>")
+        parts.append("</div>")
+    return "".join(parts)
+
+
+def _render_comments_page(params, ui=None, service=None):
     try:
         limit_posts = int((params.get("posts") or ["3"])[0])
     except ValueError:
@@ -1408,6 +1551,9 @@ def _render_comments_page(params, ui=None):
     aviso = (params.get("aviso") or [""])[0]
     erro = (params.get("erro") or [""])[0]
     conta = (params.get("conta") or [None])[0]
+    filtro = (params.get("filtro") or ["todos"])[0]
+    if filtro not in dict(_COMMENT_FILTERS):
+        filtro = "todos"
     comments_data = None
     comments_error = ""
     try:
@@ -1441,8 +1587,19 @@ def _render_comments_page(params, ui=None):
     if comments_error:
         parts.append(f"<div class='banner err'>{_esc(comments_error)}</div>")
     parts.append("<div class='card'>")
-    parts.append(_comments_list_html(
-        comments_data, limit_posts=limit_posts, conta=conta))
+    if service is not None:
+        if comments_data and not comments_error:
+            service.record_comments_data(comments_data)
+        if comments_data and comments_data.get("error"):
+            parts.append(
+                f"<div class='banner err'>{_esc(comments_data['error'])}</div>")
+        parts.append(_comment_inbox_html(
+            service.comment_panel_data(filtro), filtro=filtro,
+            base="/comentarios", action="/responder-comentario",
+            conta=conta, limit_posts=limit_posts))
+    else:
+        parts.append(_comments_list_html(
+            comments_data, limit_posts=limit_posts, conta=conta))
     parts.append("</div></main>")
     parts.extend(_popup_parts())
     parts.append("</body></html>")
@@ -1493,12 +1650,12 @@ def _tabs_html(active, conta=None):
         ("principal", "1 · Principal",
          f"/?conta={conta}" if conta else "/"),
         ("dms", "2 · DMs", f"/caixinha?aba=dms{suffix}"),
-        ("fluxo", "3 · Fluxo/Automação",
-         f"/caixinha?aba=fluxo{suffix}"),
-        ("configuracoes", "4 · Configurações",
-         f"/caixinha?aba=configuracoes{suffix}"),
-        ("comentarios", "5 · Comentários",
+        ("comentarios", "3 · Comentários",
          f"/caixinha?aba=comentarios{suffix}"),
+        ("fluxo", "4 · Fluxo/Automação",
+         f"/caixinha?aba=fluxo{suffix}"),
+        ("configuracoes", "5 · Configurações",
+         f"/caixinha?aba=configuracoes{suffix}"),
     ]
     parts = ["<nav class='tabs' aria-label='Abas do painel'>"]
     for key, label, href in tabs:
@@ -1576,14 +1733,15 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "clicáveis (recebidas/enviadas, respondidas/não respondidas) e "
          "últimos eventos com filtro de 10/100/1000.</li>"
          "<li><strong>2 · DMs:</strong> conversas e resposta direta.</li>"
-         "<li><strong>3 · Fluxo/Automação:</strong> fluxos e automáticas, "
+         "<li><strong>3 · Comentários:</strong> sempre viva para leitura, "
+         "mesmo com a automática desligada (desligada só não responde "
+         "sozinho), com filtros Todos/Novos/Aguardando resposta/Com "
+         "gatilho/Já respondidos/Antigos ignorados/Sem gatilho.</li>"
+         "<li><strong>4 · Fluxo/Automação:</strong> fluxos e automáticas, "
          "com exemplos já preenchidos e <strong>?</strong> de ajuda em "
          "cada campo difícil.</li>"
-         "<li><strong>4 · Configurações:</strong> contas do TikTok "
-         "(multi-contas).</li>"
-         "<li><strong>5 · Comentários:</strong> comentários recentes "
-         "dos vídeos aparecem aqui para leitura/resposta manual "
-         "quando a automática está ligada.</li></ul>"
+         "<li><strong>5 · Configurações:</strong> contas do TikTok "
+         "(multi-contas).</li></ul>"
          "<p>A <strong>senha do painel</strong> não fica em "
          "Configurações: ela mora no <strong>bonequinho de usuário "
          "no topo</strong> — clique nele para trocar a senha ou sair. "
@@ -1791,6 +1949,7 @@ def render_caixinha_page(params, service=None, ui=None):
         "comment_auto_mode": "comentario", "comment_dm_text": "",
         "comment_dm_notice_text": "", "comment_dm_fallback": "nenhum",
         "comment_like_enabled": True,
+        "comment_auto_period_days": None,
         "accept_message_requests": True,
         "comment_dm_display_text": "\n".join(DEFAULT_COMMENT_DM_TEXTS),
         "comment_dm_notice_display_text": "\n".join(
@@ -2118,7 +2277,8 @@ def render_caixinha_page(params, service=None, ui=None):
                              "palavras <code>kit, quero</code> = quem comentar "
                              "<code>quero</code> ou <code>kit</code> recebe a "
                              "resposta. Uma automática por pessoa em cada vídeo. "
-                             "A primeira leitura ignora comentários antigos.")
+                             "A aba Comentários mostra chegando mesmo "
+                             "desligada; ao ligar, escolha o período.")
                          + "</h3>")
             if settings.get("comment_auto_enabled"):
                 parts.append(
@@ -2132,6 +2292,37 @@ def render_caixinha_page(params, service=None, ui=None):
                 + "> Responder comentário que tiver uma das palavras-chave "
                 "(uma automática por pessoa em cada vídeo)</label>"
             )
+            _period = settings.get("comment_auto_period_days")
+            _period_options = (
+                (1, "Últimas 24 horas"),
+                (7, "Últimos 7 dias"),
+                (30, "Últimos 30 dias"),
+                (0, "Só daqui para frente"),
+            )
+            parts.append(
+                "<div><strong>De qual tempo pegar os comentários ao "
+                "ligar?</strong> Marque uma opção: sem marcar, a "
+                "automática não liga, para não responder comentário "
+                "antigo sem querer. Dentro do período, quem tem "
+                "gatilho e está sem resposta nossa responde em rodadas "
+                "de até 10; fora do período fica antigo ignorado e já "
+                "respondido nunca repete.<br>"
+                + "".join(
+                    "<label><input type='radio' "
+                    "name='comment_auto_period_days' "
+                    f"value='{value}'"
+                    + (" checked" if _period == value else "")
+                    + f"> {label}</label><br>"
+                    for value, label in _period_options)
+                + _help_html(
+                    "Período dos comentários",
+                    "Exemplo: <code>Últimos 30 dias</code> = ao ligar, "
+                    "ele procura comentário com gatilho e sem resposta "
+                    "nossa dos últimos 30 dias e responde em rodadas. "
+                    "<code>Só daqui para frente</code> = ignora o que "
+                    "já estava aguardando e só responde comentário "
+                    "novo. A última escolha fica lembrada.")
+                + "</div>")
             parts.append(
                 "<label>Palavras-chave (uma por linha ou separadas por "
                 "vírgula)<textarea name='comment_auto_keywords' rows='4' "
@@ -2461,47 +2652,70 @@ def render_caixinha_page(params, service=None, ui=None):
         parts.append("</div>")
     elif aba == "comentarios":
         parts.append("<div class='card'>" + _card_head(
-            "Comentários", "Respostas automáticas e manuais nos vídeos."))
-        if comments_enabled and not robot_enabled:
-            parts.append(_empty_html(
-                "Robô desligado — ligue o robô para ver os comentários."))
-        elif comments_enabled:
-            try:
-                _limit_posts = int((params.get("posts") or ["3"])[0])
-            except ValueError:
-                _limit_posts = 3
-            _limit_posts = max(1, min(_limit_posts, 5))
-            _force = (params.get("force") or [""])[0] == "1"
-            _comments_data, _comments_error = None, ""
+            "Comentários",
+            "Comentários chegando nos vídeos, com filtros e backlog. "
+            "Nunca aparece no ATTO."))
+        try:
+            _limit_posts = int((params.get("posts") or ["3"])[0])
+        except ValueError:
+            _limit_posts = 3
+        _limit_posts = max(1, min(_limit_posts, 5))
+        _force = (params.get("force") or [""])[0] == "1"
+        _filtro = (params.get("filtro") or ["todos"])[0]
+        if _filtro not in dict(_COMMENT_FILTERS):
+            _filtro = "todos"
+        _comments_data, _comments_error = None, ""
+        if robot_enabled:
             try:
                 # Conta escolhida no painel (ui do serviço dela),
-                # não o cliente global da Caixinha avulsa.
+                # não o cliente global da Caixinha avulsa. Leitura
+                # sempre viva, automática ligada ou desligada.
                 _comments_data = ui.comments(
                     limit_posts=_limit_posts, force=_force)
             except Exception as exc:  # noqa: BLE001 - falha visível
                 _comments_error = _friendly_error(exc)
+        else:
+            _comments_error = (
+                "Robô desligado no painel: mostrando os comentários "
+                "já registrados; ligue o robô para ler os novos.")
+        parts.append(
+            "<p class='muted'>Comentários dos "
+            f"{_limit_posts} vídeo(s) mais recente(s), registrados "
+            "com estado para não responder repetido nem pegar antigo. "
+            "Abrindo em <strong>Todos</strong> para você ver tudo que "
+            "chegou; use os filtros para separar.</p>"
+            "<p><a class='btn-link btn-primary' href='" 
+            + _esc(_comments_url(
+                "/caixinha", aba="comentarios", force=1,
+                posts=_limit_posts, filtro=_filtro, conta=_conta))
+            + "'>Atualizar comentários agora</a> "
+            + ("<a href='" + _esc(_comments_url(
+                "/caixinha", aba="comentarios", force=1, posts=5,
+                filtro=_filtro, conta=_conta))
+               + "'>Carregar 5 vídeos</a>" if _limit_posts < 5 else "")
+            + "</p>")
+        if _comments_error:
             parts.append(
-                "<p class='muted'>Comentários recentes dos vídeos, "
-                "para responder por aqui. A automática responde "
-                "direto no TikTok, sem aparecer no ATTO.</p>"
-                "<p><a class='btn-link btn-primary' href='"
-                + _esc(_comments_url(
-                    "/caixinha", aba="comentarios", force=1,
-                    posts=_limit_posts, conta=_conta))
-                + "'>Atualizar comentários agora</a></p>")
-            if _comments_error:
-                parts.append(
-                    f"<div class='banner err'>{_esc(_comments_error)}</div>")
+                f"<div class='banner err'>{_esc(_comments_error)}</div>")
+        if _comments_data and _comments_data.get("error"):
+            parts.append(
+                "<div class='banner err'>Não consegui ler os "
+                f"comentários agora: {_esc(_comments_data['error'])}"
+                "</div>")
+        if service is not None:
+            if _comments_data and not _comments_error:
+                service.record_comments_data(_comments_data)
+            parts.append(_comment_inbox_html(
+                service.comment_panel_data(_filtro), filtro=_filtro,
+                base="/caixinha?aba=comentarios",
+                action=f"{base_path}/responder-comentario",
+                conta=_conta, limit_posts=_limit_posts))
+        else:
             parts.append(_comments_list_html(
                 _comments_data, limit_posts=_limit_posts,
                 base="/caixinha?aba=comentarios",
                 action=f"{base_path}/responder-comentario",
                 conta=_conta))
-        else:
-            parts.append(_empty_html(
-                "Comentários automáticos desligados. Ligue em "
-                "Fluxo/Automação para ele ver e responder direto no "
-                "TikTok, sem aparecer no ATTO."))
         parts.append("</div>")
     else:
         selected_chat = (params.get("chat") or [""])[0]
@@ -2626,7 +2840,7 @@ def render_comments_page(params, service=None, ui=None):
     """
     if ui is None and service is not None:
         ui = LocalUI(service.tiktok)
-    page = _render_comments_page(params, ui=ui)
+    page = _render_comments_page(params, ui=ui, service=service)
     page = page.replace("href='/'", "href='/caixinha?aba=comentarios'")
     page = page.replace("href='/comentarios", "href='/caixinha/comentarios")
     page = page.replace("action='/responder-comentario",

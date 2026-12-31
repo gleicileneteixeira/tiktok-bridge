@@ -14,8 +14,8 @@ ligar o novo. Dois robôs na mesma conta derrubam um ao outro.
 
 O login é por QR code, igual televisão: **a senha nunca é guardada**.
 A aba Comentários mostra os comentários chegando mesmo com a
-automática desligada, só pelas notificações/aba de comentários do
-TikTok — sem varrer vídeos, para não consumir a memória do PC. Automática nasce desligada; ao ligar no
+automática desligada, pela página de comentários do TikTok
+Studio — sem varrer vídeos, para não consumir a memória do PC. Automática nasce desligada; ao ligar no
 painel em Fluxo/Automação, escolha o período (24h/7/30 dias ou só
 daqui para frente) para responder direto no TikTok, sem ir ao ATTO. Até 3 contas no mesmo robô
 vai bem; mais que isso pesa na máquina.
@@ -189,7 +189,7 @@ Só depois disso dizemos que funcionou.
 
 Os contêineres locais têm limite de memória (robô/navegador
 escondido 1,5 GB, ponte 512 MB, túnel/atualizador menores) para o
-motor não consumir o PC inteiro. Comentário só pelas notificações,
+motor não consumir o PC inteiro. Comentário pelo TikTok Studio,
 a cada 15 minutos, uma varredura pesada por vez; se falhar ou
 demorar demais, a leitura de comentários pausa sozinha com aviso
 e botão **Retomar** na aba — as DMs continuam. Atualizar a imagem

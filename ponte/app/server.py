@@ -1152,7 +1152,7 @@ class BridgeHTTPServer:
                          .get("conta") or [None])[0]
                 back = {"aba": "comentarios", "filtro": "todos",
                         "aviso": "Leitura de comentários retomada; "
-                                 "só notificações, sem varrer vídeos"}
+                                 "TikTok Studio, sem varrer vídeos"}
                 if conta:
                     back["conta"] = conta
                 service.resume_comment_reading()

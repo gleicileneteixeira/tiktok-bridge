@@ -3,8 +3,9 @@
 Fluxos:
 - DM chegando: SSE messages.upsert -> contato + conversa + mensagem no
   Chatwoot (API pública). Imagem recebida vai como anexo.
-- Comentário chegando: só ficar de olho nas notificações/aba de
-  comentários do TikTok (poll leve de 15 min), sem varrer vídeos.
+- Comentário chegando: página de comentários do TikTok Studio
+  (tiktokstudio/comment, poll leve de 15 min), notificações só de
+  reserva, sem varrer vídeos.
   Mesmo com a automática desligada — desligada só
   não responde sozinho. Cada comentário fica no banquinho com estado
   (novo/aguardando/respondido/antigo/ignorado/sem gatilho/falha).
@@ -143,7 +144,7 @@ class BridgeService:
         self._comment_auto_round_limit = 10
         # Leitura de comentários em segundo plano (2026-12-29): abrir
         # a aba nunca espera o TikTok; mostra o banquinho e a leitura
-        # confere só notificações, com nova tentativa espaçada.
+        # confere o TikTok Studio, com nova tentativa espaçada.
         self._comment_read_lock = threading.Lock()
         self._comment_read_thread = None
         self._comment_reading = False
@@ -2418,12 +2419,13 @@ class BridgeService:
 
     COMMENT_BACKLOG_MAX_DAYS = 30
     # Correção dela (2026-12-31): NÃO varrer vídeos. Só ficar de
-    # olho nas notificações/aba de comentários do TikTok, leve.
-    # Backlog antigo só pelo que a notificação trouxer; abrir
+    # olho na página de comentários do TikTok Studio, leve.
+    # Notificações só de reserva; abrir
     # vídeo por vídeo consumiu a memória do computador dela.
     COMMENT_SCAN_MAX_POSTS = 0
     COMMENT_SCAN_BATCH = 0
     COMMENT_NOTIFICATION_COUNT = 20
+    COMMENT_STUDIO_COUNT = 20
     COMMENT_BACKLOG_PAUSE_AT = 100
     COMMENT_SLOW_SCAN_SECONDS = 45.0
     COMMENT_RESOURCE_PAUSE_SECONDS = 1800.0
@@ -2587,6 +2589,11 @@ class BridgeService:
                 progress.get("notifications_found") or 0),
             "comments_from_notifications": int(
                 progress.get("comments_from_notifications") or 0),
+            "studio_found": int(progress.get("studio_found") or 0),
+            "comments_from_studio": int(
+                progress.get("comments_from_studio") or 0),
+            "comment_source": progress.get("source") or "",
+            "studio_error": progress.get("studio_error") or "",
             "started_at": progress.get("started_at"),
             "finished_at": progress.get("finished_at"),
             "video_errors": list(progress.get("video_errors") or []),
@@ -2761,6 +2768,10 @@ class BridgeService:
         text = str(text or "").strip()
         if not post_id or not comment_id or not text:
             raise ValueError("dados do comentário ou texto faltando")
+        if str(comment_id).startswith(("notice:", "studio-sem-id:")):
+            raise ValueError(
+                "este comentário foi descoberto sem o id real; "
+                "não respondo para não fingir nem duplicar")
         if len(text) > COMMENT_MAX_CHARS:
             raise ValueError(
                 f"resposta tinha {len(text)} caracteres; o TikTok só "
@@ -2803,7 +2814,7 @@ class BridgeService:
     def comment_loop(self):
         # Thread sempre viva: confere já e depois a cada
         # COMMENT_POLL_SECONDS (padrão 900 = 15 min; mínimo 10 min
-        # por proteção de memória), só notificações, registrando os
+        # por proteção de memória), TikTok Studio primeiro, registrando os
         # comentários mesmo com a automática desligada. Falha agenda
         # nova tentativa mais cedo, sem esperar o ciclo inteiro.
         while not self._stop.is_set():
@@ -2860,7 +2871,7 @@ class BridgeService:
         return self.request_comment_refresh(force=True)
 
     def request_comment_refresh(self, limit_posts=None, force=False):
-        """Pede conferência leve das notificações, sem varrer vídeos.
+        """Pede conferência leve no TikTok Studio, sem varrer vídeos.
 
         Abrir a aba nunca espera o TikTok. force=True é o botão
         dela (Atualizar/Retomar): fura espera e pausa de proteção.
@@ -2929,11 +2940,11 @@ class BridgeService:
 
     def refresh_comments_now(self, limit_posts=None,
                              include_notifications=True, force=False):
-        """Só notificações/aba de comentários. Nunca varre vídeos.
+        """TikTok Studio primeiro; notificações só de reserva.
 
-        Uma varredura pesada por vez no processo inteiro. Registra
-        no máximo COMMENT_NOTIFICATION_COUNT notificações por
-        rodada; backlog antigo só pelo que a notificação trouxer.
+        Uma leitura pesada por vez no processo inteiro, no máximo
+        20 comentários do Studio por rodada e uma página só.
+        Nunca varre vídeos.
         """
         if not self._comment_read_lock.acquire(blocking=False):
             return self.comment_read_status()
@@ -2949,7 +2960,9 @@ class BridgeService:
         progress = {
             "started_at": started, "finished_at": None,
             "period_days": period,
-            "phase": "olhando as notificações de comentário",
+            "phase": "olhando a página de comentários do TikTok Studio",
+            "source": "tiktok_studio", "studio_found": 0,
+            "comments_from_studio": 0, "studio_error": "",
             "videos_total": 0, "videos_done": 0, "videos_failed": 0,
             "videos_skipped_no_comments": 0, "comments_found": 0,
             "notifications_found": 0, "notifications_without_post": 0,
@@ -3011,74 +3024,143 @@ class BridgeService:
                 progress["finished_at"] = time.time()
                 self._save_comment_progress()
                 return self.comment_read_status()
-            if not include_notifications:
-                progress["phase"] = "nada para ler sem notificações"
-                progress["finished_at"] = time.time()
-                self._save_comment_progress()
-                return self.comment_read_status()
-            if not self._wait_scan_turn("notificacoes"):
+            if not self._wait_scan_turn("comentarios-studio"):
                 progress["phase"] = "parado"
                 progress["finished_at"] = time.time()
                 self._save_comment_progress()
                 return self.comment_read_status()
+            studio_rows = []
+            studio_error = None
             try:
-                notices = self.tiktok.notifications(
-                    kind="comment",
-                    count=self.COMMENT_NOTIFICATION_COUNT)
-            except Exception as exc:  # noqa: BLE001
-                if str(getattr(exc, "code", "") or "") == "rate_limited" \
-                        or getattr(exc, "status", 0) == 429:
-                    self._scan_backoff_until = (
-                        time.monotonic() + self._rate_limit_backoff)
-                    self.guard.log_outbound(
-                        "rate_limit_backoff", process="ponte-poll",
-                        espera_s=self._rate_limit_backoff)
-                    self._rate_limit_backoff = min(
-                        self._rate_limit_backoff * 2,
-                        RATE_LIMIT_BACKOFF_MAX_SECONDS)
-                    progress["phase"] = "TikTok pediu ritmo menor"
+                found = self.tiktok.studio_comments(
+                    limit=self.COMMENT_STUDIO_COUNT)
+                if isinstance(found, list):
+                    studio_rows = [row for row in found
+                                   if isinstance(row, dict)
+                                   ][:self.COMMENT_STUDIO_COUNT]
+            except Exception as exc:  # noqa: BLE001 - reserva abaixo
+                studio_error = exc
+            if studio_error is not None and (
+                    str(getattr(studio_error, "code", "") or "")
+                    == "rate_limited"
+                    or getattr(studio_error, "status", 0) == 429):
+                self._scan_backoff_until = (
+                    time.monotonic() + self._rate_limit_backoff)
+                self.guard.log_outbound(
+                    "rate_limit_backoff", process="ponte-poll",
+                    espera_s=self._rate_limit_backoff)
+                self._rate_limit_backoff = min(
+                    self._rate_limit_backoff * 2,
+                    RATE_LIMIT_BACKOFF_MAX_SECONDS)
+                progress["phase"] = "TikTok pediu ritmo menor"
+                progress["finished_at"] = time.time()
+                self._save_comment_progress()
+                self._comment_read_failed(
+                    "o TikTok pediu ritmo menor nos comentários")
+                return self.comment_read_status()
+            if studio_error is not None and self._guard_logged_out(
+                    studio_error, "ponte-poll", suspect=True):
+                self._comment_read_error = (
+                    "a sessão do robô caiu; leitura de "
+                    "comentários parada até entrar de novo "
+                    "pelo QR")
+                progress["phase"] = "sessão caiu"
+                progress["finished_at"] = time.time()
+                self._save_comment_progress()
+                return self.comment_read_status()
+            progress["studio_found"] = len(studio_rows)
+            if studio_rows:
+                progress["source"] = "tiktok_studio"
+                self._rate_limit_backoff = RATE_LIMIT_BACKOFF_START_SECONDS
+                self.guard.mark_authenticated_read(process="ponte-poll")
+                for row in studio_rows:
+                    if self._stop.is_set() or self._sends_active > 0:
+                        break
+                    if self._register_comment_from_studio(row):
+                        progress["comments_from_studio"] += 1
+                        progress["comments_found"] += 1
+            elif include_notifications:
+                # Reserva: Studio vazio ou indisponível nesta versão.
+                progress["phase"] = (
+                    "TikTok Studio sem comentários; conferindo "
+                    "notificações de reserva")
+                progress["source"] = "notificacoes_reserva"
+                if studio_error is not None:
+                    progress["studio_error"] = self._friendly_error(
+                        studio_error)
+                try:
+                    notices = self.tiktok.notifications(
+                        kind="comment",
+                        count=self.COMMENT_NOTIFICATION_COUNT)
+                except Exception as exc:  # noqa: BLE001
+                    if str(getattr(exc, "code", "") or "") \
+                            == "rate_limited" \
+                            or getattr(exc, "status", 0) == 429:
+                        self._scan_backoff_until = (
+                            time.monotonic() + self._rate_limit_backoff)
+                        self.guard.log_outbound(
+                            "rate_limit_backoff", process="ponte-poll",
+                            espera_s=self._rate_limit_backoff)
+                        self._rate_limit_backoff = min(
+                            self._rate_limit_backoff * 2,
+                            RATE_LIMIT_BACKOFF_MAX_SECONDS)
+                        progress["phase"] = "TikTok pediu ritmo menor"
+                        progress["finished_at"] = time.time()
+                        self._save_comment_progress()
+                        self._comment_read_failed(
+                            "o TikTok pediu ritmo menor nos comentários")
+                        return self.comment_read_status()
+                    if self._guard_logged_out(
+                            exc, "ponte-poll", suspect=True):
+                        self._comment_read_error = (
+                            "a sessão do robô caiu; leitura de "
+                            "comentários parada até entrar de novo "
+                            "pelo QR")
+                        progress["phase"] = "sessão caiu"
+                        progress["finished_at"] = time.time()
+                        self._save_comment_progress()
+                        return self.comment_read_status()
+                    progress["phase"] = "terminou com erro"
                     progress["finished_at"] = time.time()
                     self._save_comment_progress()
+                    detail = self._friendly_error(exc)
+                    if studio_error is not None:
+                        detail = (
+                            "TikTok Studio: "
+                            f"{self._friendly_error(studio_error)}; "
+                            f"notificações: {detail}")
                     self._comment_read_failed(
-                        "o TikTok pediu ritmo menor nos comentários")
+                        "não consegui ler os comentários: " + detail)
                     return self.comment_read_status()
-                if self._guard_logged_out(
-                        exc, "ponte-poll", suspect=True):
-                    self._comment_read_error = (
-                        "a sessão do robô caiu; leitura de "
-                        "comentários parada até entrar de novo "
-                        "pelo QR")
-                    progress["phase"] = "sessão caiu"
-                    progress["finished_at"] = time.time()
-                    self._save_comment_progress()
-                    return self.comment_read_status()
+                if not isinstance(notices, list):
+                    notices = []
+                notices = [n for n in notices
+                           if isinstance(n, dict)
+                           ][:self.COMMENT_NOTIFICATION_COUNT]
+                self._rate_limit_backoff = RATE_LIMIT_BACKOFF_START_SECONDS
+                self.guard.mark_authenticated_read(process="ponte-poll")
+                progress["notifications_found"] = len(notices)
+                for notice in notices:
+                    if self._stop.is_set() or self._sends_active > 0:
+                        break
+                    post_id = self._comment_field(
+                        notice, "post_id", "aweme_id", "video_id",
+                        "item_id")
+                    if not post_id:
+                        progress["notifications_without_post"] += 1
+                        continue
+                    if self._register_comment_from_notice(notice):
+                        progress["comments_from_notifications"] += 1
+                        progress["comments_found"] += 1
+            elif studio_error is not None:
                 progress["phase"] = "terminou com erro"
                 progress["finished_at"] = time.time()
                 self._save_comment_progress()
                 self._comment_read_failed(
-                    "não consegui ler as notificações de "
-                    f"comentário: {self._friendly_error(exc)}")
+                    "não consegui ler a página de comentários do "
+                    "TikTok Studio: "
+                    f"{self._friendly_error(studio_error)}")
                 return self.comment_read_status()
-            if not isinstance(notices, list):
-                notices = []
-            # Teto duro mesmo se o TikSocket devolver mais.
-            notices = [n for n in notices
-                       if isinstance(n, dict)
-                       ][:self.COMMENT_NOTIFICATION_COUNT]
-            self._rate_limit_backoff = RATE_LIMIT_BACKOFF_START_SECONDS
-            self.guard.mark_authenticated_read(process="ponte-poll")
-            progress["notifications_found"] = len(notices)
-            for notice in notices:
-                if self._stop.is_set() or self._sends_active > 0:
-                    break
-                post_id = self._comment_field(
-                    notice, "post_id", "aweme_id", "video_id", "item_id")
-                if not post_id:
-                    progress["notifications_without_post"] += 1
-                    continue
-                if self._register_comment_from_notice(notice):
-                    progress["comments_from_notifications"] += 1
-                    progress["comments_found"] += 1
             progress["finished_at"] = time.time()
             self._comment_read_last_ok_at = time.time()
             if not self._comments_bootstrapped:
@@ -3097,16 +3179,67 @@ class BridgeService:
             self._comment_read_failures = 0
             self._comment_read_next_retry_at = 0.0
             self.note(
-                "Comentários conferidos pelas notificações: "
+                "Comentários conferidos no TikTok Studio"
+                + (" (notificações de reserva)"
+                   if progress.get("source") == "notificacoes_reserva"
+                   else "")
+                + f": {progress['studio_found']} no Studio, "
                 f"{progress['notifications_found']} notificação(ões), "
                 f"{progress['comments_found']} comentário(s) novos "
                 "registrados; nenhum vídeo foi varrido")
+            return self.comment_read_status()
             return self.comment_read_status()
         finally:
             self._comment_reading = False
             self._save_comment_progress()
             _HEAVY_SCAN_LOCK.release()
             self._comment_read_lock.release()
+
+    def _register_comment_from_studio(self, row):
+        """Registra comentário da página tiktokstudio/comment.
+
+        Id real só quando a página devolve. Sem id real (ou sem
+        vídeo), usa chave local claramente marcada para ela VER o
+        aguardando; automática/manual não respondem sem prova.
+        """
+        if not isinstance(row, dict):
+            return False
+        text = self._comment_field(
+            row, "text", "content", "comment_text").strip()
+        author = self._comment_field(
+            row, "author", "username", "unique_id").strip().lstrip("@")
+        nickname = self._comment_field(
+            row, "author_nickname", "nickname", "name").strip()
+        if not text or not (author or nickname):
+            return False
+        post_id = self._comment_field(
+            row, "post_id", "aweme_id", "video_id", "item_id")
+        post_url = self._comment_field(
+            row, "post_url", "video_url", "share_url")
+        if not post_id and post_url:
+            found = re.search(r"/(?:video|photo)/(\d+)", post_url)
+            post_id = found.group(1) if found else ""
+        comment_id = self._comment_field(row, "id", "comment_id", "cid")
+        without_reply_id = not comment_id or not post_id
+        if not comment_id:
+            digest = hashlib.sha1(
+                "|".join((author.lower(), nickname.lower(), text,
+                          post_id, str(row.get("created") or "")))
+                .encode("utf-8")).hexdigest()[:20]
+            comment_id = f"studio-sem-id:{digest}"
+        comment = {
+            "id": comment_id, "text": text, "author": author,
+            "author_nickname": nickname,
+            "created": row.get("created") or row.get("create_time"),
+            "_without_reply_id": without_reply_id,
+            "_comment_source": "tiktok_studio",
+        }
+        before = self.store.get_comment_inbox(comment_id)
+        record = self.handle_comment(
+            comment, post_id, post_url or None,
+            caption=self._comment_field(
+                row, "caption", "description", "desc", "title"))
+        return bool(record and before is None)
 
     def _register_comment_from_notice(self, notice):
         """Registra comentário descoberto só pela notificação.
@@ -3142,6 +3275,8 @@ class BridgeService:
         comment = {
             "id": comment_id, "text": text, "author": author,
             "created": created, "_from_notice_only": from_notice_only,
+            "_without_reply_id": from_notice_only,
+            "_comment_source": "notificacao",
         }
         before = self.store.get_comment_inbox(comment_id)
         record = self.handle_comment(comment, post_id, None)
@@ -3167,7 +3302,7 @@ class BridgeService:
     def _deliver_post_comments(self, post_id, post_url, seen_posts,
                                caption=""):
         # Não varrer vídeos (correção dela, 2026-12-31). Comentário
-        # só pelas notificações/aba de comentários do TikTok.
+        # pela página do TikTok Studio; notificação só de reserva.
         return False
 
     def _is_blocked(self, text):
@@ -3598,6 +3733,26 @@ class BridgeService:
                     "backlog sem resposta nossa, aguardando sua escolha")
             else:
                 state, reason = "aguardando", "novo, aguardando resposta"
+        if not str(comment_id).startswith(
+                ("notice:", "studio-sem-id:")):
+            # O mesmo comentário pode ter sido visto antes sem id
+            # real. Ao chegar com id, a cópia sem id sai do caminho
+            # para não duplicar aguardando nem responder duas vezes.
+            for old in self.store.comment_inbox_list(
+                    "todos", limit=1000):
+                if old["comment_id"] == comment_id or not str(
+                        old["comment_id"]).startswith(
+                            ("notice:", "studio-sem-id:")):
+                    continue
+                if (old.get("author") or "").lower() == username.lower() \
+                        and (old.get("text") or "").strip() == text \
+                        and (not old.get("post_id")
+                             or not post_id
+                             or str(old["post_id"]) == str(post_id)):
+                    self.store.set_comment_state(
+                        old["comment_id"], "ignorado",
+                        reason="mesmo comentário já registrado com "
+                               "o id real")
         record, created = self.store.upsert_comment_inbox({
             "comment_id": comment_id, "post_id": str(post_id or ""),
             "post_url": post_url or "", "caption": caption or "",
@@ -3616,14 +3771,19 @@ class BridgeService:
         if record["state"] in ("respondido", "antigo", "ignorado"):
             return record
         # Elegível para automática agora?
-        if comment.get("_from_notice_only"):
-            # Sem id real do comentário não dá para responder:
-            # fica aguardando visível, sem fingir resposta.
+        if comment.get("_without_reply_id") or \
+                comment.get("_from_notice_only"):
+            # Sem id real/vídeo não dá para responder: fica
+            # aguardando visível, sem fingir resposta.
             if record["state"] == "aguardando":
+                source = (
+                    "página de comentários do TikTok Studio"
+                    if comment.get("_comment_source") == "tiktok_studio"
+                    else "notificação")
                 self.store.set_comment_state(
                     comment_id, "aguardando",
-                    reason="descoberto pela notificação; sem o id do "
-                           "comentário para responder sozinho")
+                    reason=f"descoberto pela {source}; sem o id real "
+                           "do comentário/vídeo para responder sozinho")
                 return self.store.get_comment_inbox(comment_id)
             return record
         auto_on = bool(settings.get("comment_auto_enabled"))

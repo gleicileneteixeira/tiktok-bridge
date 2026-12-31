@@ -50,7 +50,7 @@ services:
       BRIDGE_DATA_DIR: /data
       # Só DM: comentários desligados até ordem explícita.
       COMMENTS_ENABLED: "false"
-      # Só notificações de comentário a cada 15 min; sem varrer vídeos.
+      # TikTok Studio a cada 15 min; sem varrer vídeos.
       COMMENT_POLL_SECONDS: ${COMMENT_POLL_SECONDS:-900}
       # Vazio = a tela do painel manda na automática.
       AUTO_MESSAGE_ENABLED: ${AUTO_MESSAGE_ENABLED:-}

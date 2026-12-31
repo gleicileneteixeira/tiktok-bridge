@@ -274,6 +274,20 @@ class TikSocketClient:
             timeout=COMMENT_READ_TIMEOUT_SECONDS)
         return data.get("notifications", []) if isinstance(data, dict) else []
 
+    def studio_comments(self, limit=20):
+        """Comentários da página TikTok Studio, sem abrir vídeos.
+
+        GET /studio/comments (patch 0012): uma página só
+        (tiktokstudio/comment), no máximo 20 por rodada, aba fechada
+        ao terminar. Id só vem se a página devolver o id real.
+        """
+        limit = max(1, min(int(limit or 20), 20))
+        query = urllib.parse.urlencode({"limit": limit})
+        data = self._request(
+            "GET", self._account_path(f"/studio/comments?{query}"),
+            timeout=COMMENT_READ_TIMEOUT_SECONDS)
+        return data.get("comments", []) if isinstance(data, dict) else []
+
     def user_posts(self, username, limit=5):
         path = self._account_path(
             f"/users/{urllib.parse.quote(str(username), safe='')}/posts?limit={limit}"

@@ -1,0 +1,414 @@
+diff --git a/src/tiksocket/actions.py b/src/tiksocket/actions.py
+index ed76bf3..7b930ec 100644
+--- a/src/tiksocket/actions.py
++++ b/src/tiksocket/actions.py
+@@ -12,7 +12,7 @@ from . import webparse as wp
+ from .auth import AuthState
+ from .browser import BrowserHost, snapshot
+ from .captcha import CaptchaGate
+-from .constants import CONTENT_URL, HOME
++from .constants import COMMENTS_URL, CONTENT_URL, HOME
+ from .errors import ActionFailed, BadInput, NotFound, NotSupported, PageChanged, TikSocketError, Unavailable
+ from .models import ActionResult, Comment, Hashtag, Notice, Page, Post, User
+ from .messenger import SEND_PRIORITY
+@@ -74,6 +74,72 @@ STUDIO_ROW_JS = """([pid, mark]) => {
+   return true;
+ }"""
+ FOLLOWERS_SCENE, FOLLOWING_SCENE = 67, 21
++STUDIO_COMMENT_PATHS = ("comment",)
++STUDIO_COMMENTS_JS = r"""(limit) => {
++  const clean = (v) => String(v || '').replace(/\s+/g, ' ').trim();
++  const rows = [];
++  const seen = new Set();
++  const profileOf = (node) => {
++    const links = node.querySelectorAll ? node.querySelectorAll('a[href]') : [];
++    for (const link of links) {
++      const href = link.getAttribute('href') || '';
++      const match = href.match(/\/@([A-Za-z0-9_.]{1,30})(?:[/?#]|$)/);
++      if (match && !/\/(video|photo)\//.test(href)) {
++        return {author: match[1], nickname: clean(link.innerText || link.textContent)};
++      }
++    }
++    return null;
++  };
++  const attrsOf = (node) => {
++    const attrs = {};
++    const wanted = ['cid','comment_id','commentId','data-comment-id','data-cid',
++                    'data-aweme-id','data-video-id','data-item-id'];
++    const nodes = [node, ...node.querySelectorAll('*')].slice(0, 80);
++    for (const el of nodes) {
++      if (!el.getAttribute) continue;
++      for (const name of wanted) {
++        const value = el.getAttribute(name);
++        if (value && !attrs[name]) attrs[name] = value;
++      }
++    }
++    return attrs;
++  };
++  const anchors = [...document.querySelectorAll('a[href*="/@"]')].slice(0, 120);
++  for (const anchor of anchors) {
++    if (rows.length >= limit) break;
++    const href = anchor.getAttribute('href') || '';
++    if (/\/(video|photo)\//.test(href)) continue;
++    let node = anchor;
++    let chosen = null;
++    for (let depth = 0; depth < 7 && node; depth += 1) {
++      const text = clean(node.innerText || node.textContent);
++      const lines = String(node.innerText || node.textContent || '')
++        .split(/\n+/).map(clean).filter(Boolean);
++      if (text.length >= 3 && text.length <= 1400 && lines.length >= 2) {
++        chosen = {node, lines};
++        if (/\b(reply|responder)\b/i.test(text)) break;
++      }
++      node = node.parentElement;
++    }
++    if (!chosen) continue;
++    const profile = profileOf(chosen.node);
++    if (!profile) continue;
++    const links = [...chosen.node.querySelectorAll('a[href]')]
++      .map((a) => a.href || a.getAttribute('href') || '').slice(0, 12);
++    const postUrl = links.find((v) => /\/@[^/]+\/(video|photo)\/\d+/.test(v)) || '';
++    const key = [profile.author, chosen.lines.join('|'), postUrl].join('::');
++    if (seen.has(key)) continue;
++    seen.add(key);
++    rows.push({
++      author: profile.author,
++      nickname: profile.nickname,
++      lines: chosen.lines.slice(0, 20),
++      post_url: postUrl,
++      attrs: attrsOf(chosen.node),
++    });
++  }
++  return rows.slice(0, limit);
++}"""
+ NOTICE_ALL = 500
+ 
+ 
+@@ -690,6 +756,42 @@ class Actions:
+             data = await self._guard(self.web.api(path, params))
+         return wp.posts_from_list(data)[0][:count]
+ 
++    async def studio_comments(self, limit: int = 20) -> list[Comment]:
++        """Read the creator comment inbox once, without opening videos.
++
++        One Studio tab, at most 20 rows, closed in finally. Network
++        JSON seen while the page loads is preferred because it can
++        carry the real comment/post ids; bounded DOM rows are the
++        fallback and never gain an invented id.
++        """
++        limit = max(1, min(int(limit or 20), 20))
++        dom_rows: list = []
++
++        async def act():
++            page = await self.web.goto(COMMENTS_URL, settle=2500)
++            await page.wait_for_timeout(1200)
++            try:
++                found = await page.evaluate(STUDIO_COMMENTS_JS, limit)
++            except Exception:
++                found = []
++            if isinstance(found, list):
++                dom_rows.extend(found[:60])
++
++        await SEND_PRIORITY.wait_idle("comentarios-studio")
++        try:
++            async with self.web.lock:
++                payloads = await self._guard(self.web.collect(
++                    STUDIO_COMMENT_PATHS, act, wait=10))
++                await self.web.save()
++        finally:
++            await self.web.close_tab()
++        rows: dict[tuple, Comment] = {}
++        for row in wp.studio_comments_from_payloads(payloads, limit):
++            rows.setdefault(wp._studio_key(row), row)
++        for row in wp.studio_comments_from_dom(dom_rows, limit):
++            rows.setdefault(wp._studio_key(row), row)
++        return list(rows.values())[:limit]
++
+     async def notifications(self, count: int = 30, kind: str = "") -> list[Notice]:
+         group = [{"count": max(1, min(count, 50)), "is_mark_read": 0, "group": NOTICE_ALL, "max_time": 0, "min_time": 0}]
+         await SEND_PRIORITY.wait_idle("notificacoes")
+diff --git a/src/tiksocket/client.py b/src/tiksocket/client.py
+index ebc13d2..d1a1800 100644
+--- a/src/tiksocket/client.py
++++ b/src/tiksocket/client.py
+@@ -369,6 +369,9 @@ class TikSocket(EventEmitter):
+     async def notifications(self, count: int = 30, kind: str = "") -> list[Notice]:
+         return await self.actions.notifications(count, kind)
+ 
++    async def studio_comments(self, limit: int = 20):
++        return await self.actions.studio_comments(limit)
++
+     async def download(self, post: str, target: str | os.PathLike | None = None):
+         return await self.actions.download(post, target)
+ 
+diff --git a/src/tiksocket/constants.py b/src/tiksocket/constants.py
+index 69105d6..c25c488 100644
+--- a/src/tiksocket/constants.py
++++ b/src/tiksocket/constants.py
+@@ -4,6 +4,7 @@ HOME = "https://www.tiktok.com/"
+ LOGIN_URL = "https://www.tiktok.com/login/qrcode"
+ UPLOAD_URL = "https://www.tiktok.com/tiktokstudio/upload?from=webapp"
+ CONTENT_URL = "https://www.tiktok.com/tiktokstudio/content"
++COMMENTS_URL = "https://www.tiktok.com/tiktokstudio/comment"
+ ACCOUNT_URL = "https://www.tiktok.com/passport/web/account/info/?aid=1459&app_name=tiktok_web"
+ INBOX_URLS = ("https://www.tiktok.com/messages?lang=en", "https://www.tiktok.com/messages?allow_label=true&lang=en&scene=business")
+ USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+diff --git a/src/tiksocket/models.py b/src/tiksocket/models.py
+index 7ac51c9..bb61757 100644
+--- a/src/tiksocket/models.py
++++ b/src/tiksocket/models.py
+@@ -185,6 +185,9 @@ class Comment:
+     created: int = 0
+     liked: bool = False
+     reply_to: str = ""
++    post_url: str = ""
++    caption: str = ""
++    source: str = ""
+ 
+     def to_dict(self) -> dict:
+         return asdict(self)
+diff --git a/src/tiksocket/server/app.py b/src/tiksocket/server/app.py
+index a38b473..0e02c2b 100644
+--- a/src/tiksocket/server/app.py
++++ b/src/tiksocket/server/app.py
+@@ -418,6 +418,11 @@ async def notifications(request):
+     return web.json_response({"notifications": payload(rows)})
+ 
+ 
++async def studio_comments(request):
++    rows = await _account(request).sock.studio_comments(_int(request, "limit", 20, 20))
++    return web.json_response({"comments": payload(rows), "source": "tiktok_studio"})
++
++
+ def _ref(request: web.Request, data: dict | None = None) -> str:
+     ref = (data or {}).get("post") or request.query.get("post", "")
+     if not ref:
+@@ -608,6 +613,7 @@ def build_app(manager: Manager, token: str = "") -> web.Application:
+     r.add_get(f"{base}/hashtags/{{tag}}", hashtag)
+     r.add_get(f"{base}/feed", feed)
+     r.add_get(f"{base}/notifications", notifications)
++    r.add_get(f"{base}/studio/comments", studio_comments)
+     r.add_get(f"{base}/post", post_info)
+     r.add_get(f"{base}/post/comments", post_comments)
+     r.add_get(f"{base}/post/download", post_download)
+diff --git a/src/tiksocket/webparse.py b/src/tiksocket/webparse.py
+index bd84d06..401e636 100644
+--- a/src/tiksocket/webparse.py
++++ b/src/tiksocket/webparse.py
+@@ -296,3 +296,216 @@ def follow_state(label: str) -> str:
+     if "follow" in text:
+         return "none"
+     return ""
++
++
++# -- TikTok Studio comments page -------------------------------------
++# The Studio page is the creator's own comment inbox. Its private JSON
++# shape is not a public contract, so extraction is deliberately
++# conservative and bounded: only objects that carry comment text plus
++# an author are accepted, ids are copied only from explicit comment-id
++# fields, and DOM rows never gain an invented id.
++
++_STUDIO_TEXT_KEYS = ("text", "content", "comment_text", "commentText")
++_STUDIO_ID_KEYS = ("cid", "comment_id", "commentId", "commentID")
++_STUDIO_POST_KEYS = ("aweme_id", "awemeId", "item_id", "itemId",
++                     "video_id", "videoId", "post_id", "postId")
++_STUDIO_TIME_KEYS = ("create_time", "createTime", "created_at",
++                     "createdAt", "comment_time", "commentTime")
++_STUDIO_ACTION_LINES = {
++    "reply", "responder", "like", "curtir", "delete", "excluir",
++    "pin", "fixar", "hide", "ocultar", "report", "denunciar",
++    "view replies", "ver respostas", "comments", "comentários",
++    "comentarios", "all comments", "todos os comentários",
++    "todos os comentarios", "follow", "seguir",
++}
++_STUDIO_TIME_LINE = re.compile(
++    r"^(?:\d+\s*(?:s|seg|m|min|h|d|sem|w|mo|mes|mês|ano|y)\b.*|"
++    r"(?:agora|now|ontem|yesterday)\b.*|"
++    r"\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?.*|"
++    r"\d{1,2}:\d{2}.*)$", re.I)
++
++
++def _studio_text(raw: dict, keys) -> str:
++    for key in keys:
++        value = raw.get(key)
++        if isinstance(value, (str, int)) and str(value).strip():
++            return str(value).strip()
++    return ""
++
++
++def _studio_user(raw: dict) -> tuple[str, str]:
++    user = raw.get("user") or raw.get("author") or raw.get("commenter") or {}
++    if isinstance(user, str):
++        return username(user), ""
++    if not isinstance(user, dict):
++        user = {}
++    author = username(str(
++        user.get("unique_id") or user.get("uniqueId")
++        or user.get("username") or raw.get("author")
++        or raw.get("username") or raw.get("unique_id")
++        or raw.get("uniqueId") or ""))
++    nickname = str(
++        user.get("nickname") or user.get("name")
++        or raw.get("author_nickname") or raw.get("nickname")
++        or raw.get("name") or "").strip()
++    return author, nickname
++
++
++def _studio_post(raw: dict) -> tuple[str, str, str]:
++    post_id = _studio_text(raw, _STUDIO_POST_KEYS)
++    caption = ""
++    post_url = _studio_text(raw, ("post_url", "video_url", "share_url"))
++    for key in ("aweme", "item", "video", "post"):
++        nested = raw.get(key)
++        if not isinstance(nested, dict):
++            continue
++        post_id = post_id or _studio_text(
++            nested, ("aweme_id", "awemeId", "item_id", "itemId",
++                     "video_id", "videoId", "post_id", "postId", "id"))
++        caption = caption or _studio_text(
++            nested, ("desc", "description", "caption", "title"))
++        post_url = post_url or _studio_text(
++            nested, ("post_url", "video_url", "share_url", "url"))
++    caption = caption or _studio_text(
++        raw, ("caption", "video_caption", "post_caption"))
++    if post_url:
++        found = POST_URL.search(post_url)
++        if found:
++            post_id = post_id or found.group(3)
++    if post_id and not post_id.isdigit():
++        post_id = ""
++    return post_id, post_url, caption
++
++
++def _studio_comment(raw: dict) -> Comment | None:
++    if not isinstance(raw, dict):
++        return None
++    text = _studio_text(raw, _STUDIO_TEXT_KEYS)
++    author, nickname = _studio_user(raw)
++    if not text or not (author or nickname):
++        return None
++    # A post object also has desc/author; require a comment marker so
++    # video captions from the Studio payload are not shown as comments.
++    marker = any(key in raw for key in (
++        *_STUDIO_ID_KEYS, "commenter", "reply_comment_total",
++        "reply_count", "comment_time", "commentTime"))
++    if not marker and not ({"user", "author"} & set(raw)):
++        return None
++    post_id, post_url, caption = _studio_post(raw)
++    created = 0
++    for key in _STUDIO_TIME_KEYS:
++        created = num(raw.get(key))
++        if created:
++            break
++    if created > 10_000_000_000:
++        created //= 1000
++    return Comment(
++        id=_studio_text(raw, _STUDIO_ID_KEYS), post_id=post_id,
++        text=text[:1000], author=author, author_nickname=nickname,
++        likes=num(raw.get("digg_count") or raw.get("like_count")),
++        replies=num(raw.get("reply_comment_total")
++                    or raw.get("reply_count")),
++        created=created, liked=bool(raw.get("user_digged")),
++        reply_to=_studio_text(raw, ("reply_id", "replyId")),
++        post_url=post_url, caption=caption[:500], source="tiktok_studio")
++
++
++def _studio_key(row: Comment) -> tuple:
++    if row.id:
++        return ("id", row.id)
++    return ("row", row.author.lower(), row.text, row.post_id,
++            row.created)
++
++
++def studio_comments_from_payloads(payloads, limit: int = 20) -> list[Comment]:
++    """Extract comments from JSON responses seen on the Studio page."""
++    limit = max(1, min(int(limit or 20), 20))
++    rows: dict[tuple, Comment] = {}
++    stack = [(payload, 0) for payload in (payloads or [])[:20]]
++    seen_nodes = 0
++    while stack and len(rows) < limit and seen_nodes < 5000:
++        node, depth = stack.pop()
++        seen_nodes += 1
++        if depth > 8:
++            continue
++        if isinstance(node, dict):
++            row = _studio_comment(node)
++            if row is not None:
++                rows.setdefault(_studio_key(row), row)
++            # Do not descend into a comment's own replies: the inbox
++            # row is the comment to answer, not every nested answer.
++            if row is None:
++                stack.extend(
++                    (value, depth + 1) for value in list(node.values())[:100]
++                    if isinstance(value, (dict, list)))
++        elif isinstance(node, list):
++            stack.extend(
++                (value, depth + 1) for value in node[:100]
++                if isinstance(value, (dict, list)))
++    return list(rows.values())[:limit]
++
++
++def studio_comments_from_dom(rows, limit: int = 20) -> list[Comment]:
++    """Parse bounded DOM rows extracted from tiktokstudio/comment.
++
++    A DOM row only becomes a comment when it has a profile link/author
++    and a plausible text line. Generic element ids are ignored; only
++    explicit comment-id attributes are copied.
++    """
++    limit = max(1, min(int(limit or 20), 20))
++    found: dict[tuple, Comment] = {}
++    for raw in (rows or [])[:60]:
++        if not isinstance(raw, dict):
++            continue
++        author = username(str(raw.get("author") or ""))
++        nickname = str(raw.get("nickname") or "").strip()
++        lines = [str(line).strip() for line in (raw.get("lines") or [])
++                 if str(line).strip()]
++        if not author and not nickname:
++            continue
++        text = str(raw.get("text") or "").strip()
++        if not text:
++            candidates = []
++            for line in lines:
++                lowered = line.lower().strip("·• ")
++                if lowered in _STUDIO_ACTION_LINES:
++                    continue
++                if line.lstrip("@").lower() in (
++                        author.lower(), nickname.lower()):
++                    continue
++                if _STUDIO_TIME_LINE.match(line):
++                    continue
++                if len(line) < 2 or len(line) > 1000:
++                    continue
++                candidates.append(line)
++            if not candidates:
++                continue
++            # The comment is normally the longest remaining line; a
++            # short "quero" still wins when it is the only candidate.
++            text = max(candidates, key=len)
++        attrs = raw.get("attrs") or {}
++        comment_id = ""
++        if isinstance(attrs, dict):
++            for key in ("cid", "comment_id", "commentId",
++                        "data-comment-id", "data-cid"):
++                value = str(attrs.get(key) or "").strip()
++                if value.isdigit() and len(value) >= 5:
++                    comment_id = value
++                    break
++        post_id, post_url, caption = _studio_post({
++            **raw,
++            **({"aweme_id": attrs.get("data-aweme-id")}
++               if isinstance(attrs, dict) else {}),
++        })
++        created = num(raw.get("created") or raw.get("create_time"))
++        if created > 10_000_000_000:
++            created //= 1000
++        row = Comment(
++            id=comment_id, post_id=post_id, text=text[:1000],
++            author=author, author_nickname=nickname, created=created,
++            post_url=post_url, caption=caption[:500],
++            source="tiktok_studio")
++        found.setdefault(_studio_key(row), row)
++        if len(found) >= limit:
++            break
++    return list(found.values())[:limit]

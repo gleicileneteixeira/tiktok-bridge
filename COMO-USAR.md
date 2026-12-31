@@ -11,14 +11,14 @@ robô é sempre viva para leitura, mesmo com a automática desligada
 escolhendo o período (24h/7/30 dias ou só daqui para frente; sem
 marcar, não liga): ele responde direto no TikTok (ex.: comentou
 `quero` ou `kit`) e **não aparece no Chatwoot**. A leitura é leve:
-só ficar de olho nas notificações/aba de comentários do TikTok,
-sem varrer vídeos. Backlog antigo só pelo que a notificação
-trouxer. A aba mostra a última conferência (notificações,
+ficar de olho na página de comentários do TikTok Studio
+(tiktokstudio/comment), sem varrer vídeos; notificações só de
+reserva se o Studio voltar vazio. A aba mostra a última conferência (notificações,
 comentários achados e aguardando): se o TikTok demorar ou falhar
 várias vezes, a leitura de comentários pausa por proteção do
 computador, com aviso e botão **Retomar** na aba — as DMs
 continuam normais. O botão **Atualizar comentários agora**
-confere as notificações na hora.
+confere o TikTok Studio na hora.
 
 ## Criar a caixa (cadastro automático)
 
@@ -66,7 +66,7 @@ aparecem depois, quando reconectar.
   de até 10, só dentro do período escolhido e sem resposta nossa.
   Antigo demais (mais de 30 dias) fica antigo ignorado, já respondido
   nunca repete, e o backlog aguardando você pode responder no botão
-  da aba ou deixar só daqui para frente. Confere as notificações a cada ~15 min, sem varrer vídeos.
+  da aba ou deixar só daqui para frente. Confere o TikTok Studio a cada ~15 min, sem varrer vídeos.
 - **Solicitações de mensagem:** quem nunca falou com a conta cai em
   Solicitações no TikTok e a DM não aparece enquanto não aceitar. O
   robô aceita todas automaticamente (inclusive as já paradas), em
@@ -98,9 +98,11 @@ aparecem depois, quando reconectar.
   sozinho em alguns minutos, sem duplicar. Se o resultado for
   incerto (demorou demais), ele NÃO repete: avisa para conferir a
   conversa antes de reenviar na mão.
-- **Comentário pela notificação:** se a leitura dos comentários do
-  vídeo voltar vazia, o robô registra o comentário pela notificação
-  do TikTok como aguardando, em vez de mostrar zero.
+- **Comentário pelo TikTok Studio:** a fonte principal é a página
+  tiktokstudio/comment (uma página só, até 20 por rodada, aba
+  fechada ao terminar). Se ela voltar vazia, as notificações de
+  comentário entram de reserva. Sem o id real do comentário/vídeo,
+  ele fica aguardando visível e o robô não finge resposta.
 - **Mensagem antiga não volta como nova:** o robô guarda a data/hora
   da última mensagem conhecida de cada conversa e só entrega como
   nova a próxima depois dela. Antiga aparecendo hoje (inclusive de
@@ -131,7 +133,7 @@ continuam, então a sessão fica salva para ligar de novo sem QR.
 
 O robô tem limite de memória nos contêineres locais (robô
 navegador escondido, ponte, túnel e atualizador) para não consumir
-o PC inteiro. Comentário não varre vídeo: só notificações, uma
+o PC inteiro. Comentário não varre vídeo: TikTok Studio, uma
 varredura pesada por vez e pausa automática se falhar/demorar
 demais. Se mesmo assim o PC ficar pesado, feche e abra o Docker
 Desktop; a sessão e o banquinho ficam nos volumes, nada se apaga.

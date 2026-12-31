@@ -953,17 +953,39 @@ class LocalUI:
         return ""
 
     def comments(self, limit_posts=30, force=False):
-        """Só notificações de comentário; nunca varrer vídeos."""
+        """TikTok Studio primeiro; notificações só de reserva."""
         limit_posts = 0
         with self._lock:
             cache = self._comments_caches.get(limit_posts)
             if not force and cache is not None and time.time() - cache["at"] < COMMENTS_CACHE_SECONDS:
                 return cache["data"]
         client = self._client or _client()
+        notices = []
         try:
-            notices = client.notifications(kind="comment", count=20)
-        except Exception as exc:  # noqa: BLE001
-            return self._comments_stale_or_error(limit_posts, exc)
+            studio = client.studio_comments(limit=20)
+        except Exception:  # noqa: BLE001 - reserva abaixo
+            studio = []
+        if isinstance(studio, list) and studio:
+            for row in studio[:20]:
+                if not isinstance(row, dict):
+                    continue
+                notices.append({
+                    "post_id": self._first_text(
+                        row, "post_id", "aweme_id", "video_id"),
+                    "text": self._first_text(row, "text", "content"),
+                    "author": self._first_text(
+                        row, "author", "username", "unique_id"),
+                    "comment_id": self._first_text(
+                        row, "id", "comment_id", "cid"),
+                    "created": row.get("created") or row.get("create_time"),
+                    "post_url": self._first_text(row, "post_url"),
+                    "caption": self._first_text(row, "caption"),
+                })
+        else:
+            try:
+                notices = client.notifications(kind="comment", count=20)
+            except Exception as exc:  # noqa: BLE001
+                return self._comments_stale_or_error(limit_posts, exc)
         grouped = {}
         for notice in (notices or [])[:20]:
             if not isinstance(notice, dict):
@@ -974,16 +996,23 @@ class LocalUI:
             users = notice.get("users") or []
             author = str(users[0] or "").lstrip("@") if users else self._first_text(
                 notice, "author", "username", "unique_id").lstrip("@")
-            if not post_id or not text or not author:
+            if not text or not author:
                 continue
             comment_id = self._first_text(notice, "comment_id", "cid")
             if not comment_id:
                 notice_id = self._first_text(notice, "id", "nid_str", "nid")
-                comment_id = f"notice:{notice_id}" if notice_id else ""
-            if not comment_id:
-                continue
-            post = grouped.setdefault(post_id, {
-                "id": post_id, "url": "", "caption": "",
+                if notice_id:
+                    comment_id = f"notice:{notice_id}"
+                else:
+                    import hashlib
+                    digest = hashlib.sha1(
+                        f"{author.lower()}|{text}|{post_id}".encode()
+                    ).hexdigest()[:20]
+                    comment_id = f"studio-sem-id:{digest}"
+            post = grouped.setdefault(post_id or comment_id, {
+                "id": post_id,
+                "url": self._first_text(notice, "post_url"),
+                "caption": self._first_text(notice, "caption"),
                 "comments": [], "error": ""})
             if len(post["comments"]) < 20:
                 post["comments"].append({
@@ -1278,7 +1307,7 @@ def _render_page(params):
     parts.append("<div class='card'>" + _card_head(
         "Comentários recentes", "Responder comentários dos seus vídeos."))
     parts.append(
-        "<p class='muted'>Só fico de olho nas notificações de comentário, "
+        "<p class='muted'>Fico de olho na página de comentários do TikTok Studio, "
         "sem varrer vídeos. Abra a página de comentários quando for responder.</p>"
     )
     parts.append("<p><a class='btn-link btn-primary' "
@@ -1527,7 +1556,8 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
             f"({progress.get('phase') or 'em segundo plano'}): "
             "nenhum vídeo varrido, "
             f"{comments_found} comentário(s) achados até agora, "
-            f"{notifications_found} notificação(ões) de comentário, "
+            f"{read_status.get('studio_found') or 0} no TikTok Studio, "
+            f"{notifications_found} notificação(ões) de reserva, "
             f"{aguardando} aguardando resposta. Os já registrados "
             "aparecem aqui embaixo enquanto isso; esta página se "
             "atualiza sozinha.</div>"
@@ -1543,7 +1573,8 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
             f"{_when(progress.get('finished_at'))}</strong> — "
             "nenhum vídeo varrido, "
             f"{comments_found} comentário(s) achados, "
-            f"{notifications_found} notificação(ões) de comentário, "
+            f"{read_status.get('studio_found') or 0} no TikTok Studio, "
+            f"{notifications_found} notificação(ões) de reserva, "
             f"{aguardando} aguardando resposta."
             + (f" {progress.get('videos_failed')} vídeo(s) falharam."
                if progress.get("videos_failed") else "")
@@ -1553,8 +1584,8 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
         parts.append(
             "<div class='banner'>Ainda não li os comentários nesta "
             "instalação. Toque <strong>Atualizar comentários "
-            "agora</strong> para começar: só olho as notificações "
-            "de comentário, sem varrer vídeos.</div>")
+            "agora</strong> para começar: olho a página de comentários do TikTok Studio, "
+            "sem varrer vídeos.</div>")
     for video_error in read_status.get("video_errors") or []:
         parts.append(
             f"<div class='banner err'>{_esc(video_error)}</div>")
@@ -1646,7 +1677,16 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
         if meta:
             parts.append(
                 f"<p class='muted'>{_esc(' · '.join(meta))}</p>")
-        if state != "respondido":
+        can_reply = bool(
+            record.get("post_id")
+            and not str(record.get("comment_id") or "").startswith(
+                ("notice:", "studio-sem-id:")))
+        if state != "respondido" and not can_reply:
+            parts.append(
+                "<p class='muted'>Sem o id real do comentário/vídeo "
+                "para responder por aqui; ele fica aguardando "
+                "visível, sem fingir resposta.</p>")
+        if state != "respondido" and can_reply:
             parts.append(
                 f"<form method='post' action='{_esc(form_action)}' "
                 f"onsubmit=\"return (this.text.value.trim().length > 0 && this.text.value.length <= {COMMENT_MAX_CHARS});\">"
@@ -2415,7 +2455,7 @@ def render_caixinha_page(params, service=None, ui=None):
                 parts.append(
                     "<div class='banner ok'>Automática de comentários "
                     "ligada: responde direto no TikTok e não aparece no "
-                    "ATTO. Confere as notificações de comentário a cada 15 minutos, sem varrer vídeos.</div>")
+                    "ATTO. Confere a página de comentários do TikTok Studio a cada 15 minutos, sem varrer vídeos; notificações só de reserva.</div>")
             parts.append(
                 "<label><input type='checkbox' name='comment_auto_enabled' "
                 "value='1'"
@@ -2784,7 +2824,7 @@ def render_caixinha_page(params, service=None, ui=None):
     elif aba == "comentarios":
         parts.append("<div class='card'>" + _card_head(
             "Comentários",
-            "Comentários das notificações do TikTok, com filtros e backlog. "
+            "Comentários da página do TikTok Studio, com filtros e backlog. "
             "Nunca aparece no ATTO."))
         try:
             _limit_posts = int((params.get("posts") or ["3"])[0])
@@ -2812,9 +2852,9 @@ def render_caixinha_page(params, service=None, ui=None):
                 "Robô desligado no painel: mostrando os comentários "
                 "já registrados; ligue o robô para ler os novos.")
         parts.append(
-            "<p class='muted'>Só fico de olho nas notificações/aba "
-            "de comentários do TikTok, sem varrer vídeos. "
-            "Backlog antigo só pelo que a notificação trouxer. "
+            "<p class='muted'>Fico de olho na página de comentários do TikTok Studio (tiktokstudio/comment), "
+            "sem varrer vídeos; notificações só de reserva. "
+            ""
             "Registrados com estado "
             "para não responder repetido nem pegar antigo. Abrindo "
             "em <strong>Todos</strong> para você ver tudo que "

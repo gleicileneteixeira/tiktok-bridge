@@ -1,0 +1,97 @@
+diff --git a/src/tiksocket/actions.py b/src/tiksocket/actions.py
+index 4f202e0..ed76bf3 100644
+--- a/src/tiksocket/actions.py
++++ b/src/tiksocket/actions.py
+@@ -268,11 +268,14 @@ class Actions:
+         async with self.web.lock:
+             replies = await self._guard(self.web.collect("/api/item/detail/", act, wait=6,
+                                                          until=lambda rows: any(r.get("itemInfo") for r in rows)))
+-        for data in [scope.get("webapp.video-detail") or {}, *replies]:
+-            found = wp.post_from_detail(data)
+-            if found is not None and found.id == pid:
+-                return found
+-        raise NotFound(f"post {pid} not found")
++        try:
++            for data in [scope.get("webapp.video-detail") or {}, *replies]:
++                found = wp.post_from_detail(data)
++                if found is not None and found.id == pid:
++                    return found
++            raise NotFound(f"post {pid} not found")
++        finally:
++            await self.web.close_tab()
+ 
+     async def own_posts(self, limit: int = 50) -> list[Post]:
+         posts: dict[str, Post] = {}
+@@ -298,6 +301,7 @@ class Actions:
+                 pages = await self.web.collect(STUDIO_LIST, scroll, wait=8)
+                 if not pages:
+                     break
++        await self.web.close_tab()
+         return list(posts.values())[:limit]
+ 
+     async def user_posts(self, raw: str = "", limit: int = 30) -> list[Post]:
+@@ -331,6 +335,7 @@ class Actions:
+                     for row in wp.posts_from_list(data)[0]:
+                         posts.setdefault(row.id, row)
+             await self.web.save()
++        await self.web.close_tab()
+         return list(posts.values())[:limit]
+ 
+     async def comments(self, raw: str, limit: int = 50) -> list[Comment]:
+@@ -363,6 +368,7 @@ class Actions:
+                     for row in wp.comments_from_list(data, pid)[0]:
+                         rows.setdefault(row.id, row)
+             await self.web.save()
++        await self.web.close_tab()
+         return list(rows.values())[:limit]
+ 
+     async def _toggle(self, raw: str, selectors: tuple, paths: tuple, field: str, want: bool, name: str) -> ActionResult:
+diff --git a/src/tiksocket/web.py b/src/tiksocket/web.py
+index 8e57cef..85a6e3c 100644
+--- a/src/tiksocket/web.py
++++ b/src/tiksocket/web.py
+@@ -107,7 +107,20 @@ class WebSession:
+             except Exception:
+                 pass
+         self.tab = await self.context.new_page()
+-        return await self._load(self.tab, url, settle)
++        try:
++            return await self._load(self.tab, url, settle)
++        except Exception:
++            await self.close_tab()
++            raise
++
++    async def close_tab(self) -> None:
++        """Close the heavy video/profile tab; keep base page/session."""
++        tab, self.tab = self.tab, None
++        if tab is not None and not tab.is_closed():
++            try:
++                await tab.close()
++            except Exception:
++                pass
+ 
+     async def _load(self, page: Page, url: str, settle: int) -> Page:
+         delay = 2
+@@ -277,7 +290,7 @@ class WebSession:
+                 data = await response.json()
+             except Exception:
+                 return
+-            if isinstance(data, dict):
++            if isinstance(data, dict) and len(found) < 20:
+                 found.append(data)
+ 
+         def on_response(response: Response) -> None:
+@@ -294,7 +307,12 @@ class WebSession:
+                     break
+         finally:
+             self.context.remove_listener("response", on_response)
+-        return found
++            for task in pending:
++                if not task.done():
++                    task.cancel()
++            if pending:
++                await asyncio.gather(*pending, return_exceptions=True)
++        return found[:20]
+ 
+     async def expect(self, match: Matcher, action: Callable[[], Awaitable[None]], wait: float = 20.0,
+                      method: str = "POST") -> dict:

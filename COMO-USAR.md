@@ -10,14 +10,15 @@ robô é sempre viva para leitura, mesmo com a automática desligada
 **Comentários** (ou em **Fluxo/Automação**, é a mesma configuração)
 escolhendo o período (24h/7/30 dias ou só daqui para frente; sem
 marcar, não liga): ele responde direto no TikTok (ex.: comentou
-`quero` ou `kit`) e **não aparece no Chatwoot**. A leitura é ampla:
-notificações de comentário primeiro (qualquer vídeo) e depois até
-100 vídeos recentes, em rodadas de 10, em segundo plano. A aba
-mostra o progresso e a última leitura (vídeos conferidos,
-comentários achados, aguardando e erro por vídeo): se o TikTok
-demorar, mostra os já registrados, avisa em português e tenta de
-novo sozinha — os filtros nunca zeram por demora. O botão
-**Atualizar comentários agora** força uma leitura nova na hora.
+`quero` ou `kit`) e **não aparece no Chatwoot**. A leitura é leve:
+só ficar de olho nas notificações/aba de comentários do TikTok,
+sem varrer vídeos. Backlog antigo só pelo que a notificação
+trouxer. A aba mostra a última conferência (notificações,
+comentários achados e aguardando): se o TikTok demorar ou falhar
+várias vezes, a leitura de comentários pausa por proteção do
+computador, com aviso e botão **Retomar** na aba — as DMs
+continuam normais. O botão **Atualizar comentários agora**
+confere as notificações na hora.
 
 ## Criar a caixa (cadastro automático)
 
@@ -59,13 +60,13 @@ aparecem depois, quando reconectar.
 - **Resposta de comentário: no máximo 150 caracteres.** Se passar, não
   envia e a ponte avisa na conversa. Resuma e mande de novo.
 - **Quem nunca falou com a conta:** só recebe 1 mensagem até aceitar.
-- **Demora:** DM chega em até ~25 segundos; comentário em até ~5 minutos.
+- **Demora:** DM chega em até ~25 segundos; comentário em até ~15 minutos.
 - **Comentário não vira conversa** no Chatwoot: com a automática
   ligada, a resposta vai direto no comentário do TikTok, em rodadas
   de até 10, só dentro do período escolhido e sem resposta nossa.
   Antigo demais (mais de 30 dias) fica antigo ignorado, já respondido
   nunca repete, e o backlog aguardando você pode responder no botão
-  da aba ou deixar só daqui para frente. Confere a cada ~5 min.
+  da aba ou deixar só daqui para frente. Confere as notificações a cada ~15 min, sem varrer vídeos.
 - **Solicitações de mensagem:** quem nunca falou com a conta cai em
   Solicitações no TikTok e a DM não aparece enquanto não aceitar. O
   robô aceita todas automaticamente (inclusive as já paradas), em
@@ -124,3 +125,13 @@ Avise para desligar: remove-se a stack no Portainer
 (**Stacks → tiktok-bridge → Remove the stack**) e a caixa TikTok é
 excluída do Chatwoot. Nada do Chatwoot muda — é só parar. Os volumes
 continuam, então a sessão fica salva para ligar de novo sem QR.
+
+
+## Memória do computador
+
+O robô tem limite de memória nos contêineres locais (robô
+navegador escondido, ponte, túnel e atualizador) para não consumir
+o PC inteiro. Comentário não varre vídeo: só notificações, uma
+varredura pesada por vez e pausa automática se falhar/demorar
+demais. Se mesmo assim o PC ficar pesado, feche e abra o Docker
+Desktop; a sessão e o banquinho ficam nos volumes, nada se apaga.

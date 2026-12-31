@@ -28,7 +28,7 @@ from . import panel_auth
 from .tiksocket_client import TikSocketClient, TikSocketError
 
 COMMENT_MAX_CHARS = 150
-COMMENTS_CACHE_SECONDS = 60
+COMMENTS_CACHE_SECONDS = 900
 COMMENTS_REFRESH_OPTION = True
 
 _STYLE = """
@@ -937,7 +937,9 @@ class LocalUI:
                 return cache["data"]
         data = _sort_messages((self._client or _client()).messages(chat_id))
         with self._lock:
-            self._messages_cache[key] = {"at": time.time(), "data": data}
+            self._messages_cache[key] = {"at": time.time(), "data": data[-100:]}
+            while len(self._messages_cache) > 20:
+                self._messages_cache.pop(next(iter(self._messages_cache)))
         return data
 
     @staticmethod
@@ -951,86 +953,49 @@ class LocalUI:
         return ""
 
     def comments(self, limit_posts=30, force=False):
-        limit_posts = max(1, min(int(limit_posts), 100))
+        """Só notificações de comentário; nunca varrer vídeos."""
+        limit_posts = 0
         with self._lock:
             cache = self._comments_caches.get(limit_posts)
             if not force and cache is not None and time.time() - cache["at"] < COMMENTS_CACHE_SECONDS:
                 return cache["data"]
         client = self._client or _client()
         try:
-            me = client.me()
+            notices = client.notifications(kind="comment", count=20)
         except Exception as exc:  # noqa: BLE001
             return self._comments_stale_or_error(limit_posts, exc)
-        profile = me.get("profile") if isinstance(me, dict) else None
-        username = (
-            self._first_text(profile, "username", "unique_id", "uniqueId")
-            or self._first_text(me, "username", "unique_id", "uniqueId")
-        ).lstrip("@")
-        result = {"username": username, "me": me, "posts": [], "error": ""}
-        if not username:
-            return self._comments_stale_or_error(
-                limit_posts,
-                "não descobri seu usuário do TikTok (sessão pode não "
-                "estar conectada)")
-        try:
-            posts = client.user_posts(username, limit=limit_posts)
-        except Exception as exc:  # noqa: BLE001
-            return self._comments_stale_or_error(limit_posts, exc)
-        if isinstance(posts, dict):
-            posts = posts.get("posts") or posts.get("items") or []
-        read_ok = 0
-        for post in posts or []:
-            if not isinstance(post, dict):
+        grouped = {}
+        for notice in (notices or [])[:20]:
+            if not isinstance(notice, dict):
                 continue
             post_id = self._first_text(
-                post, "id", "post_id", "aweme_id", "video_id")
-            if not post_id:
+                notice, "post_id", "aweme_id", "video_id", "item_id")
+            text = self._first_text(notice, "text", "content")
+            users = notice.get("users") or []
+            author = str(users[0] or "").lstrip("@") if users else self._first_text(
+                notice, "author", "username", "unique_id").lstrip("@")
+            if not post_id or not text or not author:
                 continue
-            post_url = self._first_text(
-                post, "url", "share_url", "web_url")
-            caption = self._first_text(
-                post, "description", "caption", "desc", "title")
-            # Duas tentativas por vídeo: um timeout não apaga os
-            # comentários dos outros vídeos nem a lista anterior.
-            comments, error = None, ""
-            for _attempt in range(2):
-                try:
-                    comments = client.post_comments(post_id, limit=50)
-                    error = ""
-                    break
-                except Exception as exc:  # noqa: BLE001
-                    error = _friendly_error(exc)
-            if error:
-                result["posts"].append({
-                    "id": post_id, "url": post_url, "caption": caption,
-                    "comments": [], "error": error,
+            comment_id = self._first_text(notice, "comment_id", "cid")
+            if not comment_id:
+                notice_id = self._first_text(notice, "id", "nid_str", "nid")
+                comment_id = f"notice:{notice_id}" if notice_id else ""
+            if not comment_id:
+                continue
+            post = grouped.setdefault(post_id, {
+                "id": post_id, "url": "", "caption": "",
+                "comments": [], "error": ""})
+            if len(post["comments"]) < 20:
+                post["comments"].append({
+                    "id": comment_id, "author": author,
+                    "text": text,
+                    "created": notice.get("created") or notice.get("create_time"),
                 })
-                continue
-            if isinstance(comments, dict):
-                comments = (comments.get("comments")
-                            or comments.get("items") or [])
-            read_ok += 1
-            result["posts"].append({
-                "id": post_id,
-                "url": post_url,
-                "caption": caption,
-                "comments": comments if isinstance(comments, list) else [],
-                "error": "",
-            })
-        if result["posts"] and not read_ok:
-            # Todos falharam: mantém a última lista boa, com o erro
-            # visível, em vez de trocar por vazio.
-            first_error = next(
-                (post["error"] for post in result["posts"]
-                 if post.get("error")), "não consegui ler agora")
-            return self._comments_stale_or_error(limit_posts, first_error)
-        if any(post.get("error") for post in result["posts"]):
-            result["error"] = (
-                "alguns vídeos demoraram para responder; os "
-                "comentários já lidos continuam aqui")
+        result = {"username": "", "me": {},
+                  "posts": list(grouped.values())[:20], "error": ""}
         with self._lock:
-            self._comments_caches[limit_posts] = {
-                "at": time.time(), "data": result}
+            self._comments_caches = {limit_posts: {
+                "at": time.time(), "data": result}}
         return result
 
     def _comments_stale_or_error(self, limit_posts, exc):
@@ -1313,8 +1278,8 @@ def _render_page(params):
     parts.append("<div class='card'>" + _card_head(
         "Comentários recentes", "Responder comentários dos seus vídeos."))
     parts.append(
-        "<p class='muted'>A leitura dos comentários vídeo por vídeo é lenta "
-        "(pode levar até ~1 min). Abra a página de comentários quando for responder.</p>"
+        "<p class='muted'>Só fico de olho nas notificações de comentário, "
+        "sem varrer vídeos. Abra a página de comentários quando for responder.</p>"
     )
     parts.append("<p><a class='btn-link btn-primary' "
                  "href='/comentarios'>Abrir comentários para responder</a></p>")
@@ -1544,11 +1509,23 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
     comments_found = read_status.get("comments_found") or 0
     notifications_found = read_status.get("notifications_found") or 0
     aguardando = counts.get("aguardando", 0)
+    if read_status.get("resource_paused"):
+        resume_action = _comments_url(
+            "/caixinha/comentarios-retomar", conta=conta)
+        parts.append(
+            "<div class='banner err'><strong>Leitura de comentários "
+            "pausada por proteção do computador</strong> — "
+            + _esc(read_status.get("resource_pause_reason") or
+                   "para não consumir a memória")
+            + ". As DMs continuam normais. "
+            + f"<form method='post' action='{_esc(resume_action)}'>"
+            + "<button type='submit'>Retomar leitura de comentários"
+              "</button></form></div>")
     if read_status.get("reading"):
         parts.append(
             "<div class='banner'><strong>Lendo comentários agora</strong> "
             f"({progress.get('phase') or 'em segundo plano'}): "
-            f"{videos_done} de {videos_total} vídeo(s) conferidos, "
+            "nenhum vídeo varrido, "
             f"{comments_found} comentário(s) achados até agora, "
             f"{notifications_found} notificação(ões) de comentário, "
             f"{aguardando} aguardando resposta. Os já registrados "
@@ -1564,7 +1541,7 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
         parts.append(
             "<div class='banner'><strong>Última leitura: "
             f"{_when(progress.get('finished_at'))}</strong> — "
-            f"{videos_done} de {videos_total} vídeo(s) conferidos, "
+            "nenhum vídeo varrido, "
             f"{comments_found} comentário(s) achados, "
             f"{notifications_found} notificação(ões) de comentário, "
             f"{aguardando} aguardando resposta."
@@ -1576,8 +1553,8 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
         parts.append(
             "<div class='banner'>Ainda não li os comentários nesta "
             "instalação. Toque <strong>Atualizar comentários "
-            "agora</strong> para começar: leio as notificações e "
-            "até 100 vídeos recentes, em rodadas.</div>")
+            "agora</strong> para começar: só olho as notificações "
+            "de comentário, sem varrer vídeos.</div>")
     for video_error in read_status.get("video_errors") or []:
         parts.append(
             f"<div class='banner err'>{_esc(video_error)}</div>")
@@ -1695,7 +1672,7 @@ def _render_comments_page(params, ui=None, service=None):
         limit_posts = int((params.get("posts") or ["3"])[0])
     except ValueError:
         limit_posts = 3
-    limit_posts = max(1, min(limit_posts, 100))
+    limit_posts = 0
     force = (params.get("force") or [""])[0] == "1"
     aviso = (params.get("aviso") or [""])[0]
     erro = (params.get("erro") or [""])[0]
@@ -2438,7 +2415,7 @@ def render_caixinha_page(params, service=None, ui=None):
                 parts.append(
                     "<div class='banner ok'>Automática de comentários "
                     "ligada: responde direto no TikTok e não aparece no "
-                    "ATTO. Confere comentários novos a cada 5 minutos.</div>")
+                    "ATTO. Confere as notificações de comentário a cada 15 minutos, sem varrer vídeos.</div>")
             parts.append(
                 "<label><input type='checkbox' name='comment_auto_enabled' "
                 "value='1'"
@@ -2807,13 +2784,13 @@ def render_caixinha_page(params, service=None, ui=None):
     elif aba == "comentarios":
         parts.append("<div class='card'>" + _card_head(
             "Comentários",
-            "Comentários chegando nos vídeos, com filtros e backlog. "
+            "Comentários das notificações do TikTok, com filtros e backlog. "
             "Nunca aparece no ATTO."))
         try:
             _limit_posts = int((params.get("posts") or ["3"])[0])
         except ValueError:
             _limit_posts = 3
-        _limit_posts = max(1, min(_limit_posts, 100))
+        _limit_posts = 0
         _force = (params.get("force") or [""])[0] == "1"
         _filtro = (params.get("filtro") or ["todos"])[0]
         if _filtro not in dict(_COMMENT_FILTERS):
@@ -2835,9 +2812,10 @@ def render_caixinha_page(params, service=None, ui=None):
                 "Robô desligado no painel: mostrando os comentários "
                 "já registrados; ligue o robô para ler os novos.")
         parts.append(
-            "<p class='muted'>Leio as notificações de comentário e "
-            "até 100 vídeos recentes, em rodadas — comentário em "
-            "vídeo antigo também aparece. Registrados com estado "
+            "<p class='muted'>Só fico de olho nas notificações/aba "
+            "de comentários do TikTok, sem varrer vídeos. "
+            "Backlog antigo só pelo que a notificação trouxer. "
+            "Registrados com estado "
             "para não responder repetido nem pegar antigo. Abrindo "
             "em <strong>Todos</strong> para você ver tudo que "
             "chegou; use os filtros para separar.</p>"

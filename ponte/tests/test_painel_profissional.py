@@ -129,12 +129,10 @@ class TestPainelProfissional(unittest.TestCase):
             comment_auto_text="Oi! Me chama no WhatsApp.")
         self.tiktok.me.return_value = {
             "profile": {"username": "gleicy.cnh"}}
-        self.tiktok.user_posts.return_value = [{
-            "post_id": "p1", "share_url": "https://example.invalid/v/1",
-            "desc": "Vídeo do kit"}]
-        self.tiktok.post_comments.return_value = [{
-            "comment_id": "c1", "username": "ana",
-            "nickname": "Ana", "content": "Quero o kit"}]
+        self.tiktok.notifications.return_value = [{
+            "id": "n1", "comment_id": "c1", "post_id": "p1",
+            "users": ["ana"], "text": "Quero o kit",
+            "created": int(__import__("time").time())}]
         # Cliente global da avulsa não pode ser usado no painel.
         with mock.patch.object(
                 cx.UI, "comments",
@@ -151,13 +149,14 @@ class TestPainelProfissional(unittest.TestCase):
                 {}, self.service, self.ui)
             self.service.wait_comment_refresh(5)
         for rendered in (page, separate):
-            self.assertIn("Ana (@ana)", rendered)
+            self.assertIn("@ana", rendered)
             self.assertIn("Quero o kit", rendered)
-            self.assertIn("Vídeo do kit", rendered)
             self.assertIn("Responder comentário", rendered)
         self.assertIn("action='/caixinha/responder-comentario'", page)
-        self.tiktok.user_posts.assert_called_with("gleicy.cnh", limit=100)
-        self.tiktok.post_comments.assert_called_with("p1", limit=50)
+        self.tiktok.notifications.assert_called_with(
+            kind="comment", count=20)
+        self.tiktok.user_posts.assert_not_called()
+        self.tiktok.post_comments.assert_not_called()
 
     def test_comentarios_avulso_profissional_e_funcoes(self):
         data = {"username": "gleicy.cnh", "error": "", "posts": [{

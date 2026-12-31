@@ -125,8 +125,8 @@ class TestTimeoutSemZerar(unittest.TestCase):
              "at": now - DAY}, "p1", None, caption="Vídeo do kit")
         self.assertEqual(
             self.service.comment_panel_data()["counts"]["todos"], 1)
-        # Leitura seguinte estoura o prazo listando os vídeos.
-        self.tiktok.user_posts.side_effect = TimeoutError("timed out")
+        # Leitura seguinte estoura o prazo nas notificações.
+        self.tiktok.notifications.side_effect = TimeoutError("timed out")
         status = self.service.refresh_comments_now(limit_posts=3)
         self.assertIn("demorou demais", status["error"])
         self.assertNotIn("timed out", status["error"])
@@ -148,39 +148,23 @@ class TestTimeoutSemZerar(unittest.TestCase):
             self.assertIn(text, page)
         self.assertNotIn("timed out", page)
 
-    def test_leitura_em_rodadas_registra_backlog(self):
+    def test_notificacoes_registram_backlog_sem_videos(self):
         now = time.time()
-        self.tiktok.user_posts.return_value = [
-            {"id": "p1", "caption": "Vídeo 1"},
-            {"id": "p2", "caption": "Vídeo 2"},
-            {"id": "p3", "caption": "Vídeo 3"},
+        self.tiktok.notifications.return_value = [
+            {"id": "n1", "comment_id": "c1", "post_id": "p1",
+             "users": ["maria"], "text": "quero o kit",
+             "created": int(now - DAY)},
+            {"id": "n2", "comment_id": "c2", "post_id": "p2",
+             "users": ["joana"], "text": "quero",
+             "created": int(now - 2 * DAY)},
         ]
-        calls = {"p2": 0}
-
-        def post_comments(post_id, limit=50):
-            if post_id == "p2":
-                calls["p2"] += 1
-                if calls["p2"] == 1:
-                    raise TimeoutError("timed out")
-                return [{"id": "c2", "author": "joana",
-                         "text": "quero", "at": now - 2 * DAY}]
-            if post_id == "p1":
-                return [{"id": "c1", "author": "maria",
-                         "text": "quero o kit", "at": now - DAY}]
-            raise TimeoutError("timed out")
-
-        self.tiktok.post_comments.side_effect = post_comments
-        status = self.service.refresh_comments_now(limit_posts=3)
-        # p1 e p2 (segunda rodada) registrados; p3 falhou nas duas,
-        # erro visível e nova tentativa agendada — sem apagar nada.
+        status = self.service.refresh_comments_now(limit_posts=100)
         data = self.service.comment_panel_data("todos")
         self.assertEqual(data["counts"]["todos"], 2)
         self.assertEqual(data["counts"]["aguardando"], 2)
-        self.assertEqual(calls["p2"], 2)
-        self.assertIn("demorou demais", status["error"])
-        self.assertIn("já foram lidos", status["error"])
-        self.assertGreater(status["retry_in_seconds"], 0)
-        self.assertIsNotNone(status["last_ok_at"])
+        self.assertEqual(status["error"], "")
+        self.tiktok.user_posts.assert_not_called()
+        self.tiktok.post_comments.assert_not_called()
 
     def test_prazo_leitura_comentarios_maior(self):
         self.assertGreaterEqual(COMMENT_READ_TIMEOUT_SECONDS, 60)
@@ -195,13 +179,13 @@ class TestTimeoutSemZerar(unittest.TestCase):
     def test_localui_timeout_mantem_ultima_lista_boa(self):
         client = mock.MagicMock()
         client.me.return_value = {"profile": {"username": "gleicy.cnh"}}
-        client.user_posts.return_value = [{"id": "p1", "caption": "V"}]
-        client.post_comments.return_value = [
-            {"id": "c1", "author": "ana", "text": "quero"}]
+        client.notifications.return_value = [
+            {"id": "n1", "comment_id": "c1", "post_id": "p1",
+             "users": ["ana"], "text": "quero"}]
         ui = cx.LocalUI(client)
         first = ui.comments(limit_posts=3, force=True)
         self.assertEqual(first["posts"][0]["comments"][0]["id"], "c1")
-        client.user_posts.side_effect = TimeoutError("timed out")
+        client.notifications.side_effect = TimeoutError("timed out")
         second = ui.comments(limit_posts=3, force=True)
         self.assertEqual(second["posts"][0]["comments"][0]["id"], "c1")
         self.assertIn("demorou demais", second["error"])

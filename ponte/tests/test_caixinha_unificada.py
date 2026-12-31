@@ -118,7 +118,7 @@ class TestCaixinhaUnificada(unittest.TestCase):
             # comentário recente em qualquer vídeo.
             service.wait_comment_refresh(5)
             tiktok.notifications.assert_called_with(
-                kind="comment", count=50)
+                kind="comment", count=20)
         finally:
             http.close()
 

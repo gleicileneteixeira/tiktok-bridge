@@ -3,8 +3,9 @@
 Fluxos:
 - DM chegando: SSE messages.upsert -> contato + conversa + mensagem no
   Chatwoot (API pública). Imagem recebida vai como anexo.
-- Comentário chegando: a leitura é SEMPRE viva (poll de 5 min +
-  aba Comentários), mesmo com a automática desligada — desligada só
+- Comentário chegando: só ficar de olho nas notificações/aba de
+  comentários do TikTok (poll leve de 15 min), sem varrer vídeos.
+  Mesmo com a automática desligada — desligada só
   não responde sozinho. Cada comentário fica no banquinho com estado
   (novo/aguardando/respondido/antigo/ignorado/sem gatilho/falha).
   Automática ligada responde direto no TikTok, no período escolhido
@@ -53,6 +54,10 @@ POST_LOGIN_SCAN_PAUSE_SECONDS = 180
 RATE_LIMIT_BACKOFF_START_SECONDS = 300
 RATE_LIMIT_BACKOFF_MAX_SECONDS = 1800
 LOGIN_FLOW_SINGLE_SECONDS = 90
+# Proteção de memória (2026-12-31): uma varredura pesada por vez no
+# processo inteiro, mesmo com várias contas. DM/SSE/envio não usam
+# esta trava: comentário/visto/solicitação esperam ou pulam a rodada.
+_HEAVY_SCAN_LOCK = threading.Lock()
 
 _FRIENDLY_ERRORS = {
     "request_pending": "a pessoa ainda não aceitou sua mensagem (só dá para mandar 1 mensagem até ela aceitar)",
@@ -138,7 +143,7 @@ class BridgeService:
         self._comment_auto_round_limit = 10
         # Leitura de comentários em segundo plano (2026-12-29): abrir
         # a aba nunca espera o TikTok; mostra o banquinho e a leitura
-        # conclui vídeo por vídeo, com nova tentativa sozinha.
+        # confere só notificações, com nova tentativa espaçada.
         self._comment_read_lock = threading.Lock()
         self._comment_read_thread = None
         self._comment_reading = False
@@ -155,15 +160,26 @@ class BridgeService:
         # apaga o que já foi achado nem o resultado.
         self._comment_progress = self._load_comment_progress()
         self._comment_force_pending = False
-        self._comment_batch_pause_seconds = 1.0
+        self._comment_batch_pause_seconds = 3.0
+        self._comment_resource_paused_until = 0.0
+        self._comment_resource_pause_reason = ""
+        try:
+            self._comment_resource_paused_until = float(
+                self.store.get_state(
+                    "comments_resource_paused_until") or 0)
+        except (TypeError, ValueError):
+            self._comment_resource_paused_until = 0.0
+        self._comment_resource_pause_reason = (
+            self.store.get_state("comments_resource_pause_reason")
+            or "")
         # Solicitações de mensagem: vigia leve aceita todas (inclusive
         # as já paradas) para a DM cair no ATTO. Falha por conversa
         # entra em descanso para não martelar a mesma solicitação.
         self._requests_wake = threading.Event()
         self._requests_failed_until = {}
         self._requests_last_error = ""
-        self._requests_limit_per_round = 10
-        self._requests_pause_seconds = 2.0
+        self._requests_limit_per_round = 3
+        self._requests_pause_seconds = 5.0
         self._requests_unavailable_until = 0.0
         # Recuperação offline (2026-12-29): último sinal de vida no
         # banquinho. Ao religar, o que chegou desde então (margem de
@@ -243,8 +259,8 @@ class BridgeService:
         # toda hora pesando na sessão.
         self._seen_watch_last_at = 0.0
         self._seen_checked_until = {}
-        self._seen_watch_interval = 300.0
-        self._seen_watch_limit = 3
+        self._seen_watch_interval = 900.0
+        self._seen_watch_limit = 1
         self._seen_check_cooldown = 1800.0
         # Entrega por conversa serializada: SSE, resync e aceite de
         # solicitação concorrentes não criam bolha fora de ordem.
@@ -1566,6 +1582,14 @@ class BridgeService:
             self._requests_wake.clear()
 
     def accept_message_requests_once(self, limit=None):
+        if not _HEAVY_SCAN_LOCK.acquire(blocking=False):
+            return 0
+        try:
+            return self._accept_message_requests_once(limit=limit)
+        finally:
+            _HEAVY_SCAN_LOCK.release()
+
+    def _accept_message_requests_once(self, limit=None):
         """Uma rodada: lista, aceita até o limite, resync no fim.
 
         Devolve quantas aceitou. Respeita robô desligado, logged_out
@@ -1579,7 +1603,12 @@ class BridgeService:
             return 0
         if time.monotonic() < self._requests_unavailable_until:
             return 0
-        limit = self._requests_limit_per_round if limit is None else limit
+        limit = max(1, min(int(
+            self._requests_limit_per_round if limit is None else limit), 3))
+        now_mono = time.monotonic()
+        self._requests_failed_until = {
+            k: v for k, v in self._requests_failed_until.items()
+            if v > now_mono}
         try:
             requests = self.tiktok.message_requests()
         except Exception as exc:  # noqa: BLE001
@@ -2201,6 +2230,10 @@ class BridgeService:
                 chat, message, source=source,
                 allow_fingerprints=allow_fingerprints)
         with self._dm_chat_locks_guard:
+            if len(self._dm_chat_locks) > 500:
+                self._dm_chat_locks = {
+                    k: v for k, v in self._dm_chat_locks.items()
+                    if v.locked() or k == chat_id}
             lock = self._dm_chat_locks.setdefault(
                 chat_id, threading.Lock())
         with lock:
@@ -2384,15 +2417,16 @@ class BridgeService:
         return self._comment_auto_panel_enabled()
 
     COMMENT_BACKLOG_MAX_DAYS = 30
-    # Varredura ampla (2026-12-29): comentários dela não moram só
-    # nos 3 vídeos mais recentes. Notificações de comentário vêm
-    # primeiro (qualquer vídeo) e depois até 100 vídeos recentes,
-    # em rodadas de 10, com DM/envio passando na frente entre eles.
-    # O TikSocket aceita limit até 200 em user_posts e pagina
-    # rolando a lista de vídeos próprios.
-    COMMENT_SCAN_MAX_POSTS = 100
-    COMMENT_SCAN_BATCH = 10
-    COMMENT_NOTIFICATION_COUNT = 50
+    # Correção dela (2026-12-31): NÃO varrer vídeos. Só ficar de
+    # olho nas notificações/aba de comentários do TikTok, leve.
+    # Backlog antigo só pelo que a notificação trouxer; abrir
+    # vídeo por vídeo consumiu a memória do computador dela.
+    COMMENT_SCAN_MAX_POSTS = 0
+    COMMENT_SCAN_BATCH = 0
+    COMMENT_NOTIFICATION_COUNT = 20
+    COMMENT_BACKLOG_PAUSE_AT = 100
+    COMMENT_SLOW_SCAN_SECONDS = 45.0
+    COMMENT_RESOURCE_PAUSE_SECONDS = 1800.0
 
     @staticmethod
     def _normalize_comment_period(value):
@@ -2536,6 +2570,13 @@ class BridgeService:
                 0, int(self._comment_read_next_retry_at - now))
             if self._comment_read_next_retry_at > now else 0,
             "failures": self._comment_read_failures,
+            "resource_paused": bool(
+                self._comment_resource_paused_until > now),
+            "resource_paused_until": (
+                self._comment_resource_paused_until or None),
+            "resource_pause_reason": (
+                self._comment_resource_pause_reason
+                if self._comment_resource_paused_until > now else ""),
             # Progresso/resultado da varredura, sempre visível na aba.
             "progress": progress,
             "videos_total": int(progress.get("videos_total") or 0),
@@ -2639,7 +2680,7 @@ class BridgeService:
         """Ingere a leitura da aba no banquinho (conta escolhida)."""
         self._comment_auto_round_left = self._comment_auto_round_limit
         self._ensure_comment_frontier()
-        for post in (comments_data or {}).get("posts") or []:
+        for post in ((comments_data or {}).get("posts") or [])[:20]:
             if not isinstance(post, dict):
                 continue
             post_id = self._comment_field(
@@ -2648,7 +2689,7 @@ class BridgeService:
             if isinstance(comments, dict):
                 comments = (comments.get("comments")
                             or comments.get("items") or [])
-            for comment in comments if isinstance(comments, list) else []:
+            for comment in (comments[:20] if isinstance(comments, list) else []):
                 self.handle_comment(
                     comment, post_id,
                     self._comment_field(post, "url", "share_url",
@@ -2760,8 +2801,9 @@ class BridgeService:
         return result
 
     def comment_loop(self):
-        # Thread sempre viva: varre já e depois a cada
-        # COMMENT_POLL_SECONDS (padrão 300 = 5 min), registrando os
+        # Thread sempre viva: confere já e depois a cada
+        # COMMENT_POLL_SECONDS (padrão 900 = 15 min; mínimo 10 min
+        # por proteção de memória), só notificações, registrando os
         # comentários mesmo com a automática desligada. Falha agenda
         # nova tentativa mais cedo, sem esperar o ciclo inteiro.
         while not self._stop.is_set():
@@ -2769,8 +2811,8 @@ class BridgeService:
                 self.poll_comments()
             except Exception as exc:  # noqa: BLE001
                 self.note(f"Falha no poll de comentários: {exc}")
-            wait = max(5, int(getattr(
-                self.config, "comment_poll_seconds", 300) or 300))
+            wait = max(600, int(getattr(
+                self.config, "comment_poll_seconds", 900) or 900))
             retry_in = self._comment_read_next_retry_at - time.time()
             if 0 < retry_in < wait:
                 wait = max(5, int(retry_in))
@@ -2778,61 +2820,86 @@ class BridgeService:
             self._comment_wake.clear()
 
     def _comment_scan_post_limit(self, limit_posts=None):
-        """Quantos vídeos listar conforme o período escolhido.
+        """Zero sempre: não varrer vídeos (correção dela, 2026-12-31)."""
+        return 0
 
-        limit_posts antigo (3/5 da aba) era o gargalo: comentário
-        em vídeo fora dos mais recentes nunca aparecia. Agora ele
-        é só um piso; o teto é COMMENT_SCAN_MAX_POSTS.
-        """
-        period = self.caixinha_settings().get(
-            "comment_auto_period_days")
-        scope = {1: 50, 7: 80}.get(period, self.COMMENT_SCAN_MAX_POSTS)
+    def _comment_resource_pause(self, reason, seconds=None):
+        seconds = (self.COMMENT_RESOURCE_PAUSE_SECONDS
+                   if seconds is None else float(seconds))
+        self._comment_resource_paused_until = time.time() + seconds
+        self._comment_resource_pause_reason = str(reason or "")
+        self._comment_read_next_retry_at = (
+            self._comment_resource_paused_until)
         try:
-            asked = int(limit_posts or 0)
-        except (TypeError, ValueError):
-            asked = 0
-        return max(1, min(max(scope, asked),
-                          self.COMMENT_SCAN_MAX_POSTS))
+            self.store.set_state(
+                "comments_resource_paused_until",
+                str(self._comment_resource_paused_until))
+            self.store.set_state(
+                "comments_resource_pause_reason",
+                self._comment_resource_pause_reason)
+        except Exception:  # noqa: BLE001 - pausa em memória já vale
+            pass
+        self.note(
+            "Leitura de comentários pausada por proteção do "
+            f"computador: {reason}. As DMs continuam normais; "
+            "retome na aba Comentários quando quiser.")
+
+    def resume_comment_reading(self):
+        """Botão dela: retoma comentários após pausa de proteção."""
+        self._comment_resource_paused_until = 0.0
+        self._comment_resource_pause_reason = ""
+        self._comment_read_failures = 0
+        self._comment_read_error = ""
+        self._comment_read_next_retry_at = 0.0
+        try:
+            self.store.set_state("comments_resource_paused_until", "0")
+            self.store.set_state("comments_resource_pause_reason", "")
+        except Exception:  # noqa: BLE001
+            pass
+        self.note("Leitura de comentários retomada no painel")
+        return self.request_comment_refresh(force=True)
 
     def request_comment_refresh(self, limit_posts=None, force=False):
-        """Pede leitura em segundo plano e devolve o estado na hora.
+        """Pede conferência leve das notificações, sem varrer vídeos.
 
-        Abrir a aba nunca espera o TikTok: ela mostra os comentários
-        já registrados e o progresso enquanto a leitura conclui em
-        rodadas. force=True (botão Atualizar) fura a espera de nova
-        tentativa e o respiro de 60s; se já está lendo, agenda uma
-        varredura nova logo depois desta, sem reiniciar do zero nem
-        perder o que já achou.
+        Abrir a aba nunca espera o TikTok. force=True é o botão
+        dela (Atualizar/Retomar): fura espera e pausa de proteção.
+        Sem force, pausa de proteção é respeitada.
         """
         if not self.robot_enabled():
             return self.comment_read_status()
         now = time.time()
+        if force:
+            self._comment_resource_paused_until = 0.0
+            self._comment_resource_pause_reason = ""
+            self._comment_read_next_retry_at = 0.0
+        elif now < self._comment_resource_paused_until:
+            return self.comment_read_status()
         thread = self._comment_read_thread
         if thread is not None and thread.is_alive():
             if force:
                 self._comment_force_pending = True
             return self.comment_read_status()
-        if force:
-            self._comment_read_next_retry_at = 0.0
-        elif now < self._comment_read_next_retry_at:
+        if not force and now < self._comment_read_next_retry_at:
             return self.comment_read_status()
-        elif self._comment_read_last_ok_at \
-                and now - self._comment_read_last_ok_at < 60:
+        if not force and self._comment_read_last_ok_at \
+                and now - self._comment_read_last_ok_at < 600:
             return self.comment_read_status()
         self._comment_read_thread = threading.Thread(
             target=self._comment_refresh_worker,
-            kwargs={"limit_posts": limit_posts},
+            kwargs={"force": bool(force)},
             name="comentarios-leitura", daemon=True)
         self._comment_read_thread.start()
         return self.comment_read_status()
 
-    def _comment_refresh_worker(self, limit_posts=None):
+    def _comment_refresh_worker(self, force=False):
         while True:
             self.refresh_comments_now(
-                limit_posts=limit_posts, include_notifications=True)
+                include_notifications=True, force=force)
             if not self._comment_force_pending or self._stop.is_set():
                 return
             self._comment_force_pending = False
+            force = True
             self._comment_read_next_retry_at = 0.0
 
     def wait_comment_refresh(self, timeout=10):
@@ -2846,35 +2913,43 @@ class BridgeService:
 
     def _comment_read_failed(self, message):
         self._comment_read_failures += 1
-        wait = min(30 * (2 ** min(self._comment_read_failures - 1, 3)),
-                   300)
+        # Falha repetida espaça muito e, na terceira, pausa sozinho
+        # por proteção. DM não entra nesta pausa.
+        wait = min(300 * (2 ** min(self._comment_read_failures - 1, 3)),
+                   3600)
         self._comment_read_error = message
         self._comment_read_next_retry_at = time.time() + wait
-        self.note(f"{message}; tento de novo sozinho em {wait}s")
+        if self._comment_read_failures >= 3:
+            self._comment_resource_pause(
+                "a leitura de comentários falhou várias vezes "
+                "seguidas", seconds=max(
+                    wait, self.COMMENT_RESOURCE_PAUSE_SECONDS))
+        else:
+            self.note(f"{message}; tento de novo sozinho em {wait}s")
 
     def refresh_comments_now(self, limit_posts=None,
-                             include_notifications=True):
-        """Varredura ampla de comentários, em rodadas, com progresso.
+                             include_notifications=True, force=False):
+        """Só notificações/aba de comentários. Nunca varre vídeos.
 
-        Ordem: notificações de comentário primeiro (descobrem
-        comentário recente em qualquer vídeo, inclusive antigo),
-        depois até COMMENT_SCAN_MAX_POSTS vídeos recentes. Processa
-        em rodadas de COMMENT_SCAN_BATCH, registrando na hora e
-        atualizando o progresso visível a cada vídeo; DM/envio
-        passa na frente entre um vídeo e outro. Vídeo que falha
-        entra numa rodada de repetição; persistindo, o erro por
-        vídeo fica visível e nova tentativa é agendada. Nada zera
-        o banquinho.
+        Uma varredura pesada por vez no processo inteiro. Registra
+        no máximo COMMENT_NOTIFICATION_COUNT notificações por
+        rodada; backlog antigo só pelo que a notificação trouxer.
         """
         if not self._comment_read_lock.acquire(blocking=False):
             return self.comment_read_status()
+        if not _HEAVY_SCAN_LOCK.acquire(blocking=False):
+            self._comment_read_lock.release()
+            status = self.comment_read_status()
+            status["waiting_heavy_scan"] = True
+            return status
         self._comment_reading = True
         started = time.time()
         period = self.caixinha_settings().get(
             "comment_auto_period_days")
         progress = {
             "started_at": started, "finished_at": None,
-            "period_days": period, "phase": "começando",
+            "period_days": period,
+            "phase": "olhando as notificações de comentário",
             "videos_total": 0, "videos_done": 0, "videos_failed": 0,
             "videos_skipped_no_comments": 0, "comments_found": 0,
             "notifications_found": 0, "notifications_without_post": 0,
@@ -2889,6 +2964,28 @@ class BridgeService:
                 progress["finished_at"] = time.time()
                 self._save_comment_progress()
                 return self.comment_read_status()
+            if not force and time.time() < \
+                    self._comment_resource_paused_until:
+                progress["phase"] = "pausado por proteção do computador"
+                progress["finished_at"] = time.time()
+                self._save_comment_progress()
+                return self.comment_read_status()
+            # Backlog já suficiente: não acumular mais leitura até
+            # ela responder/dispensar. Notificação nova continua
+            # guardada no TikTok para a próxima conferência.
+            try:
+                backlog = len(self.store.comment_backlog(
+                    limit=self.COMMENT_BACKLOG_PAUSE_AT + 1,
+                    period_days=period))
+            except Exception:  # noqa: BLE001
+                backlog = 0
+            if backlog >= self.COMMENT_BACKLOG_PAUSE_AT and not force:
+                progress["phase"] = (
+                    "pausado: já há comentários aguardando suficientes")
+                progress["finished_at"] = time.time()
+                self._comment_read_next_retry_at = time.time() + 1800
+                self._save_comment_progress()
+                return self.comment_read_status()
             self._comment_auto_round_left = self._comment_auto_round_limit
             self._ensure_comment_frontier()
             if not self.guard.allow_query():
@@ -2898,320 +2995,117 @@ class BridgeService:
                     "pedir)")
                 progress["phase"] = "sessão precisa de atenção"
                 progress["finished_at"] = time.time()
-                self._comment_read_next_retry_at = time.time() + 60
+                self._comment_read_next_retry_at = time.time() + 900
                 self._save_comment_progress()
                 return self.comment_read_status()
             now = time.monotonic()
             if now < self._scan_pause_until or now < self._scan_backoff_until:
-                if not self._scan_pause_logged:
-                    self._scan_pause_logged = True
-                    self.guard.log_outbound(
-                        "varredura_adiada",
-                        espera_s=int(max(self._scan_pause_until,
-                                         self._scan_backoff_until) - now))
                 wait = max(self._scan_pause_until,
                            self._scan_backoff_until) - now
                 self._comment_read_error = (
                     "leitura de comentários aguardando a vez para não "
                     "atrapalhar as DMs")
                 self._comment_read_next_retry_at = time.time() + max(
-                    5, wait)
+                    60, wait)
                 progress["phase"] = "aguardando a vez (DM primeiro)"
                 progress["finished_at"] = time.time()
                 self._save_comment_progress()
                 return self.comment_read_status()
-
-            pending = []       # (post_id, url, caption)
-            seen_posts = set()
-            notices_seen = []
-            post_comment_counts = {}
-            errors = []
-            videos_ok = 0
-            listing_ok = False
-            posts_listed = 0
-
-            def queue_post(post_id, url=None, caption=""):
-                key = str(post_id or "")
-                if key and key not in seen_posts:
-                    seen_posts.add(key)
-                    pending.append((post_id, url, caption or ""))
-                    progress["videos_total"] = len(seen_posts)
+            if not include_notifications:
+                progress["phase"] = "nada para ler sem notificações"
+                progress["finished_at"] = time.time()
+                self._save_comment_progress()
+                return self.comment_read_status()
+            if not self._wait_scan_turn("notificacoes"):
+                progress["phase"] = "parado"
+                progress["finished_at"] = time.time()
+                self._save_comment_progress()
+                return self.comment_read_status()
+            try:
+                notices = self.tiktok.notifications(
+                    kind="comment",
+                    count=self.COMMENT_NOTIFICATION_COUNT)
+            except Exception as exc:  # noqa: BLE001
+                if str(getattr(exc, "code", "") or "") == "rate_limited" \
+                        or getattr(exc, "status", 0) == 429:
+                    self._scan_backoff_until = (
+                        time.monotonic() + self._rate_limit_backoff)
+                    self.guard.log_outbound(
+                        "rate_limit_backoff", process="ponte-poll",
+                        espera_s=self._rate_limit_backoff)
+                    self._rate_limit_backoff = min(
+                        self._rate_limit_backoff * 2,
+                        RATE_LIMIT_BACKOFF_MAX_SECONDS)
+                    progress["phase"] = "TikTok pediu ritmo menor"
+                    progress["finished_at"] = time.time()
                     self._save_comment_progress()
-                    return True
-                return False
-
-            # 1) Notificações: comentário recente em qualquer vídeo.
-            if include_notifications and self._wait_scan_turn(
-                    "notificacoes"):
-                progress["phase"] = "lendo notificações de comentário"
+                    self._comment_read_failed(
+                        "o TikTok pediu ritmo menor nos comentários")
+                    return self.comment_read_status()
+                if self._guard_logged_out(
+                        exc, "ponte-poll", suspect=True):
+                    self._comment_read_error = (
+                        "a sessão do robô caiu; leitura de "
+                        "comentários parada até entrar de novo "
+                        "pelo QR")
+                    progress["phase"] = "sessão caiu"
+                    progress["finished_at"] = time.time()
+                    self._save_comment_progress()
+                    return self.comment_read_status()
+                progress["phase"] = "terminou com erro"
+                progress["finished_at"] = time.time()
                 self._save_comment_progress()
-                try:
-                    notices = self.tiktok.notifications(
-                        kind="comment",
-                        count=self.COMMENT_NOTIFICATION_COUNT)
-                except Exception as exc:  # noqa: BLE001
-                    if str(getattr(exc, "code", "") or "") == "rate_limited" \
-                            or getattr(exc, "status", 0) == 429:
-                        self._scan_backoff_until = (
-                            time.monotonic() + self._rate_limit_backoff)
-                        self._scan_pause_logged = False
-                        self.guard.log_outbound(
-                            "rate_limit_backoff", process="ponte-poll",
-                            espera_s=self._rate_limit_backoff)
-                        self._rate_limit_backoff = min(
-                            self._rate_limit_backoff * 2,
-                            RATE_LIMIT_BACKOFF_MAX_SECONDS)
-                        progress["phase"] = "TikTok pediu ritmo menor"
-                        progress["finished_at"] = time.time()
-                        self._save_comment_progress()
-                        self._comment_read_failed(
-                            "o TikTok pediu ritmo menor nos comentários")
-                        return self.comment_read_status()
-                    if self._guard_logged_out(
-                            exc, "ponte-poll", suspect=True):
-                        self._comment_read_error = (
-                            "a sessão do robô caiu; leitura de "
-                            "comentários parada até entrar de novo "
-                            "pelo QR")
-                        progress["phase"] = "sessão caiu"
-                        progress["finished_at"] = time.time()
-                        self._save_comment_progress()
-                        return self.comment_read_status()
-                    errors.append(
-                        "não consegui ler as notificações de "
-                        f"comentário: {self._friendly_error(exc)}")
-                else:
-                    if isinstance(notices, list):
-                        listing_ok = True
-                        self._rate_limit_backoff = (
-                            RATE_LIMIT_BACKOFF_START_SECONDS)
-                        self.guard.mark_authenticated_read(
-                            process="ponte-poll")
-                        for notice in notices:
-                            if not isinstance(notice, dict):
-                                continue
-                            notices_seen.append(notice)
-                            progress["notifications_found"] += 1
-                            # Campo real do TikSocket (Notice):
-                            # post_id; aceita variações por segurança.
-                            post_id = self._comment_field(
-                                notice, "post_id", "aweme_id",
-                                "video_id", "item_id")
-                            if not queue_post(post_id):
-                                if not post_id:
-                                    progress[
-                                        "notifications_without_post"] += 1
-                        self._save_comment_progress()
-
-            # 2) Vídeos recentes em quantidade de verdade.
-            username = self._my_username or self._fetch_my_username()
-            if username and self._wait_scan_turn("videos"):
-                progress["phase"] = "listando seus vídeos"
-                self._save_comment_progress()
-                try:
-                    posts = self.tiktok.user_posts(
-                        username,
-                        limit=self._comment_scan_post_limit(limit_posts))
-                except Exception as exc:  # noqa: BLE001
-                    if self._guard_logged_out(
-                            exc, "ponte-poll", suspect=True):
-                        self._comment_read_error = (
-                            "a sessão do robô caiu; leitura de "
-                            "comentários parada até entrar de novo "
-                            "pelo QR")
-                        progress["phase"] = "sessão caiu"
-                        progress["finished_at"] = time.time()
-                        self._save_comment_progress()
-                        return self.comment_read_status()
-                    errors.append(
-                        "não consegui listar seus vídeos recentes: "
-                        f"{self._friendly_error(exc)}")
-                else:
-                    if isinstance(posts, dict):
-                        posts = (posts.get("posts")
-                                 or posts.get("items") or [])
-                    if isinstance(posts, list):
-                        listing_ok = True
-                        posts_listed = len(posts)
-                        for post in posts:
-                            if not isinstance(post, dict):
-                                continue
-                            post_id = self._comment_field(
-                                post, "id", "post_id", "aweme_id",
-                                "video_id")
-                            if not post_id or post_id in seen_posts:
-                                continue
-                            # Vídeo sem nenhum comentário (contagem
-                            # real do TikSocket) não precisa abrir:
-                            # poupa tempo para chegar nos antigos
-                            # que têm comentário esperando.
-                            count = post.get("comments")
-                            if isinstance(count, (int, float)) \
-                                    and count <= 0:
-                                seen_posts.add(post_id)
-                                progress[
-                                    "videos_skipped_no_comments"] += 1
-                                continue
-                            queue_post(
-                                post_id,
-                                self._comment_field(
-                                    post, "url", "share_url", "web_url")
-                                or None,
-                                self._comment_field(
-                                    post, "caption", "description",
-                                    "desc", "title"))
-                        progress["videos_total"] = len(pending)
-                        self._save_comment_progress()
-            elif not username:
-                errors.append(
-                    "não descobri seu usuário do TikTok para ler os "
-                    "comentários (sessão pode não estar conectada)")
-
-            # 3) Rodadas de vídeos, registrando e mostrando progresso.
-            progress["phase"] = "lendo comentários vídeo por vídeo"
-            self._save_comment_progress()
-            queue = list(pending)
-            pending = list(queue)
-            for round_no in range(2):
-                if not queue or self._stop.is_set():
+                self._comment_read_failed(
+                    "não consegui ler as notificações de "
+                    f"comentário: {self._friendly_error(exc)}")
+                return self.comment_read_status()
+            if not isinstance(notices, list):
+                notices = []
+            # Teto duro mesmo se o TikSocket devolver mais.
+            notices = [n for n in notices
+                       if isinstance(n, dict)
+                       ][:self.COMMENT_NOTIFICATION_COUNT]
+            self._rate_limit_backoff = RATE_LIMIT_BACKOFF_START_SECONDS
+            self.guard.mark_authenticated_read(process="ponte-poll")
+            progress["notifications_found"] = len(notices)
+            for notice in notices:
+                if self._stop.is_set() or self._sends_active > 0:
                     break
-                failed = []
-                for index, (post_id, post_url, caption) in enumerate(queue):
-                    if self._stop.is_set():
-                        failed.extend(queue[index:])
-                        break
-                    if index and index % self.COMMENT_SCAN_BATCH == 0:
-                        # Respiro entre rodadas: DM/envio na frente.
-                        self._stop.wait(
-                            self._comment_batch_pause_seconds)
-                    if not self.guard.allow_query() \
-                            or not self._wait_scan_turn("comentarios"):
-                        failed.append((post_id, post_url, caption))
-                        continue
-                    try:
-                        comments = self.tiktok.post_comments(
-                            post_id, limit=50)
-                    except Exception as exc:  # noqa: BLE001
-                        if self._guard_logged_out(
-                                exc, "ponte-poll", suspect=True):
-                            self._comment_read_error = (
-                                "a sessão do robô caiu; leitura de "
-                                "comentários parada até entrar de novo "
-                                "pelo QR")
-                            progress["phase"] = "sessão caiu"
-                            progress["finished_at"] = time.time()
-                            self._save_comment_progress()
-                            return self.comment_read_status()
-                        failed.append((post_id, post_url, caption))
-                        if round_no == 1:
-                            label = (caption or str(post_id))[:60]
-                            progress["video_errors"] = (
-                                progress["video_errors"] + [
-                                    f"vídeo “{label}”: "
-                                    f"{self._friendly_error(exc)}"])[-5:]
-                            self._save_comment_progress()
-                        continue
-                    if isinstance(comments, dict):
-                        comments = (comments.get("comments")
-                                    or comments.get("items") or [])
-                    if not isinstance(comments, list):
-                        failed.append((post_id, post_url, caption))
-                        continue
-                    videos_ok += 1
-                    progress["videos_done"] = videos_ok
-                    post_comment_counts[str(post_id)] = len([
-                        c for c in comments if isinstance(c, dict)])
-                    for comment in comments:
-                        if isinstance(comment, dict):
-                            progress["comments_found"] += 1
-                        self.handle_comment(
-                            comment, post_id, post_url,
-                            caption=caption)
-                    self._save_comment_progress()
-                pending = failed
-                if round_no == 0:
-                    queue = failed
-                    if queue and not self._stop.is_set():
-                        progress["phase"] = (
-                            "repetindo os vídeos que falharam")
-                        self._save_comment_progress()
-                        self._stop.wait(
-                            self._comment_retry_pause_seconds)
-            # post/comments voltando vazio (diagnóstico real dela):
-            # a notificação de comentário vira o caminho principal
-            # de descoberta. Comentário que só veio na notificação
-            # é registrado aguardando com autor/texto/data reais —
-            # nunca inventado: sem texto/autor, não registra.
-            for notice in notices_seen:
                 post_id = self._comment_field(
                     notice, "post_id", "aweme_id", "video_id", "item_id")
-                if post_id and post_comment_counts.get(
-                        str(post_id), 0) > 0:
+                if not post_id:
+                    progress["notifications_without_post"] += 1
                     continue
                 if self._register_comment_from_notice(notice):
                     progress["comments_from_notifications"] += 1
                     progress["comments_found"] += 1
-            if progress["comments_from_notifications"]:
-                self.note(
-                    "Comentários descobertos pelas notificações: "
-                    f"{progress['comments_from_notifications']} "
-                    "registrado(s) aguardando (a leitura do vídeo "
-                    "voltou vazia)")
-                self._save_comment_progress()
-            progress["videos_failed"] = len(pending)
             progress["finished_at"] = time.time()
-
-            if videos_ok or (listing_ok and not pending):
-                self._comment_read_last_ok_at = time.time()
-                if not self._comments_bootstrapped:
-                    self._comments_bootstrapped = True
-                    self.store.set_state("comments_bootstrapped", "1")
-                    counts = self.store.comment_inbox_counts(
-                        period_days=period)
-                    self.note(
-                        "Primeira varredura de comentários concluída: "
-                        f"{counts.get('aguardando', 0)} aguardando "
-                        f"resposta, {counts.get('antigos', 0)} antigos "
-                        "ignorados")
-            # Zero silencioso nunca: se o TikTok não devolveu vídeo
-            # nem notificação, isso é resultado visível com causa.
-            if listing_ok and not posts_listed \
-                    and not progress["notifications_found"] \
-                    and not errors:
-                errors.append(
-                    "o TikTok não devolveu nenhum vídeo nem "
-                    "notificação de comentário desta conta agora "
-                    "(confira se o robô está logado na conta certa)")
-            if errors or pending:
-                detail = errors[0] if errors else (
-                    "não consegui ler os comentários de "
-                    f"{len(pending)} vídeo(s) agora"
-                    + (f" ({progress['video_errors'][0]})"
-                       if progress["video_errors"] else ""))
-                if videos_ok:
-                    detail += (
-                        f" — mas {videos_ok} vídeo(s) já foram lidos, "
-                        f"{progress['comments_found']} comentário(s) "
-                        "achados e os registrados continuam aqui")
-                progress["phase"] = "terminou com erro"
+            self._comment_read_last_ok_at = time.time()
+            if not self._comments_bootstrapped:
+                self._comments_bootstrapped = True
+                self.store.set_state("comments_bootstrapped", "1")
+            duration = time.time() - started
+            if duration > self.COMMENT_SLOW_SCAN_SECONDS:
+                progress["phase"] = "leitura concluída, mas demorou"
                 self._save_comment_progress()
-                self._comment_read_failed(detail)
-            else:
-                progress["phase"] = "leitura concluída"
-                self._save_comment_progress()
-                self._comment_read_error = ""
-                self._comment_read_failures = 0
-                self._comment_read_next_retry_at = 0.0
-                self.note(
-                    "Leitura de comentários concluída: "
-                    f"{videos_ok} vídeo(s) conferidos, "
-                    f"{progress['comments_found']} comentário(s) "
-                    f"achados, {progress['notifications_found']} "
-                    "notificação(ões)")
+                self._comment_read_failed(
+                    "a leitura de comentários demorou demais")
+                return self.comment_read_status()
+            progress["phase"] = "leitura concluída"
+            self._save_comment_progress()
+            self._comment_read_error = ""
+            self._comment_read_failures = 0
+            self._comment_read_next_retry_at = 0.0
+            self.note(
+                "Comentários conferidos pelas notificações: "
+                f"{progress['notifications_found']} notificação(ões), "
+                f"{progress['comments_found']} comentário(s) novos "
+                "registrados; nenhum vídeo foi varrido")
             return self.comment_read_status()
         finally:
             self._comment_reading = False
             self._save_comment_progress()
+            _HEAVY_SCAN_LOCK.release()
             self._comment_read_lock.release()
 
     def _register_comment_from_notice(self, notice):
@@ -3272,32 +3166,9 @@ class BridgeService:
 
     def _deliver_post_comments(self, post_id, post_url, seen_posts,
                                caption=""):
-        # Compatibilidade: leitura de um vídeo registrando na hora.
-        post_key = str(post_id)
-        if post_key in seen_posts:
-            return False
-        seen_posts.add(post_key)
-        if not self.guard.allow_query():
-            return False
-        if not self._wait_scan_turn("comentarios"):
-            return False
-        try:
-            comments = self.tiktok.post_comments(post_id, limit=50)
-        except Exception as exc:  # noqa: BLE001
-            if self._guard_logged_out(exc, "ponte-poll", suspect=True):
-                return False
-            self.note(
-                "Não consegui ler os comentários do vídeo "
-                f"{post_id}: {self._friendly_error(exc)}")
-            return False
-        if isinstance(comments, dict):
-            comments = comments.get("comments") or comments.get("items") or []
-        if not isinstance(comments, list):
-            return False
-        for comment in comments:
-            self.handle_comment(comment, post_id, post_url,
-                                caption=caption)
-        return True
+        # Não varrer vídeos (correção dela, 2026-12-31). Comentário
+        # só pelas notificações/aba de comentários do TikTok.
+        return False
 
     def _is_blocked(self, text):
         lowered = text.lower()
@@ -3842,6 +3713,9 @@ class BridgeService:
                     self.guard.log_outbound("webhook_duplicado_ignorado", message_id=message_id)
                     return
                 self._outbound_seen.add(message_id)
+                if len(self._outbound_seen) > 1000:
+                    self._outbound_seen = set(
+                        list(self._outbound_seen)[-500:])
         # Anti-replay persistente: mesmo webhook depois de reiniciar a
         # ponte não reenvia a mesma bolha (era só memória). Só reserva
         # quando vai enviar de verdade, abaixo.
@@ -4157,6 +4031,14 @@ class BridgeService:
         return bool(getattr(self.config, "seen_watch_enabled", True))
 
     def check_seen_once(self, limit=None):
+        if not _HEAVY_SCAN_LOCK.acquire(blocking=False):
+            return 0
+        try:
+            return self._check_seen_once(limit=limit)
+        finally:
+            _HEAVY_SCAN_LOCK.release()
+
+    def _check_seen_once(self, limit=None):
         """Vigia leve do visto silencioso, uma rodada.
 
         Só conversa com saída aguardando visto e SEM não-lidas
@@ -4170,8 +4052,13 @@ class BridgeService:
             return 0
         if not self.guard.allow_query() or self._sends_active > 0:
             return 0
-        limit = self._seen_watch_limit if limit is None else limit
-        pending_chats = self.store.pending_outbound_read_chats(limit=20)
+        limit = max(1, min(int(
+            self._seen_watch_limit if limit is None else limit), 1))
+        pending_chats = self.store.pending_outbound_read_chats(limit=5)
+        now_prune = time.monotonic()
+        self._seen_checked_until = {
+            k: v for k, v in self._seen_checked_until.items()
+            if v > now_prune}
         if not pending_chats:
             return 0
         now = time.monotonic()

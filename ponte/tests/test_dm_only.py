@@ -47,13 +47,14 @@ class TestDmOnly(unittest.TestCase):
             comment_auto_keywords="kit, quero",
             comment_auto_text="Oi! Me chama no WhatsApp.")
         service._my_username = "gleicy.cnh"
-        tiktok.notifications.return_value = []
-        tiktok.user_posts.return_value = [{"id": "123", "url": ""}]
-        tiktok.post_comments.return_value = [
-            {"id": "c1", "author": "maria", "text": "quero o kit"}]
+        tiktok.notifications.return_value = [
+            {"id": "n1", "comment_id": "c1", "post_id": "123",
+             "users": ["maria"], "text": "quero o kit"}]
         service.poll_comments()
-        tiktok.notifications.assert_called_once()
-        tiktok.post_comments.assert_called_once()
+        tiktok.notifications.assert_called_once_with(
+            kind="comment", count=20)
+        tiktok.user_posts.assert_not_called()
+        tiktok.post_comments.assert_not_called()
         tiktok.reply_comment.assert_not_called()
         record = service.store.get_comment_inbox("c1")
         self.assertEqual(record["state"], "aguardando")
@@ -107,8 +108,9 @@ class TestDmOnly(unittest.TestCase):
         tiktok.user_posts.return_value = []
         service._my_username = "gleicy.cnh"
         service.poll_comments()
-        tiktok.notifications.assert_called_once_with(kind="comment", count=50)
-        tiktok.user_posts.assert_called_once_with("gleicy.cnh", limit=100)
+        tiktok.notifications.assert_called_once_with(kind="comment", count=20)
+        tiktok.user_posts.assert_not_called()
+        tiktok.post_comments.assert_not_called()
 
 
 if __name__ == "__main__":

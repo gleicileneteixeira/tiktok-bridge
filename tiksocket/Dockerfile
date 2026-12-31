@@ -35,6 +35,7 @@ RUN apt-get update \
     && git apply /tmp/patches/0008-solicitacoes-mensagem-ptbr.patch \
     && git apply /tmp/patches/0009-visto-escrito.patch \
     && git apply /tmp/patches/0010-refresh-inbox-e-notificacao-comentario.patch \
+    && git apply /tmp/patches/0011-fecha-aba-video-memoria.patch \
     && pip install --no-cache-dir /tmp/tiksocket \
     && playwright install chromium \
     && rm -rf /tmp/tiksocket /tmp/patches

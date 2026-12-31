@@ -60,26 +60,27 @@ class TestSolicitacoes(unittest.TestCase):
 
     def test_aceita_paradas_em_rodadas_e_entrega_sem_duplicar(self):
         service, tiktok, chatwoot = _service()
-        backlog = [_req(i) for i in range(25)]
+        backlog = [_req(i) for i in range(9)]
         tiktok.message_requests.side_effect = [
-            backlog[:], backlog[10:], backlog[20:], []]
+            backlog[:], backlog[3:], backlog[6:], []]
         tiktok.chats.return_value = []
         tiktok.messages.side_effect = lambda chat_id: [{
             "id": f"m-{chat_id}", "kind": "text", "text": "quero",
             "from_me": False, "at": time.time() - 60}]
-        self.assertEqual(service.accept_message_requests_once(), 10)
-        self.assertEqual(service.accept_message_requests_once(), 10)
-        self.assertEqual(service.accept_message_requests_once(), 5)
-        self.assertEqual(tiktok.accept_request.call_count, 25)
+        # Proteção de memória: no máximo 3 por rodada.
+        self.assertEqual(service.accept_message_requests_once(), 3)
+        self.assertEqual(service.accept_message_requests_once(), 3)
+        self.assertEqual(service.accept_message_requests_once(), 3)
+        self.assertEqual(tiktok.accept_request.call_count, 9)
         # cada DM caiu uma vez no ATTO, com nome da pessoa
-        self.assertEqual(chatwoot.create_message.call_count, 25)
+        self.assertEqual(chatwoot.create_message.call_count, 9)
         names = [c[0][1] for c in chatwoot.ensure_contact.call_args_list]
         self.assertIn("Pessoa 0", names)
         events = [e["event"] for e in service.guard.events]
         self.assertIn("solicitacao_aceita", events)
         # rodada vazia não aceita nem entrega de novo
         self.assertEqual(service.accept_message_requests_once(), 0)
-        self.assertEqual(chatwoot.create_message.call_count, 25)
+        self.assertEqual(chatwoot.create_message.call_count, 9)
 
     def test_ja_entregue_nao_duplica(self):
         service, tiktok, chatwoot = _service()

@@ -468,6 +468,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/caixinha/comentarios-automacao":
                     self._handle_caixinha_comment_automation()
                     return
+                if parsed.path == "/caixinha/comentarios-retomar":
+                    self._handle_caixinha_comment_resume()
+                    return
                 self._send_json(404, {"error": "not_found"})
 
             # -- página de status ----------------------------------------
@@ -1139,6 +1142,20 @@ class BridgeHTTPServer:
                         if enabled else
                         "Respostas automáticas de comentários "
                         "desligadas; a aba continua mostrando chegando")
+                self._redirect("/caixinha?" + urlencode(back))
+
+            def _handle_caixinha_comment_resume(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                self._read_body()
+                conta = (parse_qs(urlparse(self.path).query)
+                         .get("conta") or [None])[0]
+                back = {"aba": "comentarios", "filtro": "todos",
+                        "aviso": "Leitura de comentários retomada; "
+                                 "só notificações, sem varrer vídeos"}
+                if conta:
+                    back["conta"] = conta
+                service.resume_comment_reading()
                 self._redirect("/caixinha?" + urlencode(back))
 
             # -- cadastro da caixa (endpoint do Chatwoot) ----------------

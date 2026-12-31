@@ -171,7 +171,13 @@ class Config:
         self.comments_enabled = str(
             values.get("COMMENTS_ENABLED", "false")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")
-        self.comment_poll_seconds = max(600, int(values.get("COMMENT_POLL_SECONDS", "900") or 900))
+        # Modo leve é o padrão (PC esquentando, 2026-12-31): DM é
+        # prioridade; comentários/visto/solicitações em fundo ficam
+        # pausados até ela ligar as leituras pesadas no painel.
+        self.light_mode = str(
+            values.get("BRIDGE_LIGHT_MODE", "true") or "true"
+        ).strip().lower() not in ("0", "false", "no", "nao", "não", "off")
+        self.comment_poll_seconds = max(3600, int(values.get("COMMENT_POLL_SECONDS", "3600") or 3600))
         self.comment_atto_filter = normalize_comment_atto_filter(
             values.get("COMMENT_ATTO_FILTER", ""))
         # Responder com IA: só sugestão para ela aprovar/editar.
@@ -270,22 +276,20 @@ class Config:
             values.get("COMMENT_LIKE_ENABLED", "") or "").strip().lower()
         self.comment_like_enabled = _like_raw not in (
             "0", "false", "no", "nao", "não", "off")
-        # Aceitar automaticamente as solicitações de mensagem para a
-        # DM cair no ATTO (pedido dela, 2026-12-28; havia 115 paradas).
-        # Nasce ligado; ela desliga em Fluxo/Automação. Aviso: aceitar
-        # todas também deixa spam entrar.
+        # Aceitar solicitações: no modo leve nasce desligado em
+        # fundo; a escolha dela no painel + leituras pesadas ligadas
+        # é que vale. Aviso: aceitar todas também deixa spam entrar.
         _accept_raw = str(
             values.get("ACCEPT_MESSAGE_REQUESTS", "") or "").strip().lower()
-        self.accept_message_requests = _accept_raw not in (
-            "0", "false", "no", "nao", "não", "off")
-        # Visto silencioso: vigia leve que confere o "Visto" escrito
-        # na conversa mesmo sem a pessoa responder. Nasce ligada;
-        # desligar aqui para só a vigia (a carona nas leituras que já
-        # acontecem e o visto por resposta continuam).
+        self.accept_message_requests = _accept_raw in (
+            "1", "true", "yes", "sim", "on")
+        # Visto silencioso em fundo: nasce desligado no modo leve
+        # (a carona nas leituras que já acontecem e o visto por
+        # resposta continuam sem custo extra).
         _seen_raw = str(
             values.get("SEEN_WATCH_ENABLED", "") or "").strip().lower()
-        self.seen_watch_enabled = _seen_raw not in (
-            "0", "false", "no", "nao", "não", "off")
+        self.seen_watch_enabled = _seen_raw in (
+            "1", "true", "yes", "sim", "on")
         # Gatilhos da automática (DM e comentários) + tempo/filtros.
         # Padrões preservam o comportamento anterior: DM aciona em
         # qualquer mensagem, comentários por palavra contida, humano

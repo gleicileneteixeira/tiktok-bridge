@@ -728,6 +728,23 @@ def _robot_button_html(enabled, voltar):
     )
 
 
+def _light_mode_html(settings, voltar):
+    heavy = bool((settings or {}).get("heavy_reads_enabled"))
+    label = ("⏸ Pausar leituras pesadas" if heavy
+             else "▶ Ligar leituras pesadas")
+    state = ("ligadas e espaçadas" if heavy else "pausadas em fundo")
+    return (
+        "<div class='banner ok'><strong>Modo leve</strong> para não "
+        "esquentar o computador: DM é prioridade; comentários, visto "
+        f"e solicitações estão <strong>{state}</strong>. Limite do "
+        "robô após recriar uma vez: <strong>0,75 CPU / 1,5 GB</strong>. "
+        "<form class='robot-form' method='post' "
+        "action='/leituras-pesadas' style='display:inline'>"
+        f"<input type='hidden' name='enabled' value='{0 if heavy else 1}'>"
+        f"<input type='hidden' name='voltar' value='{_esc(voltar)}'>"
+        f"<button type='submit'>{label}</button></form></div>")
+
+
 def _update_button_html(voltar, status=None):
     """Botão Atualizar versão: busca imagem nova e atualiza local.
 
@@ -1847,6 +1864,9 @@ def _render_comments_page(params, ui=None, service=None):
         parts.append(f"<div class='banner err'>{_esc(erro)}</div>")
     if comments_error:
         parts.append(f"<div class='banner err'>{_esc(comments_error)}</div>")
+    if service is not None:
+        parts.append(_light_mode_html(
+            service.caixinha_settings(), "/comentarios"))
     parts.append("<div class='card'>")
     if service is not None:
         parts.append(_comment_inbox_html(
@@ -2016,10 +2036,9 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "<strong>um robô só logado por conta</strong>, senão um derruba "
          "o outro.</p>"),
         ("sem-aba", "Funciona com a aba fechada",
-         "<p>Sim: um vigia de fundo confere as DMs a cada 60 segundos, "
-         "sem depender de aba aberta nem de atualizar o navegador. "
-         "60 segundos é o tempo máximo de espera; mensagem que chega "
-         "pelo aviso instantâneo entra na hora. O computador precisa "
+         "<p>Sim: no modo leve, um vigia de fundo confere as DMs a "
+         "cada 5 minutos, sem depender de aba aberta. Mensagem que "
+         "chega pelo aviso instantâneo entra na hora. O computador precisa "
          "estar ligado: desligou o computador, o robô pausa até ligar "
          "de novo.</p>"),
         ("automatica", "Mensagem automática (fluxos)",
@@ -2050,9 +2069,11 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "<code>{usuario}</code> vira o @ da pessoa. Ligar e salvar em "
          "Fluxo/Automação <strong>liga a varredura na hora</strong>; a "
          "primeira leitura só marca os comentários antigos como vistos "
-         "(não responde comentário velho) e depois confere a página "
-         "de comentários do TikTok Studio a cada 15 minutos, sem "
-         "varrer vídeos.</p>"
+         "(não responde comentário velho) e, com as leituras pesadas "
+         "ligadas no painel, confere a página de comentários do "
+         "TikTok Studio no máximo 1 vez por hora, sem varrer vídeos. "
+         "No modo leve padrão essa leitura em fundo fica pausada; "
+         "o botão Atualizar comentários faz uma leitura só.</p>"
          "<p>Você escolhe o jeito: <strong>responder no comentário</strong> "
          "ou <strong>enviar no DM e avisar no comentário</strong>. No "
          "segundo, ele abre o DM da pessoa pelo @, envia sua mensagem "
@@ -2290,6 +2311,8 @@ def render_caixinha_page(params, service=None, ui=None):
     if erro or login_error:
         parts.append(f"<div class='banner err'>{_esc(erro or login_error)}</div>")
     parts.append(_update_banner_html())
+    parts.append(_light_mode_html(
+        settings, f"/caixinha?aba={aba}{_conta_qs}"))
 
     if aba in ("fluxo", "configuracoes"):
         auto_text = _esc(settings.get("auto_message_display_text")

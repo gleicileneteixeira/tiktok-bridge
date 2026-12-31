@@ -18,7 +18,7 @@ from app.store import Store  # noqa: E402
 
 
 def _service(**overrides):
-    values = {
+    values = {"BRIDGE_LIGHT_MODE":"false","SEEN_WATCH_ENABLED":"true",
         "TIKSOCKET_TOKEN": "token-teste",
         "CHATWOOT_URL": "http://127.0.0.1:9",
         "CHATWOOT_INBOX_IDENTIFIER": "TESTE",

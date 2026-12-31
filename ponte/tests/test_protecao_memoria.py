@@ -46,7 +46,7 @@ class TestProtecaoMemoria(unittest.TestCase):
         self.addCleanup(self.service.stop)
 
     def test_tetos_e_poll_minimo(self):
-        self.assertEqual(self.service.config.comment_poll_seconds, 600)
+        self.assertEqual(self.service.config.comment_poll_seconds, 3600)
         self.assertEqual(BridgeService.COMMENT_SCAN_MAX_POSTS, 0)
         self.assertEqual(BridgeService.COMMENT_NOTIFICATION_COUNT, 20)
         self.assertEqual(self.service._comment_scan_post_limit(100), 0)
@@ -127,7 +127,7 @@ class TestProtecaoMemoria(unittest.TestCase):
             text = (ROOT / rel).read_text()
             self.assertIn("mem_limit: 1536m", text, rel)
             self.assertIn("mem_limit: 512m", text, rel)
-            self.assertIn("COMMENT_POLL_SECONDS:-900", text, rel)
+            self.assertIn("COMMENT_POLL_SECONDS:-3600", text, rel)
         patch = (ROOT / "tiksocket/patches/"
                  "0011-fecha-aba-video-memoria.patch").read_text()
         self.assertIn("close_tab", patch)

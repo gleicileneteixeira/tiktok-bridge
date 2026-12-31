@@ -8,7 +8,7 @@ from app.store import Store
 from app.tiksocket_client import TikSocketError
 
 def _service():
-    config = Config({"TIKSOCKET_TOKEN":"t","CHATWOOT_URL":"http://127.0.0.1:9",
+    config = Config({"BRIDGE_LIGHT_MODE":"false","ACCEPT_MESSAGE_REQUESTS":"true","SEEN_WATCH_ENABLED":"true","TIKSOCKET_TOKEN":"t","CHATWOOT_URL":"http://127.0.0.1:9",
         "CHATWOOT_INBOX_IDENTIFIER":"TESTE","CHATWOOT_WEBHOOK_SECRET":"s",
         "BRIDGE_DATA_DIR":tempfile.mkdtemp(),"COMMENT_POLL_SECONDS":"300","COMMENTS_ENABLED":"true"})
     tiktok, chatwoot = mock.MagicMock(), mock.MagicMock()

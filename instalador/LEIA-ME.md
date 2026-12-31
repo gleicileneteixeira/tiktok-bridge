@@ -187,12 +187,13 @@ Só depois disso dizemos que funcionou.
 
 ## Memória do computador
 
-Os contêineres locais têm limite de memória (robô/navegador
-escondido 1,5 GB, ponte 512 MB, túnel/atualizador menores) para o
-motor não consumir o PC inteiro. Comentário pelo TikTok Studio,
-a cada 15 minutos, uma varredura pesada por vez; se falhar ou
-demorar demais, a leitura de comentários pausa sozinha com aviso
-e botão **Retomar** na aba — as DMs continuam. Atualizar a imagem
-preserva `.env`, volumes e sessão; para os limites novos valerem
-numa instalação antiga, rode o `2-LIGAR.bat`/`docker compose up -d`
-uma vez com o compose novo.
+**Modo leve é o padrão:** DM é prioridade; comentários, visto e
+solicitações em fundo ficam pausados até ligar **Leituras pesadas**
+no painel (comentários no máximo 1 vez por hora pelo TikTok
+Studio, sem varrer vídeo). Limites locais: robô/navegador escondido
+**0,75 CPU e 1,5 GB**, ponte 512 MB, túnel/atualizador menores.
+Atualizar a imagem preserva `.env`, volumes e sessão; para os
+limites novos valerem numa instalação antiga, rode o
+`2-LIGAR.bat`/`docker compose up -d` uma vez com o compose novo.
+O início automático configurado por você continua valendo — ele
+liga sozinho, só que leve.

@@ -438,6 +438,9 @@ class BridgeHTTPServer:
                 if parsed.path == "/robo":
                     self._handle_robo()
                     return
+                if parsed.path == "/leituras-pesadas":
+                    self._handle_heavy_reads()
+                    return
                 if parsed.path == "/atualizar":
                     self._handle_atualizar()
                     return
@@ -528,6 +531,27 @@ class BridgeHTTPServer:
                 aviso = ("Robô ligado: retomando com a sessão guardada."
                          if enabled else
                          "Robô desligado: sessão guardada, nada foi apagado.")
+                sep = "&" if "?" in voltar else "?"
+                self._redirect(voltar + sep + urlencode({"aviso": aviso}))
+
+            def _handle_heavy_reads(self):
+                """POST /leituras-pesadas: modo leve do painel.
+
+                Pausar não desliga o robô nem as DMs: só para em
+                fundo comentários/visto/solicitações. Ligar retoma
+                espaçado (comentários 1x/hora).
+                """
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                enabled = (form.get("enabled") or [""])[0] == "1"
+                voltar = (form.get("voltar") or ["/"])[0]
+                if voltar != "/" and not voltar.startswith("/caixinha"):
+                    voltar = "/"
+                service.set_heavy_reads_enabled(enabled)
+                aviso = ("Leituras pesadas ligadas, bem espaçadas."
+                         if enabled else
+                         "Modo leve: leituras pesadas pausadas; DMs normais.")
                 sep = "&" if "?" in voltar else "?"
                 self._redirect(voltar + sep + urlencode({"aviso": aviso}))
 

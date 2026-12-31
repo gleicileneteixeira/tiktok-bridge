@@ -188,6 +188,11 @@ class TikSocketClient:
         """
         return self._request("POST", self._account_path("/session/reload"), {}, timeout=90)
 
+    def pause_session(self):
+        """Fecha listener/páginas escondidas sem logout nem apagar sessão."""
+        return self._request(
+            "POST", self._account_path("/session/pause"), {}, timeout=30)
+
     def me(self):
         # Prova viva: /me sem live=1 so devolve o perfil salvo em disco,
         # sem falar com o TikTok (dava "sessao viva" falsa apos logged_out).

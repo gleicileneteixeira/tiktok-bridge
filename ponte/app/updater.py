@@ -235,6 +235,9 @@ def recreate_payload(inspect, new_image):
         config.pop(key, None)
     host = copy.deepcopy(inspect.get("HostConfig") or {})
     host.pop("ContainerIDFile", None)
+    # Modo leve: atualizar não pode voltar ao limite antigo de CPU.
+    if host.get("NanoCpus"):
+        host["NanoCpus"] = min(int(host["NanoCpus"]), 750_000_000)
     endpoints = {}
     for net_name, net in ((inspect.get("NetworkSettings") or {})
                           .get("Networks") or {}).items():

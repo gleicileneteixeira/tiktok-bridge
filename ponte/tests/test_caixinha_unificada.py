@@ -114,11 +114,11 @@ class TestCaixinhaUnificada(unittest.TestCase):
                 "GET", "/caixinha/comentarios", headers={"Cookie": cookie})
             self.assertEqual(status, 200)
             self.assertIn("Automação desligada", body.decode())
-            # Aba Comentários sempre viva: notificações descobrem
-            # comentário recente em qualquer vídeo.
+            # Modo leve padrão: abrir a aba não lê em fundo nem
+            # esquenta o PC; só o botão manual/ligar pesadas lê.
             service.wait_comment_refresh(5)
-            tiktok.notifications.assert_called_with(
-                kind="comment", count=20)
+            tiktok.notifications.assert_not_called()
+            self.assertIn("Modo leve", body.decode())
         finally:
             http.close()
 

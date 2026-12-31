@@ -24,7 +24,7 @@ CHAT = {"id": "0:1:111:222", "name": "Ivoneide", "unread": True}
 
 
 def _service(data_dir=None):
-    config = Config({
+    config = Config({"BRIDGE_LIGHT_MODE":"false","ACCEPT_MESSAGE_REQUESTS":"true","SEEN_WATCH_ENABLED":"true",
         "TIKSOCKET_TOKEN": "token-teste",
         "CHATWOOT_URL": "http://127.0.0.1:9",
         "CHATWOOT_INBOX_IDENTIFIER": "TESTE",

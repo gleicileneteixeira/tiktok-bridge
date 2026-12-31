@@ -193,7 +193,7 @@ class TestIaDmMacro(unittest.TestCase):
         compose = open(os.path.join(
             root, "instalador", "windows", "docker-compose.yml"),
             encoding="utf-8").read()
-        self.assertIn('cpus: "1.50"', compose)
+        self.assertIn('cpus: "0.75"', compose)
         self.assertIn("mem_limit: 1536m", compose)
 
 

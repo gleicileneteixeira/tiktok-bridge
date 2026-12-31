@@ -221,7 +221,7 @@ class TestComentariosAtto(unittest.TestCase):
         self.assertEqual(self.service.COMMENT_STUDIO_COUNT, 20)
         self.assertEqual(self.service.COMMENT_SCAN_MAX_POSTS, 0)
         self.assertGreaterEqual(
-            self.service.config.comment_poll_seconds, 600)
+            self.service.config.comment_poll_seconds, 3600)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ services:
     # Limite de memória: robô não consome o PC inteiro.
     mem_limit: 1536m
     memswap_limit: 1536m
-    cpus: "1.50"
+    cpus: "0.75"
     environment:
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
       TIKSOCKET_KEY: ${TIKSOCKET_KEY}
@@ -79,7 +79,8 @@ services:
       # Multi-contas: ate 3 vai bem, mais pesa. Liberar: 5 (0=sem limite).
       BRIDGE_MAX_ACCOUNTS: ${BRIDGE_MAX_ACCOUNTS:-3}
       BRIDGE_DATA_DIR: /data
-      COMMENT_POLL_SECONDS: ${COMMENT_POLL_SECONDS:-900}
+      COMMENT_POLL_SECONDS: ${COMMENT_POLL_SECONDS:-3600}
+      BRIDGE_LIGHT_MODE: ${BRIDGE_LIGHT_MODE:-true}
       COMMENT_BLOCK_WORDS: ${COMMENT_BLOCK_WORDS:-}
       COMMENTS_ENABLED: ${COMMENTS_ENABLED:-false}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

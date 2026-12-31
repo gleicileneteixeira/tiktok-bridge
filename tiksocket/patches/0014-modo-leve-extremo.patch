@@ -1,0 +1,92 @@
+diff --git a/src/tiksocket/browser.py b/src/tiksocket/browser.py
+--- a/src/tiksocket/browser.py
++++ b/src/tiksocket/browser.py
+@@ -36,23 +36,26 @@ class BrowserOptions:
+         "--disable-blink-features=AutomationControlled", "--no-sandbox",
+         # Robô leve no PC da usuária: nada de vídeo tocando sozinho,
+         # GPU/áudio/extensões consumindo CPU na página escondida.
+         "--autoplay-policy=user-gesture-required", "--mute-audio",
+         "--disable-gpu", "--disable-dev-shm-usage",
+-        "--disable-extensions", "--disable-background-media-suspend",
++        "--disable-extensions", "--disable-software-rasterizer",
++        "--disable-sync", "--disable-default-apps",
++        "--disable-component-update", "--no-first-run",
++        "--disable-features=Translate,MediaRouter,OptimizationHints",
+         "--renderer-process-limit=2",
+     ])
+ 
+ 
+ _LIGHT_PAGE_SCRIPT = """
+ (() => {
+   const pause = () => document.querySelectorAll('video,audio').forEach((m) => {
+     try { m.pause(); m.removeAttribute('autoplay'); m.preload = 'none'; } catch (e) {}
+   });
+   const style = document.createElement('style');
+   style.textContent = '*{animation-play-state:paused!important;transition:none!important}';
+   const add = () => { (document.head || document.documentElement).appendChild(style); pause(); };
+   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add);
+   else add();
+-  setInterval(pause, 5000);
++  setInterval(pause, 60000);
+ })();
+ """
+diff --git a/src/tiksocket/client.py b/src/tiksocket/client.py
+--- a/src/tiksocket/client.py
++++ b/src/tiksocket/client.py
+@@ -405,5 +405,17 @@ class TikSocket(EventEmitter):
+             log.info("session reload: probe failed, listener not restarted")
+         return profile
+ 
+-    def start_listening(self, interval: float = 25.0, history: bool = False) -> asyncio.Task:
++    async def pause_session(self) -> None:
++        """Pause hidden pages/listener without logout or clearing auth.
++
++        Used by the panel robot off button so a paused robot does
++        not keep a TikTok page heating the user's computer. The
++        saved session stays on disk; reload_session resumes it.
++        """
++        log.info("session pause: stopping listener and hidden pages")
++        await self.messenger.close()
++        await self.actions.web.close()
++        await self.host.drop(self.auth.browser_folder())
++
++    def start_listening(self, interval: float = 120.0, history: bool = False) -> asyncio.Task:
+         return self.messenger.start_listening(interval, history)
+diff --git a/src/tiksocket/messenger.py b/src/tiksocket/messenger.py
+--- a/src/tiksocket/messenger.py
++++ b/src/tiksocket/messenger.py
+@@ -52,8 +52,8 @@ SEND_QUEUE_TIMEOUT = 25.0
+ # A inbox aberta nunca recarregava sozinha: _open_inbox() sem fresh
+ # nao navega se ja esta em /messages, e o DOM velho escondia DM nova
+ # ate alguem abrir a aba (DMs travavam sem refresh). Recarrega a
+ # lista no maximo a cada INBOX_REFRESH_SECONDS, nunca durante envio.
+-INBOX_REFRESH_SECONDS = 50.0
++INBOX_REFRESH_SECONDS = 300.0
+ 
+ 
+ class SendPriority:
+diff --git a/src/tiksocket/server/app.py b/src/tiksocket/server/app.py
+--- a/src/tiksocket/server/app.py
++++ b/src/tiksocket/server/app.py
+@@ -288,8 +288,13 @@ async def login_cookie(request):
+     return web.json_response({"profile": profile.to_dict()})
+ 
+ 
++async def session_pause(request):
++    await _account(request).sock.pause_session()
++    return web.json_response({"paused": True})
++
++
+ async def session_reload(request):
+     profile = await _account(request).sock.reload_session()
+     if profile is None:
+         return web.json_response({"connected": False, "error": "logged_out"}, status=409)
+     return web.json_response({"connected": True, "profile": profile.to_dict()})
+@@ -597,6 +603,7 @@ def build_app(manager: Manager, token: str = "") -> web.Application:
+     r.add_get(f"{base}/login/screenshot", login_screenshot)
+     r.add_post(f"{base}/login/cookie", login_cookie)
+     r.add_get(f"{base}/me", me)
++    r.add_post(f"{base}/session/pause", session_pause)
+     r.add_post(f"{base}/session/reload", session_reload)
+     r.add_delete(f"{base}/session", logout)
+     r.add_post(f"{base}/posts", post)

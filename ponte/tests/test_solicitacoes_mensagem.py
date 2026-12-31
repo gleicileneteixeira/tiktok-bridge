@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
 
 
 def _service():
-    config = Config({
+    config = Config({"BRIDGE_LIGHT_MODE":"false","ACCEPT_MESSAGE_REQUESTS":"true","SEEN_WATCH_ENABLED":"true",
         "TIKSOCKET_TOKEN": "token-teste",
         "CHATWOOT_URL": "http://127.0.0.1:9",
         "CHATWOOT_INBOX_IDENTIFIER": "TESTE",

@@ -264,7 +264,7 @@ class BridgeService:
         # toda hora pesando na sessão.
         self._seen_watch_last_at = 0.0
         self._seen_checked_until = {}
-        self._seen_watch_interval = 900.0
+        self._seen_watch_interval = 3600.0
         self._seen_watch_limit = 1
         self._seen_check_cooldown = 1800.0
         # Entrega por conversa serializada: SSE, resync e aceite de
@@ -291,6 +291,43 @@ class BridgeService:
             return True
         return store.get_state("robot_enabled") != "0"
 
+    # -- modo leve: leituras pesadas em fundo -------------------------
+    # DM/SSE/envio são prioridade. Comentários Studio, visto e
+    # solicitações abrem página do TikTok: no modo leve (padrão)
+    # ficam pausados em fundo até ela ligar no painel. Botão manual
+    # de atualizar comentários continua fazendo uma leitura só.
+    def heavy_reads_enabled(self):
+        stored = self.store.get_state("heavy_reads_enabled")
+        if stored is not None:
+            return stored == "1"
+        return not bool(getattr(self.config, "light_mode", True))
+
+    def set_heavy_reads_enabled(self, enabled):
+        enabled = bool(enabled)
+        self.store.set_state("heavy_reads_enabled", "1" if enabled else "0")
+        self._comment_wake.set()
+        self._requests_wake.set()
+        self.note(
+            "Leituras pesadas ligadas no painel (comentários, visto e "
+            "solicitações espaçados); DMs continuam prioridade"
+            if enabled else
+            "Modo leve: leituras pesadas pausadas em fundo; "
+            "DMs continuam normais")
+        return {"ok": True, "heavy_reads_enabled": enabled}
+
+    def light_status(self):
+        return {
+            "light_mode": bool(getattr(self.config, "light_mode", True)),
+            "heavy_reads_enabled": self.heavy_reads_enabled(),
+            "dm_watchdog_seconds": 300,
+            "comment_poll_seconds": max(3600, int(getattr(
+                self.config, "comment_poll_seconds", 3600) or 3600)),
+            "requests_interval_seconds": 1800,
+            "seen_watch_seconds": 3600,
+            "cpu_limit": "0,75 CPU",
+            "memory_limit": "1,5 GB",
+        }
+
     def set_robot_enabled(self, enabled):
         enabled = bool(enabled)
         was = self.robot_enabled()
@@ -299,16 +336,21 @@ class BridgeService:
             self.note("Robô ligado no painel: retomando com a sessão "
                       "guardada (sem QR novo se a sessão estiver viva)")
             def _resume():
-                if not self.guard.allow_query():
-                    # Parado por logged_out: ligar é a retomada manual;
-                    # prova com leitura autenticada, sem apagar sessão.
-                    self.reload_session(manual=True)
-                else:
+                # Ligar de novo religa listener/página pausados e
+                # prova com leitura autenticada.
+                result = self.reload_session(manual=True)
+                if result.get("probe_ok"):
                     self.resync(force=True)
             threading.Thread(target=_resume, name="robo-ligar",
                              daemon=True).start()
         elif not enabled and was:
             self._cancel_all_auto_messages()
+            try:
+                pause = getattr(self.tiktok, "pause_session", None)
+                if pause is not None:
+                    pause()
+            except Exception as exc:  # noqa: BLE001
+                self.note(f"Não consegui fechar a página escondida: {exc}")
             self.note("Robô desligado no painel: escuta, varredura, "
                       "automática e envios parados; sessão guardada, "
                       "nada foi apagado")
@@ -582,6 +624,7 @@ class BridgeService:
             "comments_enabled": self.comments_enabled,
             "comment_auto_enabled_panel": self._comment_auto_panel_enabled(),
             "robot_enabled": self.robot_enabled(),
+            **self.light_status(),
             # Gatilhos + tempo/filtros (DM e comentários).
             "auto_trigger_type": normalize_trigger_type(
                 getattr(self.config, "auto_trigger_type", "todas")
@@ -886,6 +929,11 @@ class BridgeService:
                     trigger_options["comment_action_source"]))
         self.store.set_state(
             "accept_message_requests", "1" if accept_requests else "0")
+        # Ela ligou algo que precisa ler comentários/solicitações:
+        # isso é o "ligar" das leituras pesadas, bem espaçadas.
+        if (comment_enabled or macro_enabled or accept_requests
+                or comment_atto_filter not in (None, "nao_enviar")):
+            self.store.set_state("heavy_reads_enabled", "1")
         if comment_atto_filter is not None:
             self.store.set_state("comment_atto_filter", comment_atto_filter)
         if trigger_options.get("comment_ai_provider") is not None:
@@ -1640,20 +1688,20 @@ class BridgeService:
     # -- escuta de DMs (SSE) --------------------------------------------
 
     def sse_loop(self):
-        backoff = 5
+        backoff = 15
         while not self._stop.is_set():
             if not self.robot_enabled() or not self.guard.allow_query():
                 # Desligado no painel ou parado por logged_out: zero
                 # reconexão/consulta até ligar/retomar manualmente.
                 # A sessão guardada não é tocada.
-                self._stop.wait(5)
+                self._stop.wait(30)
                 continue
             try:
                 self.note("Conectando ao TikSocket (eventos)...")
                 for event, payload in self.tiktok.events():
                     if self._stop.is_set():
                         return
-                    backoff = 5
+                    backoff = 15
                     self.handle_event(event, payload)
                 # O stream fechou sem erro: espera antes de reconectar.
                 self.note(f"Stream de eventos fechou; reconectando em {backoff}s")
@@ -1664,15 +1712,16 @@ class BridgeService:
                     continue
                 self.note(f"Eventos do TikTok caíram ({exc}); tentando de novo em {backoff}s")
             self._stop.wait(backoff)
-            backoff = min(backoff * 2, 60)
+            backoff = min(backoff * 2, 300)
 
-    def watchdog_loop(self, interval_seconds=60):
+    def watchdog_loop(self, interval_seconds=300):
         """Mantém a escuta viva sem depender de aba/painel aberto.
 
         A página aberta recarregava e chamava chats()/login_state(),
         acordando o listener do TikSocket; sem aba, nada chamava e as
         DMs paravam até reabrir. Esta vigia de fundo faz o mesmo resync
-        coalescido a cada minuto, respeitando logged_out e envio ativo.
+        coalescido a cada 5 minutos no modo leve (o aviso instantâneo
+        SSE continua na hora), respeitando logged_out e envio ativo.
         """
         while not self._stop.wait(interval_seconds):
             if (self.robot_enabled() and self.guard.allow_query()
@@ -1708,7 +1757,7 @@ class BridgeService:
             return stored == "1"
         return bool(getattr(self.config, "accept_message_requests", True))
 
-    def requests_loop(self, interval_seconds=120):
+    def requests_loop(self, interval_seconds=1800):
         """Vigia leve: aceita as paradas e as novas, em rodadas.
 
         Rodada cheia (bateu o limite) volta logo para continuar a
@@ -1720,7 +1769,7 @@ class BridgeService:
                 accepted = self.accept_message_requests_once()
             except Exception as exc:  # noqa: BLE001 - vigia não morre
                 self.note(f"Falha na vigia de solicitações: {exc}")
-            wait = 15 if accepted >= self._requests_limit_per_round \
+            wait = 300 if accepted >= self._requests_limit_per_round \
                 else interval_seconds
             self._requests_wake.wait(wait)
             self._requests_wake.clear()
@@ -1741,7 +1790,8 @@ class BridgeService:
         conversa) e a conversa que falhou descansa 30 min para não
         martelar a mesma solicitação.
         """
-        if not self.robot_enabled() or not self.accept_requests_enabled():
+        if (not self.robot_enabled() or not self.heavy_reads_enabled()
+                or not self.accept_requests_enabled()):
             return 0
         if not self.guard.allow_query() or self._sends_active > 0:
             return 0
@@ -3427,21 +3477,19 @@ class BridgeService:
         return result
 
     def comment_loop(self):
-        # Thread sempre viva: confere já e depois a cada
-        # COMMENT_POLL_SECONDS (padrão 900 = 15 min; mínimo 10 min
-        # por proteção de memória), TikTok Studio primeiro, registrando os
-        # comentários mesmo com a automática desligada. Falha agenda
-        # nova tentativa mais cedo, sem esperar o ciclo inteiro.
+        # Modo leve: em fundo só confere se ela ligou as leituras
+        # pesadas; aí é no máximo 1x/hora no TikTok Studio.
         while not self._stop.is_set():
-            try:
-                self.poll_comments()
-            except Exception as exc:  # noqa: BLE001
-                self.note(f"Falha no poll de comentários: {exc}")
-            wait = max(600, int(getattr(
-                self.config, "comment_poll_seconds", 900) or 900))
+            if self.heavy_reads_enabled():
+                try:
+                    self.poll_comments()
+                except Exception as exc:  # noqa: BLE001
+                    self.note(f"Falha no poll de comentários: {exc}")
+            wait = max(3600, int(getattr(
+                self.config, "comment_poll_seconds", 3600) or 3600))
             retry_in = self._comment_read_next_retry_at - time.time()
-            if 0 < retry_in < wait:
-                wait = max(5, int(retry_in))
+            if self.heavy_reads_enabled() and 0 < retry_in < wait:
+                wait = max(300, int(retry_in))
             self._comment_wake.wait(wait)
             self._comment_wake.clear()
 
@@ -3494,6 +3542,8 @@ class BridgeService:
         """
         if not self.robot_enabled():
             return self.comment_read_status()
+        if not force and not self.heavy_reads_enabled():
+            return self.comment_read_status()
         now = time.time()
         if force:
             self._comment_resource_paused_until = 0.0
@@ -3509,7 +3559,7 @@ class BridgeService:
         if not force and now < self._comment_read_next_retry_at:
             return self.comment_read_status()
         if not force and self._comment_read_last_ok_at \
-                and now - self._comment_read_last_ok_at < 600:
+                and now - self._comment_read_last_ok_at < 3600:
             return self.comment_read_status()
         self._comment_read_thread = threading.Thread(
             target=self._comment_refresh_worker,
@@ -3535,6 +3585,8 @@ class BridgeService:
         return self.comment_read_status()
 
     def poll_comments(self):
+        if not self.heavy_reads_enabled():
+            return self.comment_read_status()
         return self.refresh_comments_now(include_notifications=True)
 
     def _comment_read_failed(self, message):
@@ -4949,7 +5001,8 @@ class BridgeService:
         leituras que já acontecem (resync/painel/envio) continua
         valendo mesmo com esta vigia desligada.
         """
-        if not self.robot_enabled() or not self.seen_watch_enabled():
+        if (not self.robot_enabled() or not self.heavy_reads_enabled()
+                or not self.seen_watch_enabled()):
             return 0
         if not self.guard.allow_query() or self._sends_active > 0:
             return 0

@@ -24,7 +24,7 @@ CHAT = "0:1:2:3"
 
 
 def _service(extra_env=None):
-    values = {
+    values = {"BRIDGE_LIGHT_MODE":"false","SEEN_WATCH_ENABLED":"true",
         "TIKSOCKET_TOKEN": "token-teste",
         "CHATWOOT_URL": "http://127.0.0.1:9",
         "CHATWOOT_INBOX_IDENTIFIER": "TESTE",

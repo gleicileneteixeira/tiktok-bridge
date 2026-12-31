@@ -10,7 +10,7 @@ services:
     # Limite de memória: robô não consome o PC inteiro.
     mem_limit: 1536m
     memswap_limit: 1536m
-    cpus: "1.50"
+    cpus: "0.75"
     environment:
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
       TIKSOCKET_KEY: ${TIKSOCKET_KEY}
@@ -51,7 +51,8 @@ services:
       # Só DM: comentários desligados até ordem explícita.
       COMMENTS_ENABLED: "false"
       # TikTok Studio a cada 15 min; sem varrer vídeos.
-      COMMENT_POLL_SECONDS: ${COMMENT_POLL_SECONDS:-900}
+      COMMENT_POLL_SECONDS: ${COMMENT_POLL_SECONDS:-3600}
+      BRIDGE_LIGHT_MODE: ${BRIDGE_LIGHT_MODE:-true}
       # Vazio = a tela do painel manda na automática.
       AUTO_MESSAGE_ENABLED: ${AUTO_MESSAGE_ENABLED:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

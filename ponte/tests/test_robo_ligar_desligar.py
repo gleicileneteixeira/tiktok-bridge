@@ -51,8 +51,8 @@ class TestRoboLigarDesligar(unittest.TestCase):
         self.assertTrue(self.service.robot_enabled())
         self.service.set_robot_enabled(False)
         self.assertFalse(self.service.robot_enabled())
-        # Nenhuma chamada ao TikTok ao desligar (sem logout/exclusão).
-        self.tiktok.assert_not_called()
+        # Desligar fecha a página escondida, sem logout/exclusão.
+        self.tiktok.pause_session.assert_called_once()
         # Envio pelo painel: falha visível, sem enviar.
         result = self.service.send_dm_from_caixinha("0:1:2:3", "Oi", "c1")
         self.assertFalse(result["ok"])

@@ -38,6 +38,7 @@ RUN apt-get update \
     && git apply /tmp/patches/0011-fecha-aba-video-memoria.patch \
     && git apply /tmp/patches/0012-comentarios-tiktok-studio.patch \
     && git apply /tmp/patches/0013-cpu-leve-sem-midia.patch \
+    && git apply /tmp/patches/0014-modo-leve-extremo.patch \
     && pip install --no-cache-dir /tmp/tiksocket \
     && playwright install chromium \
     && rm -rf /tmp/tiksocket /tmp/patches

@@ -138,12 +138,15 @@ continuam, então a sessão fica salva para ligar de novo sem QR.
 
 ## Memória do computador
 
-O robô tem limite de memória nos contêineres locais (robô
-navegador escondido, ponte, túnel e atualizador) para não consumir
-o PC inteiro. Comentário não varre vídeo: TikTok Studio, uma
-varredura pesada por vez e pausa automática se falhar/demorar
-demais. Se mesmo assim o PC ficar pesado, feche e abra o Docker
-Desktop; a sessão e o banquinho ficam nos volumes, nada se apaga.
+**Modo leve é o padrão** para não esquentar o computador: DM é
+prioridade e comentários/visto/solicitações em fundo ficam pausados
+até você ligar **Leituras pesadas** no painel (aí comentários no
+máximo 1 vez por hora, sem varrer vídeo). O robô local tem limite
+de **0,75 CPU e 1,5 GB**; para valer numa instalação antiga, recrie
+uma vez pelo `2-LIGAR.bat` na pasta original, preservando `.env`,
+volumes e sessão. O início automático que você configurou continua:
+ele liga sozinho, só que leve. Desligar o robô no painel também
+fecha a página escondida, sem apagar a sessão.
 
 
 ## Comentários: ATTO, IA, curtir, chamar no DM e macro

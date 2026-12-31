@@ -10,7 +10,12 @@ robô é sempre viva para leitura, mesmo com a automática desligada
 **Comentários** (ou em **Fluxo/Automação**, é a mesma configuração)
 escolhendo o período (24h/7/30 dias ou só daqui para frente; sem
 marcar, não liga): ele responde direto no TikTok (ex.: comentou
-`quero` ou `kit`) e **não aparece no Chatwoot**. A leitura é leve:
+`quero` ou `kit`). Aparecer no Chatwoot é escolha separada na aba
+**Comentários** ou em **Fluxo/Automação**: não enviar, todos, só com
+palavra-chave ou só aguardando resposta. Sem escolher, nenhum vai.
+Quem for cai em conversa separada da DM, identificada como
+**💬 Comentário no TikTok**; responder por lá volta como resposta
+ao comentário. A leitura é leve:
 ficar de olho na página de comentários do TikTok Studio
 (tiktokstudio/comment), sem varrer vídeos; notificações só de
 reserva se o Studio voltar vazio. A aba mostra a última conferência (notificações,
@@ -61,8 +66,10 @@ aparecem depois, quando reconectar.
   envia e a ponte avisa na conversa. Resuma e mande de novo.
 - **Quem nunca falou com a conta:** só recebe 1 mensagem até aceitar.
 - **Demora:** DM chega em até ~25 segundos; comentário em até ~15 minutos.
-- **Comentário não vira conversa** no Chatwoot: com a automática
-  ligada, a resposta vai direto no comentário do TikTok, em rodadas
+- **Comentário no Chatwoot só conforme o filtro** que você
+  escolher no painel (não enviar/todos/palavra-chave/aguardando),
+  em conversa separada identificada como comentário. Com a
+  automática ligada, a resposta vai direto no comentário do TikTok, em rodadas
   de até 10, só dentro do período escolhido e sem resposta nossa.
   Antigo demais (mais de 30 dias) fica antigo ignorado, já respondido
   nunca repete, e o backlog aguardando você pode responder no botão
@@ -137,3 +144,11 @@ o PC inteiro. Comentário não varre vídeo: TikTok Studio, uma
 varredura pesada por vez e pausa automática se falhar/demorar
 demais. Se mesmo assim o PC ficar pesado, feche e abra o Docker
 Desktop; a sessão e o banquinho ficam nos volumes, nada se apaga.
+
+
+## Comentários: ATTO, IA, curtir, chamar no DM e macro
+
+- Na aba **Comentários**, cada comentário tem **Responder**, **✨ Responder com IA** (só sugere/melhora seu texto; você confere e envia), **💬 Chamar no DM** (texto conferido por você, só no seu clique), **❤️ Curtir** e **Responder + chamar no DM + curtir**. Passo já feito não repete.
+- **Comentários no ATTO** é escolha sua no painel: não enviar, todos, só palavra-chave ou só aguardando. Quem for cai em conversa separada identificada como comentário.
+- **Macro** em Fluxo/Automação nasce desligada: ligando, você escolhe passos (responder/DM/curtir), palavras-chave, período, textos, limite por rodada e pausa. Período é só a primeira puxada; depois só comentários novos.
+- CPU/memória: os limites novos só valem recriando os contêineres uma vez pelo `2-LIGAR.bat` na pasta original, preservando `.env`, volumes e sessão.

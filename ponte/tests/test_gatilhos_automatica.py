@@ -273,7 +273,8 @@ class TestPainelFluxos(unittest.TestCase):
             {"aba": ["fluxo"]}, service=service)
         for trecho in ("Mensagem chega", "Gatilho do DM", "Espera",
                        "Resposta automática", "Comentários",
-                       "sem criar conversa no ATTO",
+                       "Comentários no ATTO",
+                       "comment_atto_filter",
                        "auto_trigger_type", "comment_trigger_type",
                        "auto_expire_minutes", "auto_debounce_seconds",
                        "auto_typing_delay_ms", "auto_unknown_text",

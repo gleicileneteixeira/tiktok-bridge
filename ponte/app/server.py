@@ -468,8 +468,26 @@ class BridgeHTTPServer:
                 if parsed.path == "/caixinha/comentarios-automacao":
                     self._handle_caixinha_comment_automation()
                     return
+                if parsed.path == "/caixinha/comentarios-atto":
+                    self._handle_caixinha_comment_atto()
+                    return
                 if parsed.path == "/caixinha/comentarios-retomar":
                     self._handle_caixinha_comment_resume()
+                    return
+                if parsed.path == "/caixinha/curtir-comentario":
+                    self._handle_caixinha_comment_like()
+                    return
+                if parsed.path == "/caixinha/comentarios-ia":
+                    self._handle_caixinha_comment_ai()
+                    return
+                if parsed.path == "/caixinha/chamar-dm-comentario":
+                    self._handle_caixinha_comment_call_dm()
+                    return
+                if parsed.path == "/caixinha/responder-chamar-curtir":
+                    self._handle_caixinha_comment_combined()
+                    return
+                if parsed.path == "/atto/comment-action":
+                    self._handle_atto_comment_action()
                     return
                 self._send_json(404, {"error": "not_found"})
 
@@ -1008,6 +1026,7 @@ class BridgeHTTPServer:
                         comment_dm_fallback=(form.get("comment_dm_fallback") or [None])[0],
                         comment_like_enabled=(form.get("comment_like_enabled") or [""])[0] == "1",
                         comment_auto_period_days=(form.get("comment_auto_period_days") or [None])[0],
+                        comment_atto_filter=(form.get("comment_atto_filter") or [None])[0],
                         accept_message_requests=(form.get("accept_message_requests") or [""])[0] == "1",
                         auto_trigger_type=(form.get("auto_trigger_type") or [None])[0],
                         auto_trigger_keywords=(form.get("auto_trigger_keywords") or [None])[0],
@@ -1023,6 +1042,18 @@ class BridgeHTTPServer:
                         auto_stop_bot_from_me=(form.get("auto_stop_bot_from_me") or [""])[0] == "1",
                         auto_keep_open=(form.get("auto_keep_open") or [""])[0] == "1",
                         auto_ignore_list=(form.get("auto_ignore_list") or [None])[0],
+                        comment_ai_provider=(form.get("comment_ai_provider") or [None])[0],
+                        comment_ai_model=(form.get("comment_ai_model") or [None])[0],
+                        comment_ai_base_url=(form.get("comment_ai_base_url") or [None])[0],
+                        comment_ai_api_key=(form.get("comment_ai_api_key") or [None])[0],
+                        comment_ai_remove_key=(form.get("comment_ai_remove_key") or [""])[0] == "1",
+                        comment_macro_enabled=(form.get("comment_macro_enabled") or [""])[0] == "1",
+                        comment_macro_reply=(form.get("comment_macro_reply") or [""])[0] == "1",
+                        comment_macro_dm=(form.get("comment_macro_dm") or [""])[0] == "1",
+                        comment_macro_like=(form.get("comment_macro_like") or [""])[0] == "1",
+                        comment_macro_limit=(form.get("comment_macro_limit") or [None])[0],
+                        comment_macro_pause_seconds=(form.get("comment_macro_pause_seconds") or [None])[0],
+                        comment_action_source=(form.get("comment_action_source") or [None])[0],
                     )
                 except ValueError as exc:
                     self._redirect("/caixinha?" + urlencode(
@@ -1144,6 +1175,26 @@ class BridgeHTTPServer:
                         "desligadas; a aba continua mostrando chegando")
                 self._redirect("/caixinha?" + urlencode(back))
 
+            def _handle_caixinha_comment_atto(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                conta = (parse_qs(urlparse(self.path).query)
+                         .get("conta") or [None])[0]
+                back = {"aba": "comentarios", "filtro": "todos"}
+                if conta:
+                    back["conta"] = conta
+                try:
+                    service.set_comment_atto_filter(
+                        (form.get("comment_atto_filter") or [None])[0])
+                except ValueError as exc:
+                    back["erro"] = str(exc)
+                else:
+                    back["aviso"] = (
+                        "Comentários no ATTO salvo; quem for cai em "
+                        "conversa separada identificada como comentário")
+                self._redirect("/caixinha?" + urlencode(back))
+
             def _handle_caixinha_comment_resume(self):
                 if not self._caixinha_auth_or_401():
                     return
@@ -1157,6 +1208,104 @@ class BridgeHTTPServer:
                     back["conta"] = conta
                 service.resume_comment_reading()
                 self._redirect("/caixinha?" + urlencode(back))
+
+
+            def _comment_back(self, form):
+                conta = (parse_qs(urlparse(self.path).query)
+                         .get("conta") or [None])[0]
+                back = {"aba": "comentarios",
+                        "filtro": (form.get("filtro") or ["todos"])[0]}
+                if conta:
+                    back["conta"] = conta
+                return back
+
+            def _handle_caixinha_comment_like(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                back = self._comment_back(form)
+                result = service.like_comment_manual(
+                    (form.get("post_id") or [""])[0].strip(),
+                    (form.get("comment_id") or [""])[0].strip())
+                back["aviso" if result.get("ok") else "erro"] = (
+                    "Comentário curtido" if result.get("ok")
+                    else "Não consegui curtir: "
+                    + str(result.get("error") or "erro"))
+                self._redirect("/caixinha?" + urlencode(back))
+
+            def _handle_caixinha_comment_ai(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                back = self._comment_back(form)
+                result = service.suggest_comment_reply(
+                    (form.get("comment_id") or [""])[0].strip(),
+                    draft=(form.get("text") or [""])[0])
+                back["aviso" if result.get("ok") else "erro"] = (
+                    "Sugestão da IA pronta na caixa: confira, edite "
+                    "e só envie se gostar. Nada foi enviado."
+                    if result.get("ok") else
+                    "Responder com IA: "
+                    + str(result.get("error") or "erro"))
+                self._redirect("/caixinha?" + urlencode(back))
+
+            def _handle_caixinha_comment_call_dm(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                back = self._comment_back(form)
+                result = service.call_dm_from_comment(
+                    comment_id=(form.get("comment_id") or [""])[0].strip(),
+                    author=(form.get("author") or [""])[0].strip(),
+                    text=(form.get("dm_text") or [""])[0])
+                back["aviso" if result.get("ok") else "erro"] = (
+                    "DM enviado para quem comentou"
+                    if result.get("ok") else
+                    "Não consegui chamar no DM: "
+                    + str(result.get("error") or "erro"))
+                self._redirect("/caixinha?" + urlencode(back))
+
+            def _handle_caixinha_comment_combined(self):
+                if not self._caixinha_auth_or_401():
+                    return
+                form = parse_qs(self._read_body().decode("utf-8", "replace"))
+                back = self._comment_back(form)
+                result = service.comment_combined_action(
+                    (form.get("post_id") or [""])[0].strip(),
+                    (form.get("comment_id") or [""])[0].strip(),
+                    reply_text=(form.get("text") or [""])[0],
+                    dm_text=(form.get("dm_text") or [""])[0],
+                    author=(form.get("author") or [""])[0].strip(),
+                    nickname=(form.get("nickname") or [""])[0].strip(),
+                    comment_text=(form.get("comment_text") or [""])[0],
+                    caption=(form.get("caption") or [""])[0],
+                    post_url=(form.get("post_url") or [""])[0])
+                steps = result.get("steps") or {}
+                resumo = ", ".join(
+                    f"{name}={'ok' if step.get('ok') else 'falhou'}"
+                    for name, step in steps.items())
+                back["aviso" if result.get("ok") else "erro"] = (
+                    "Responder + chamar no DM + curtir: " + resumo)
+                self._redirect("/caixinha?" + urlencode(back))
+
+            def _handle_atto_comment_action(self):
+                # Botões do ATTO na conversa de comentário: mesmo
+                # token de máquina da página de status, nunca URL.
+                if not self._status_token_ok():
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                try:
+                    payload = json.loads(self._read_body() or b"{}")
+                except ValueError:
+                    payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
+                result = service.comment_action_from_atto(
+                    str(payload.get("action") or ""),
+                    display_id=payload.get("display_id"),
+                    reply_text=str(payload.get("reply_text") or ""),
+                    dm_text=str(payload.get("dm_text") or ""))
+                self._send_json(200 if result.get("ok") else 502, result)
 
             # -- cadastro da caixa (endpoint do Chatwoot) ----------------
 

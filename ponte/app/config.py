@@ -57,6 +57,26 @@ DEFAULT_COMMENT_DM_NOTICE_TEXTS = (
 
 COMMENT_AUTO_MODES = ("comentario", "dm")
 COMMENT_DM_FALLBACKS = ("nenhum", "comentario_whatsapp")
+# Comentários no ATTO (pedido dela, 2026-12-31): escolha separada da
+# resposta automática. None = ainda não escolheu (não envia, sem
+# padrão escondido); depois a escolha salva no painel manda.
+COMMENT_ATTO_FILTERS = ("nao_enviar", "todos", "palavra_chave", "aguardando")
+
+
+def normalize_comment_atto_filter(raw):
+    if raw in (None, ""):
+        return None
+    value = str(raw).strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "nao_enviar": "nao_enviar", "não_enviar": "nao_enviar",
+        "nenhum": "nao_enviar", "desligado": "nao_enviar",
+        "todos": "todos", "todas": "todos",
+        "palavra_chave": "palavra_chave", "gatilho": "palavra_chave",
+        "com_palavra_chave": "palavra_chave",
+        "aguardando": "aguardando",
+        "aguardando_resposta": "aguardando",
+    }
+    return aliases.get(value)
 
 
 def normalize_comment_auto_mode(raw):
@@ -146,12 +166,31 @@ class Config:
         # Leitura de comentários é sempre viva (2026-12-29):
         # COMMENTS_ENABLED=false não esconde comentário nem a aba.
         # Automática ligada no painel responde direto no TikTok no
-        # período escolhido ao ligar. Comentário nunca vai ao ATTO.
+        # período escolhido ao ligar. Comentário só vai ao ATTO se
+        # ela escolher o filtro no painel (separado da automática).
         self.comments_enabled = str(
             values.get("COMMENTS_ENABLED", "false")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")
         self.comment_poll_seconds = max(600, int(values.get("COMMENT_POLL_SECONDS", "900") or 900))
+        self.comment_atto_filter = normalize_comment_atto_filter(
+            values.get("COMMENT_ATTO_FILTER", ""))
+        # Responder com IA: só sugestão para ela aprovar/editar.
+        # Provedor OpenAI-compatível; chave nunca vai para tela/log.
+        from .ai_reply import normalize_ai_provider
+        self.comment_ai_provider = normalize_ai_provider(
+            values.get("COMMENT_AI_PROVIDER", "openrouter"))
+        self.comment_ai_api_key = str(
+            values.get("COMMENT_AI_API_KEY", "") or "").strip()
+        self.comment_ai_model = str(
+            values.get("COMMENT_AI_MODEL", "") or "").strip()
+        self.comment_ai_base_url = str(
+            values.get("COMMENT_AI_BASE_URL", "") or "").strip()
         self.comment_block_words = values.get("COMMENT_BLOCK_WORDS", "")
+        # Fonte das ações de comentário: robo (hoje) ou api_official
+        # (estrutura pronta, conexão ainda não — falha visível).
+        from .comment_actions import normalize_comment_action_source
+        self.comment_action_source = normalize_comment_action_source(
+            values.get("COMMENT_ACTION_SOURCE", "robo"))
         # Caixinha unificada: a própria ponte serve o painel visual em
         # /caixinha (sem segundo serviço/robô). Enter para enviar é
         # opcional e pode ser trocado na tela de configurações.
@@ -194,7 +233,7 @@ class Config:
             values.get("AUTO_MESSAGE_MODE", "cada_mensagem"))
         # Automática de comentários por palavras-chave: desligada por
         # padrão; ligar no painel liga a varredura e responde direto
-        # no TikTok, sem aparecer no ATTO.
+        # no TikTok. Aparecer no ATTO é escolha separada no painel.
         self.comment_auto_enabled = str(
             values.get("COMMENT_AUTO_ENABLED", "false")
         ).strip().lower() in ("1", "true", "yes", "sim", "on")

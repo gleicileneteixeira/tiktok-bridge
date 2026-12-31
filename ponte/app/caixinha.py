@@ -906,6 +906,15 @@ def _friendly_error(exc):
     if isinstance(exc, TimeoutError) or "timed out" in lowered \
             or "timeout" in lowered:
         return messages["timeout"]
+    if any(marker in lowered for marker in (
+            "connection refused", "errno 111", "urlopen error",
+            "connection reset", "errno 104", "network is unreachable",
+            "name or service not known", "temporary failure in name")):
+        return ("o robô parece desligado ou ainda ligando; "
+                "confira se o Docker está ligado e tente de novo")
+    if any(marker in lowered for marker in (
+            "urlopen", "errno", "traceback")):
+        return "não consegui falar com o robô agora; tente de novo"
     return text[:300] or "erro desconhecido"
 
 
@@ -1461,6 +1470,25 @@ def _comment_time_label(record):
     return f"<span class='msg-time'>{prefix}{label}</span>"
 
 
+_COMMENT_ATTO_OPTIONS = (
+    ("nao_enviar", "Não enviar para o ATTO"),
+    ("todos", "Todos os comentários"),
+    ("palavra_chave", "Só com palavra-chave"),
+    ("aguardando", "Só aguardando resposta"),
+)
+_COMMENT_ATTO_LABELS = dict(_COMMENT_ATTO_OPTIONS)
+
+
+def _comment_atto_filter_html(current):
+    """Radios do filtro ATTO; None = nada marcado na primeira vez."""
+    return "".join(
+        "<label><input type='radio' name='comment_atto_filter' "
+        f"value='{value}'"
+        + (" checked" if current == value else "")
+        + f"> {label}</label><br>"
+        for value, label in _COMMENT_ATTO_OPTIONS)
+
+
 def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
                         action="/caixinha/responder-comentario",
                         conta=None, limit_posts=3,
@@ -1491,7 +1519,7 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
         parts.append(
             "<div class='banner ok'><strong>Automação ligada</strong> — responde sozinho quem tiver gatilho e estiver sem "
             f"resposta nossa ({period_label}), em rodadas de até 10. "
-            "Não aparece no ATTO."
+            "Aparecer no ATTO é a escolha separada logo abaixo."
             f"<form method='post' action='{_esc(auto_url)}'>"
             "<input type='hidden' name='comment_auto_enabled' "
             "value='1'>"
@@ -1522,6 +1550,24 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
               "</button></form>"
             f"<p><a href='{_esc(flux_url)}'>Editar palavras-chave e "
             "respostas em Fluxo/Automação</a></p></div>")
+    _atto_filter = data.get("atto_filter")
+    _atto_url = _comments_url(
+        "/caixinha/comentarios-atto", conta=conta)
+    parts.append(
+        "<div class='banner'><strong>Comentários no ATTO</strong> — "
+        + ("ainda não escolhido: por enquanto nenhum comentário vai "
+           "para o ATTO. Marque uma opção e salve."
+           if _atto_filter is None else
+           f"agora: <strong>{_esc(_COMMENT_ATTO_LABELS.get(_atto_filter, _atto_filter))}</strong>.")
+        + "<br>Quem for para o ATTO cai em conversa separada da DM, "
+          "identificada como <strong>💬 Comentário no TikTok</strong>. "
+          "Antigo demais e já respondido não despeja histórico; "
+          "backlog só dentro do período escolhido. Responder por lá "
+          "volta como resposta ao comentário."
+        + f"<form method='post' action='{_esc(_atto_url)}'>"
+        + _comment_atto_filter_html(_atto_filter)
+        + "<button type='submit'>Salvar comentários no ATTO</button>"
+          "</form></div>")
     read_status = data.get("read_status") or {}
     progress = read_status.get("progress") or {}
     def _when(stamp):
@@ -1686,7 +1732,30 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
                 "<p class='muted'>Sem o id real do comentário/vídeo "
                 "para responder por aqui; ele fica aguardando "
                 "visível, sem fingir resposta.</p>")
+        suggestion = (data.get("ai_suggestions") or {}).get(
+            record.get("comment_id")) or ""
+        if suggestion and state != "respondido":
+            parts.append(
+                "<div class='banner ok'><strong>Sugestão da IA</strong> "
+                "— confira, edite se quiser e só envie se gostar. "
+                "Nada foi enviado sozinho.</div>")
+        if record.get("liked") == 1:
+            parts.append("<p class='muted'>❤️ Já curtido</p>")
+        elif can_reply:
+            like_action = _comments_url(
+                "/caixinha/curtir-comentario", conta=conta)
+            parts.append(
+                f"<form method='post' action='{_esc(like_action)}'>"
+                f"<input type='hidden' name='post_id' "
+                f"value='{_esc(record.get('post_id'))}'>"
+                f"<input type='hidden' name='comment_id' "
+                f"value='{_esc(record.get('comment_id'))}'>"
+                f"<input type='hidden' name='filtro' value='{_esc(filtro)}'>"
+                "<button type='submit'>❤️ Curtir comentário</button>"
+                "</form>")
         if state != "respondido" and can_reply:
+            ai_action = _comments_url(
+                "/caixinha/comentarios-ia", conta=conta)
             parts.append(
                 f"<form method='post' action='{_esc(form_action)}' "
                 f"onsubmit=\"return (this.text.value.trim().length > 0 && this.text.value.length <= {COMMENT_MAX_CHARS});\">"
@@ -1700,9 +1769,31 @@ def _comment_inbox_html(data, filtro="todos", base="/caixinha?aba=comentarios",
                 f"<input type='hidden' name='caption' value='{_esc(record.get('caption'))}'>"
                 f"<input type='hidden' name='post_url' value='{_esc(record.get('post_url'))}'>"
                 f"<textarea name='text' maxlength='{COMMENT_MAX_CHARS}' "
-                f"placeholder='Responder comentário (máx. {COMMENT_MAX_CHARS} caracteres)...' required></textarea>"
+                f"placeholder='Responder comentário (máx. {COMMENT_MAX_CHARS} caracteres)...'>"
+                f"{_esc(suggestion)}</textarea>"
                 f"<div class='counter'>máximo {COMMENT_MAX_CHARS} caracteres</div>"
-                "<button type='submit'>Responder comentário</button></form>")
+                "<label>Mensagem para chamar no DM (confira antes; "
+                "só envia quando você tocar no botão)"
+                "<textarea name='dm_text' maxlength='1000' "
+                "placeholder='Oi! Vi seu comentário e te chamei "
+                "aqui para te explicar melhor.'>"
+                f"{_esc(data.get('dm_default_text') or '')}</textarea></label>"
+                "<button type='submit'>Responder comentário</button> "
+                f"<button type='submit' formaction='{_esc(ai_action)}' "
+                "formnovalidate>✨ Responder com IA</button> "
+                "<button type='submit' formaction='"
+                + _esc(_comments_url(
+                    "/caixinha/chamar-dm-comentario", conta=conta))
+                + "' formnovalidate>💬 Chamar no DM</button> "
+                "<button type='submit' formaction='"
+                + _esc(_comments_url(
+                    "/caixinha/responder-chamar-curtir", conta=conta))
+                + "' formnovalidate>Responder + chamar no DM + "
+                "curtir</button>"
+                "<p class='muted'>Responder com IA: caixa vazia, ela "
+                "sugere pelo comentário; caixa com texto seu, ela "
+                "melhora sua ideia. Você confere/edita e só depois "
+                "envia.</p></form>")
         parts.append("</div>")
     return "".join(parts)
 
@@ -1892,7 +1983,9 @@ def render_documentation_page(service=None, aviso="", erro=""):
          "daqui) e a resposta chega na mesma pessoa no TikTok.</p>"
          "<p>Comentários automáticos você liga em "
          "<strong>Fluxo/Automação</strong>: ele responde direto no "
-         "TikTok e <strong>não aparece no ATTO</strong>.</p>"),
+         "TikTok. Aparecer no ATTO é escolha separada no painel: "
+         "não enviar, todos, só com palavra-chave ou só aguardando "
+         "resposta, em conversa separada identificada como comentário.</p>"),
         ("abas", "As abas do painel",
          "<ul><li><strong>1 · Principal:</strong> conexão, números "
          "clicáveis (recebidas/enviadas, respondidas/não respondidas) e "
@@ -1952,12 +2045,14 @@ def render_documentation_page(service=None, aviso="", erro=""):
         ("comentarios", "Comentários automáticos",
          "<p>Por palavras-chave (exemplo: <code>kit, preço, valor, "
          "quero</code>): comentou uma delas, ele responde direto no "
-         "TikTok, <strong>sem criar conversa no ATTO</strong>. "
+         "TikTok. No ATTO só conforme o filtro que você escolher, "
+         "em conversa separada da DM. "
          "<code>{usuario}</code> vira o @ da pessoa. Ligar e salvar em "
          "Fluxo/Automação <strong>liga a varredura na hora</strong>; a "
          "primeira leitura só marca os comentários antigos como vistos "
-         "(não responde comentário velho) e depois confere a cada "
-         "5 minutos.</p>"
+         "(não responde comentário velho) e depois confere a página "
+         "de comentários do TikTok Studio a cada 15 minutos, sem "
+         "varrer vídeos.</p>"
          "<p>Você escolhe o jeito: <strong>responder no comentário</strong> "
          "ou <strong>enviar no DM e avisar no comentário</strong>. No "
          "segundo, ele abre o DM da pessoa pelo @, envia sua mensagem "
@@ -2100,6 +2195,12 @@ def render_caixinha_page(params, service=None, ui=None):
         "auto_message_pending_count": 0,
         "comment_auto_enabled": False, "comment_auto_keywords_text": "",
         "comment_auto_text": "", "auto_trigger_type": "todas",
+        "comment_ai_provider": "openrouter", "comment_ai_model": "",
+        "comment_ai_base_url": "", "comment_ai_key_configured": False,
+        "comment_macro_enabled": False, "comment_macro_reply": True,
+        "comment_macro_dm": True, "comment_macro_like": True,
+        "comment_macro_limit": 5, "comment_macro_pause_seconds": 30,
+        "comment_action_source": "robo",
         "auto_trigger_keywords_text": "", "auto_trigger_regex": "",
         "comment_trigger_type": "contem", "comment_trigger_regex": "",
         "auto_expire_minutes": 0, "auto_debounce_seconds": 0,
@@ -2114,7 +2215,7 @@ def render_caixinha_page(params, service=None, ui=None):
         "comment_auto_mode": "comentario", "comment_dm_text": "",
         "comment_dm_notice_text": "", "comment_dm_fallback": "nenhum",
         "comment_like_enabled": True,
-        "comment_auto_period_days": None,
+        "comment_auto_period_days": None, "comment_atto_filter": None,
         "accept_message_requests": True,
         "comment_dm_display_text": "\n".join(DEFAULT_COMMENT_DM_TEXTS),
         "comment_dm_notice_display_text": "\n".join(
@@ -2245,9 +2346,9 @@ def render_caixinha_page(params, service=None, ui=None):
                         else "a cada mensagem")
                 + "<div class='flow-arrow'>→</div>"
                 + _step(5, "Comentários",
-                        "Responde direto no TikTok, sem criar conversa no ATTO.",
+                        "Responde direto no TikTok; no ATTO só conforme o filtro escolhido.",
                         _cm_on,
-                        "ligado, sem ATTO" if _cm_on else "desligado")
+                        "ligado" if _cm_on else "desligado")
                 + "</div>")
         if aba == "configuracoes":
             # Multi-contas: cada conta separada; nova entra preparada e
@@ -2444,7 +2545,8 @@ def render_caixinha_page(params, service=None, ui=None):
                              "Automática nos comentários",
                              "Ligar e salvar aqui liga a varredura: comentário "
                              "com uma das palavras-chave recebe resposta direto "
-                             "no TikTok, sem criar conversa no ATTO. Exemplo: "
+                             "no TikTok. Aparecer no ATTO é a escolha separada "
+                             "logo abaixo. Exemplo: "
                              "palavras <code>kit, quero</code> = quem comentar "
                              "<code>quero</code> ou <code>kit</code> recebe a "
                              "resposta. Uma automática por pessoa em cada vídeo. "
@@ -2454,8 +2556,7 @@ def render_caixinha_page(params, service=None, ui=None):
             if settings.get("comment_auto_enabled"):
                 parts.append(
                     "<div class='banner ok'>Automática de comentários "
-                    "ligada: responde direto no TikTok e não aparece no "
-                    "ATTO. Confere a página de comentários do TikTok Studio a cada 15 minutos, sem varrer vídeos; notificações só de reserva.</div>")
+                    "ligada: responde direto no TikTok. Confere a página de comentários do TikTok Studio a cada 15 minutos, sem varrer vídeos; notificações só de reserva.</div>")
             parts.append(
                 "<label><input type='checkbox' name='comment_auto_enabled' "
                 "value='1'"
@@ -2493,6 +2594,69 @@ def render_caixinha_page(params, service=None, ui=None):
                     "<code>Só daqui para frente</code> = ignora o que "
                     "já estava aguardando e só responde comentário "
                     "novo. A última escolha fica lembrada.")
+                + "</div>")
+            parts.append(
+                "<div><strong>Comentários no ATTO</strong> — escolha "
+                "separada da resposta automática. Sem marcar na primeira "
+                "vez, nenhum comentário vai para o ATTO. Quem for cai em "
+                "conversa separada da DM, identificada como "
+                "<strong>💬 Comentário no TikTok</strong>; antigo demais "
+                "e já respondido não despeja histórico, e backlog só "
+                "dentro do período acima.<br>"
+                + _comment_atto_filter_html(
+                    settings.get("comment_atto_filter"))
+                + _help_html(
+                    "Comentários no ATTO",
+                    "<code>Não enviar</code> = comentário só aqui no "
+                    "painel. <code>Todos</code> = todo comentário novo "
+                    "elegível. <code>Só com palavra-chave</code> = só quem "
+                    "casar com as palavras abaixo. <code>Só aguardando "
+                    "resposta</code> = só quem está esperando resposta "
+                    "nossa. Responder na conversa de comentário do ATTO "
+                    "volta como resposta ao comentário no TikTok.")
+                + "</div>")
+            _ai_provider = settings.get("comment_ai_provider") or "openrouter"
+            parts.append(
+                "<div><strong>Responder com IA</strong> — só sugere: "
+                "na aba Comentários, caixa vazia gera sugestão pelo "
+                "comentário; caixa com texto seu, melhora sua ideia. "
+                "Você vê, edita e só envia se gostar; nunca envia "
+                "sozinho.<br>"
+                "<label>Provedor<select name='comment_ai_provider'>"
+                + "".join(
+                    f"<option value='{value}'"
+                    + (" selected" if _ai_provider == value else "")
+                    + f">{label}</option>"
+                    for value, label in (
+                        ("openrouter", "OpenRouter"),
+                        ("groq", "Groq"),
+                        ("openai", "OpenAI"),
+                        ("compativel", "Outro compatível")))
+                + "</select></label>"
+                "<label>Modelo<input name='comment_ai_model' "
+                f"value='{_esc(settings.get('comment_ai_model') or '')}' "
+                "placeholder='nome do modelo do provedor'></label>"
+                "<label>Endereço próprio (só provedor compatível)"
+                "<input name='comment_ai_base_url' "
+                f"value='{_esc(settings.get('comment_ai_base_url') or '')}' "
+                "placeholder='https://.../v1'></label>"
+                "<label>Chave da IA<input type='password' "
+                "name='comment_ai_api_key' value='' autocomplete='off' "
+                "placeholder='"
+                + ("chave já salva — deixe em branco para manter"
+                   if settings.get("comment_ai_key_configured")
+                   else "cole a chave aqui")
+                + "'></label>"
+                + ("<label><input type='checkbox' "
+                   "name='comment_ai_remove_key' value='1'> "
+                   "Remover chave salva</label>"
+                   if settings.get("comment_ai_key_configured") else "")
+                + _help_html(
+                    "Responder com IA",
+                    "A chave fica guardada no robô e nunca aparece "
+                    "na tela nem no registro. Sem chave ou sem modelo, "
+                    "o botão avisa o que falta. A sugestão respeita "
+                    "150 caracteres e não promete aprovação.")
                 + "</div>")
             parts.append(
                 "<label>Palavras-chave (uma por linha ou separadas por "
@@ -2626,6 +2790,64 @@ def render_caixinha_page(params, service=None, ui=None):
                     "robô. Se uma curtida falhar, fica registrada nos "
                     "eventos e não trava o DM nem o aviso. Desmarque "
                     "para não curtir nada."))
+            parts.append(
+                "<div><strong>Macro: responder + chamar no DM + "
+                "curtir</strong> — nasce desligada e só liga por "
+                "escolha sua. Usa as palavras-chave, o período e os "
+                "textos acima: tenta chamar no DM pedindo WhatsApp; "
+                "se o perfil bloquear/não aceitar, responde no "
+                "comentário mesmo pedindo WhatsApp; nos dois casos "
+                "curte. Sem repetir pessoa/comentário e com falha "
+                "visível nos eventos.<br>"
+                "<label><input type='checkbox' "
+                "name='comment_macro_enabled' value='1'"
+                + (" checked" if settings.get("comment_macro_enabled")
+                   else "")
+                + "> Ligar a macro</label><br>"
+                "<label><input type='checkbox' "
+                "name='comment_macro_reply' value='1'"
+                + (" checked" if settings.get("comment_macro_reply", True)
+                   else "")
+                + "> Responder o comentário</label><br>"
+                "<label><input type='checkbox' "
+                "name='comment_macro_dm' value='1'"
+                + (" checked" if settings.get("comment_macro_dm", True)
+                   else "")
+                + "> Chamar no DM</label><br>"
+                "<label><input type='checkbox' "
+                "name='comment_macro_like' value='1'"
+                + (" checked" if settings.get("comment_macro_like", True)
+                   else "")
+                + "> Curtir o comentário</label><br>"
+                "<label>Fonte das ações de comentário"
+                "<select name='comment_action_source'>"
+                "<option value='robo'"
+                + (" selected" if settings.get(
+                    "comment_action_source") != "api_official" else "")
+                + ">Robô local (funcionando hoje)</option>"
+                "<option value='api_official'"
+                + (" selected" if settings.get(
+                    "comment_action_source") == "api_official" else "")
+                + ">API oficial (ainda conectando — falha visível "
+                "até conectar)</option></select></label>"
+                "<label>Limite por rodada<input type='number' "
+                "name='comment_macro_limit' min='1' max='20' "
+                f"value='{_esc(settings.get('comment_macro_limit') or 5)}'>"
+                "</label>"
+                "<label>Pausa entre um e outro (segundos)"
+                "<input type='number' "
+                "name='comment_macro_pause_seconds' min='0' max='3600' "
+                f"value='{_esc(settings.get('comment_macro_pause_seconds') if settings.get('comment_macro_pause_seconds') is not None else 30)}'>"
+                "</label>"
+                + _help_html(
+                    "Macro dos comentários",
+                    "Exemplo: comentário com <code>quero</code> "
+                    "dentro do período: ele curte, tenta o DM com o "
+                    "texto do DM; se bloquear, responde no comentário "
+                    "com o texto de resposta. Até o limite da rodada. "
+                    "Desligada, nada disso acontece sozinho; cada "
+                    "ação separada continua na aba Comentários.")
+                + "</div>")
             def _trigger_select(name, current):
                 options = (
                     ("todas", "Todas — qualquer mensagem aciona"),
@@ -2700,7 +2922,7 @@ def render_caixinha_page(params, service=None, ui=None):
                     settings.get("comment_trigger_type") or "contem")
                 + "</label><div class='counter'>as palavras-chave dos "
                 "comentários são as do campo acima; a resposta vai direto "
-                "no TikTok, sem criar conversa no ATTO</div>")
+                "no TikTok; no ATTO só conforme o filtro acima</div>")
             parts.append(
                 "<label>Regex dos comentários (só se o gatilho for Regex)"
                 "<input type='text' name='comment_trigger_regex' "
@@ -2825,7 +3047,7 @@ def render_caixinha_page(params, service=None, ui=None):
         parts.append("<div class='card'>" + _card_head(
             "Comentários",
             "Comentários da página do TikTok Studio, com filtros e backlog. "
-            "Nunca aparece no ATTO."))
+            "No ATTO só conforme a sua escolha abaixo."))
         try:
             _limit_posts = int((params.get("posts") or ["3"])[0])
         except ValueError:

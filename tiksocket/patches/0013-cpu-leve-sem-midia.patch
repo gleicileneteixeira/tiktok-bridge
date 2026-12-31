@@ -1,0 +1,64 @@
+diff --git a/src/tiksocket/browser.py b/src/tiksocket/browser.py
+index 4dfcf57..9a6080b 100644
+--- a/src/tiksocket/browser.py
++++ b/src/tiksocket/browser.py
+@@ -33,7 +33,38 @@ class BrowserOptions:
+     viewport: dict = field(default_factory=lambda: dict(VIEWPORT))
+     executable_path: str = ""
+     persistent: bool = True
+-    args: list[str] = field(default_factory=lambda: ["--disable-blink-features=AutomationControlled", "--no-sandbox"])
++    args: list[str] = field(default_factory=lambda: [
++        "--disable-blink-features=AutomationControlled", "--no-sandbox",
++        # Robô leve no PC da usuária: nada de vídeo tocando sozinho,
++        # GPU/áudio/extensões consumindo CPU na página escondida.
++        "--autoplay-policy=user-gesture-required", "--mute-audio",
++        "--disable-gpu", "--disable-dev-shm-usage",
++        "--disable-extensions", "--disable-background-media-suspend",
++        "--renderer-process-limit=2",
++    ])
++
++
++_LIGHT_PAGE_SCRIPT = """
++(() => {
++  const pause = () => document.querySelectorAll('video,audio').forEach((m) => {
++    try { m.pause(); m.removeAttribute('autoplay'); m.preload = 'none'; } catch (e) {}
++  });
++  const style = document.createElement('style');
++  style.textContent = '*{animation-play-state:paused!important;transition:none!important}';
++  const add = () => { (document.head || document.documentElement).appendChild(style); pause(); };
++  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', add);
++  else add();
++  setInterval(pause, 5000);
++})();
++"""
++
++
++async def _lighten(context: BrowserContext) -> BrowserContext:
++    try:
++        await context.add_init_script(_LIGHT_PAGE_SCRIPT)
++    except Exception:
++        pass
++    return context
+ 
+ 
+ class BrowserHost:
+@@ -80,7 +111,7 @@ class BrowserHost:
+         settings = self._settings(browser.version)
+         if state:
+             settings["storage_state"] = state
+-        return await browser.new_context(**settings)
++        return await _lighten(await browser.new_context(**settings))
+ 
+     async def _profile(self, folder: Path, state: dict | None) -> BrowserContext:
+         key = str(folder.resolve())
+@@ -95,8 +126,8 @@ class BrowserHost:
+                 probe = await pw.chromium.launch(**self._launch())
+                 self._version = probe.version
+                 await probe.close()
+-            context = await pw.chromium.launch_persistent_context(str(folder), **self._launch(),
+-                                                                  **self._settings(self._version))
++            context = await _lighten(await pw.chromium.launch_persistent_context(
++                str(folder), **self._launch(), **self._settings(self._version)))
+             if state and state.get("cookies"):
+                 try:
+                     await context.add_cookies(state["cookies"])

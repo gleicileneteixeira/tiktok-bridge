@@ -106,7 +106,8 @@ CREATE TABLE IF NOT EXISTS outbound_webhooks (
 -- automática desligada. Cada comentário visto fica registrado com
 -- estado (novo/aguardando/respondido/antigo/ignorado/sem_gatilho/
 -- falha) para filtro, backlog e anti-repetição atravessarem
--- reinício. Comentário nunca vai para o ATTO.
+-- reinício. Comentário só vai para o ATTO conforme o filtro que
+-- ela escolher no painel; a conversa de comentário é separada da DM.
 CREATE TABLE IF NOT EXISTS comment_inbox (
     comment_id TEXT PRIMARY KEY,
     post_id TEXT NOT NULL DEFAULT '',
@@ -114,6 +115,11 @@ CREATE TABLE IF NOT EXISTS comment_inbox (
     caption TEXT NOT NULL DEFAULT '',
     author TEXT NOT NULL DEFAULT '',
     nickname TEXT NOT NULL DEFAULT '',
+    avatar_url TEXT NOT NULL DEFAULT '',
+    comment_url TEXT NOT NULL DEFAULT '',
+    liked INTEGER,
+    liked_at REAL,
+    liked_source TEXT NOT NULL DEFAULT '',
     text TEXT NOT NULL DEFAULT '',
     comment_at REAL,
     first_seen_at REAL NOT NULL,
@@ -246,6 +252,7 @@ class Store:
             self._conn.executescript(_SCHEMA)
             self._conn.executescript(_SCHEMA_MULTI)
             self._add_account_columns()
+            self._add_comment_inbox_columns()
             self.default_account_id = self._ensure_default_account(
                 account_session or "default")
             self.default_connection_id = self._ensure_default_connection(
@@ -271,6 +278,20 @@ class Store:
                 self._conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN connection_id INTEGER"
                     " REFERENCES chatwoot_connections(id)")
+
+    def _add_comment_inbox_columns(self):
+        columns = self._columns("comment_inbox")
+        for column in ("avatar_url", "comment_url", "liked_source"):
+            if column not in columns:
+                self._conn.execute(
+                    f"ALTER TABLE comment_inbox ADD COLUMN {column}"
+                    " TEXT NOT NULL DEFAULT ''")
+        # liked NULL = fonte não informou; nunca inventar estado.
+        for column in ("liked", "liked_at"):
+            if column not in columns:
+                kind = "INTEGER" if column == "liked" else "REAL"
+                self._conn.execute(
+                    f"ALTER TABLE comment_inbox ADD COLUMN {column} {kind}")
 
     def _ensure_default_account(self, session_name):
         row = self._conn.execute(
@@ -710,7 +731,9 @@ class Store:
 
     _COMMENT_KEYS = (
         "comment_id", "post_id", "post_url", "caption", "author",
-        "nickname", "text", "comment_at", "first_seen_at",
+        "nickname", "avatar_url", "comment_url", "liked", "liked_at",
+        "liked_source", "text",
+        "comment_at", "first_seen_at",
         "last_seen_at", "state", "has_trigger", "keyword", "reason",
         "error", "replied_at", "after_frontier")
 
@@ -718,7 +741,8 @@ class Store:
         with self._lock:
             row = self._conn.execute(
                 "SELECT comment_id, post_id, post_url, caption, author,"
-                " nickname, text, comment_at, first_seen_at,"
+                " nickname, avatar_url, comment_url, liked, liked_at, liked_source, text,"
+                " comment_at, first_seen_at,"
                 " last_seen_at, state, has_trigger, keyword, reason,"
                 " error, replied_at, after_frontier FROM comment_inbox"
                 " WHERE comment_id = ?", (str(comment_id),)).fetchone()
@@ -738,17 +762,24 @@ class Store:
             if existing is None:
                 self._conn.execute(
                     "INSERT INTO comment_inbox (comment_id, post_id,"
-                    " post_url, caption, author, nickname, text,"
+                    " post_url, caption, author, nickname, avatar_url,"
+                    " comment_url, liked, liked_at, liked_source, text,"
                     " comment_at, first_seen_at, last_seen_at, state,"
                     " has_trigger, keyword, reason, error, replied_at,"
                     " after_frontier, updated_at) VALUES"
-                    " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    " (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (str(record["comment_id"]),
                      str(record.get("post_id") or ""),
                      str(record.get("post_url") or ""),
                      str(record.get("caption") or ""),
                      str(record.get("author") or ""),
                      str(record.get("nickname") or ""),
+                     str(record.get("avatar_url") or ""),
+                     str(record.get("comment_url") or ""),
+                     (None if record.get("liked") is None
+                      else (1 if record.get("liked") else 0)),
+                     record.get("liked_at"),
+                     str(record.get("liked_source") or ""),
                      str(record.get("text") or ""),
                      record.get("comment_at"), now,
                      float(record.get("last_seen_at") or now),
@@ -772,6 +803,12 @@ class Store:
                 " caption = CASE WHEN ? != '' THEN ? ELSE caption END,"
                 " author = CASE WHEN ? != '' THEN ? ELSE author END,"
                 " nickname = CASE WHEN ? != '' THEN ? ELSE nickname END,"
+                " avatar_url = CASE WHEN ? != '' THEN ? ELSE avatar_url END,"
+                " comment_url = CASE WHEN ? != '' THEN ? ELSE comment_url END,"
+                " liked = CASE WHEN liked = 1 THEN 1"
+                " WHEN ? IS NOT NULL THEN ? ELSE liked END,"
+                " liked_source = CASE WHEN liked = 1 THEN liked_source"
+                " WHEN ? != '' THEN ? ELSE liked_source END,"
                 " text = CASE WHEN ? != '' THEN ? ELSE text END,"
                 " comment_at = COALESCE(comment_at, ?),"
                 " last_seen_at = ?, state = ?,"
@@ -790,6 +827,16 @@ class Store:
                  str(record.get("author") or ""),
                  str(record.get("nickname") or ""),
                  str(record.get("nickname") or ""),
+                 str(record.get("avatar_url") or ""),
+                 str(record.get("avatar_url") or ""),
+                 str(record.get("comment_url") or ""),
+                 str(record.get("comment_url") or ""),
+                 (None if record.get("liked") is None
+                  else (1 if record.get("liked") else 0)),
+                 (None if record.get("liked") is None
+                  else (1 if record.get("liked") else 0)),
+                 str(record.get("liked_source") or ""),
+                 str(record.get("liked_source") or ""),
                  str(record.get("text") or ""),
                  str(record.get("text") or ""),
                  record.get("comment_at"),
@@ -846,7 +893,8 @@ class Store:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT comment_id, post_id, post_url, caption, author,"
-                " nickname, text, comment_at, first_seen_at,"
+                " nickname, avatar_url, comment_url, liked, liked_at, liked_source, text,"
+                " comment_at, first_seen_at,"
                 " last_seen_at, state, has_trigger, keyword, reason,"
                 " error, replied_at, after_frontier FROM comment_inbox"
                 + where
@@ -932,6 +980,52 @@ class Store:
                  connection_id or self.default_connection_id),
             )
             self._conn.commit()
+
+    def save_ai_api_key(self, api_key):
+        """Guarda a chave da IA sem nunca devolver para a tela.
+
+        Com BRIDGE_MASTER_KEY, grava criptografada; sem ela, fica
+        só no banquinho interno do volume (nunca em log/tela).
+        """
+        value = str(api_key or "").strip()
+        if not value:
+            self.set_state("comment_ai_api_key", "")
+            return
+        if self._master_key:
+            value = encrypt_secret(self._master_key, value)
+        self.set_state("comment_ai_api_key", value)
+
+    def get_ai_api_key(self):
+        value = self.get_state("comment_ai_api_key") or ""
+        if value.startswith("v1:"):
+            if not self._master_key:
+                return ""
+            try:
+                return decrypt_secret(self._master_key, value)
+            except Exception:
+                return ""
+        return value
+
+    def mark_comment_liked(self, comment_id, source="manual"):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE comment_inbox SET liked=1, liked_at=?, "
+                "liked_source=? WHERE comment_id=?",
+                (time.time(), str(source or "manual"), str(comment_id)))
+            self._conn.commit()
+        return self.get_comment_inbox(comment_id)
+
+    def get_comment_by_display(self, display_id):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT tiktok_comment_id, post_id"
+                " FROM comment_conversations WHERE display_id = ?"
+                " ORDER BY created_at DESC LIMIT 1",
+                (display_id,),
+            ).fetchone()
+            if not row:
+                return None
+            return {"comment_id": row[0], "post_id": row[1]}
 
     def get_chat_by_display(self, display_id):
         with self._lock:

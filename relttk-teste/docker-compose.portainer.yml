@@ -1,8 +1,9 @@
 # STACK DE TESTE SEPARADA no Portainer: tiktok-relttk-teste
 # Não substitui a stack tiktok nem o robô local. Caixa ATTO de teste
 # própria (tiktok-2 ou outra), nunca a caixa de produção no teste.
-# QR: só ler depois de desligar o robô local da mesma conta e com a
-# Gleice aprovando na hora. O QR/link aparece nos logs do relttk.
+# QR: painel com URL https://tiktok-relttk-teste.bigcreditos.com.br/
+# (login admin + senha BRIDGE_PANEL_PASSWORD da stack). Só ler depois
+# de desligar o robô local da mesma conta e com a Gleice aprovando.
 version: "3.7"
 x-images:
   &ponte_image ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-fix-status-conexao-real}
@@ -11,7 +12,9 @@ services:
   relttk:
     image: python:3.12
     command:
-      - sh
+      - bash
+      - -o
+      - pipefail
       - -c
       - >-
         if [ ! -d /app/relttk/.git ]; then
@@ -21,12 +24,14 @@ services:
         git checkout --quiet b824ef51bbfde4043ad9ead2b71836523091f90a &&
         ln -sfn /session /app/relttk/session &&
         pip install --quiet --no-cache-dir -r requirements.txt &&
-        exec python main.py --api 3102 --api-host 0.0.0.0
+        mkdir -p /qr && : > /qr/relttk.log &&
+        python main.py --api 3102 --api-host 0.0.0.0 2>&1 | tee -a /qr/relttk.log
     environment:
       RELTTK_API_TOKEN: ${RELTTK_API_TOKEN}
       TZ: America/Sao_Paulo
     volumes:
       - relttk-session:/session
+      - relttk-qr:/qr
     networks: [relttk-net]
     stdin_open: true
     tty: true
@@ -47,12 +52,15 @@ services:
         https://github.com/gleicileneteixeira/tiktok-bridge.git /app/bridge;
         fi;
         cd /app/bridge && git pull --quiet &&
-        pip install --quiet --no-cache-dir aiohttp &&
+        pip install --quiet --no-cache-dir aiohttp websockets segno &&
         exec python relttk-teste/adapter.py
     environment:
       RELTTK_URL: http://relttk:3102
       RELTTK_API_TOKEN: ${RELTTK_API_TOKEN}
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
+      RELTTK_QR_LOG: /qr/relttk.log
+    volumes:
+      - relttk-qr:/qr:ro
     networks: [relttk-net]
     deploy:
       replicas: 1
@@ -64,7 +72,7 @@ services:
     image: *ponte_image
     entrypoint: ["python"]
     command: ["-m", "app"]
-    working_dir: /opt/ponte
+    working_dir: /app
     environment:
       TIKSOCKET_URL: http://adapter:8787
       TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
@@ -108,6 +116,7 @@ services:
         - "traefik.http.services.tiktok-relttk-teste.loadbalancer.server.port=8080"
 volumes:
   relttk-session:
+  relttk-qr:
   relttk-ponte-data:
 networks:
   relttk-net:

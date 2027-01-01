@@ -18,3 +18,12 @@ def test_map_chat():
                   "username": "@maria", "unread": 1})
     assert c["id"] == "0:1:1:2" and c["username"] == "maria"
     assert c["unread"] is True
+
+
+def test_qr_link_from_log_last_wins():
+    from adapter import qr_link_from_log
+    text = ("open this link on your phone: https://vm.tiktok.com/old/\n"
+            "waiting for scan...\n"
+            "or open this link on your phone: https://vm.tiktok.com/new/\n")
+    assert qr_link_from_log(text) == "https://vm.tiktok.com/new/"
+    assert qr_link_from_log("sem qr") is None

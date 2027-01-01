@@ -21,9 +21,13 @@ mas recebe por consulta repetida e traz Playwright nas dependências.
    `fix/status-conexao-real` antes de subir a stack.
 
 ## QR (passo da Gleice, na hora)
-Subir a stack, abrir **Logs do serviço relttk**, ler o QR/link com o
-celular e aceitar no TikTok. Se pedir verificação, ela faz no celular.
-Sessão fica no volume `relttk-session`; não apagar.
+Painel com URL: **https://tiktok-relttk-teste.bigcreditos.com.br/**
+Entrar com usuário `admin` e a senha `BRIDGE_PANEL_PASSWORD` que está
+nas variáveis da stack no Portainer (nunca mandar a senha no chat).
+O painel mostra o QR grande, estado aguardando/conectado e botão
+**Pedir QR / Gerar outro QR**. Ler com o celular e aceitar no TikTok.
+Se pedir verificação, ela faz no celular. Sessão fica no volume
+`relttk-session`; não apagar.
 
 ## Prova que vale
 DM nova de outra conta caindo na caixa de teste do ATTO com nome/@,

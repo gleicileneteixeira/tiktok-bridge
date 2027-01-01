@@ -6,6 +6,8 @@ Só DM neste teste: comentários/visto/solicitações respondem vazio ou
 import asyncio
 import json
 import os
+import re
+import time
 import urllib.parse
 
 from aiohttp import ClientSession, web
@@ -13,6 +15,25 @@ from aiohttp import ClientSession, web
 RELTTK = os.environ.get("RELTTK_URL", "http://relttk:3102").rstrip("/")
 RELTTK_TOKEN = os.environ.get("RELTTK_API_TOKEN", "")
 ADAPTER_TOKEN = os.environ.get("TIKSOCKET_TOKEN", "")
+# Log compartilhado do serviço relttk (volume relttk-qr): é de onde o
+# painel tira o link do QR atual, sem expor token nem abrir Portainer.
+QR_LOG = os.environ.get("RELTTK_QR_LOG", "/qr/relttk.log")
+_QR_LINK = re.compile(r"open this link on your phone(?: with the account [^:]*)?:\s*(https://\S+)")
+
+
+def qr_link_from_log(text, since=0):
+    """Último link de QR do log; `since` ignora links pedidos antes."""
+    found = None
+    for line in (text or "").splitlines():
+        m = _QR_LINK.search(line)
+        if m:
+            found = m.group(1).strip()
+    return found
+
+
+def qr_image_data_uri(url):
+    import segno
+    return segno.make(url, error="m").svg_data_uri(scale=8, border=2)
 
 
 def map_message(m, chat=None):
@@ -50,6 +71,23 @@ class Adapter:
         self.session = None
         self.subscribers = set()
         self.chats_cache = {}
+        self.qr_ignore_before = 0.0
+        self._qr_seen = {}
+
+    def current_qr_link(self):
+        try:
+            with open(QR_LOG, encoding="utf-8", errors="ignore") as f:
+                text = f.read()[-200_000:]
+        except OSError:
+            return None
+        link = qr_link_from_log(text)
+        if not link:
+            return None
+        now = time.time()
+        self._qr_seen.setdefault(link, now)
+        if self._qr_seen[link] < self.qr_ignore_before:
+            return None
+        return link
 
     async def relttk(self, method, path, payload=None):
         headers = {"Authorization": f"Bearer {RELTTK_TOKEN}"}
@@ -81,16 +119,32 @@ class Adapter:
                 "state": "connected", "status": "connected",
                 "profile": {"username": s.get("session") or "",
                             "id": s.get("user_id") or ""}, "qr": None})
+        link = self.current_qr_link()
+        if link:
+            try:
+                image = qr_image_data_uri(link)
+            except Exception as exc:
+                return web.json_response({
+                    "state": "qr", "status": "aguardando_leitura",
+                    "profile": None, "qr": {"url": link},
+                    "message": f"Não consegui desenhar o QR agora: {exc}"})
+            return web.json_response({
+                "state": "qr", "status": "aguardando_leitura",
+                "profile": None,
+                "qr": {"url": link, "image": image},
+                "message": "Aguardando leitura — escaneie o QR com o celular, com o robô local desligado"})
         return web.json_response({
             "state": "logged_out", "status": "logged_out", "profile": None,
-            "qr": None,
-            "message": "QR aparece nos logs do serviço relttk; só ler com o robô local desligado e aprovação da Gleice"})
+            "qr": {},
+            "message": "Aguardando QR novo do ReLttk — ele aparece aqui sozinho em alguns segundos"})
 
     async def qr(self, request):
-        return web.json_response(
-            {"error": "qr_nos_logs",
-             "message": "Reinicie o serviço relttk e leia o QR/link nos logs, só com aprovação e robô local desligado"},
-            status=501)
+        # Pedir QR novo: ignora o link atual; o ReLttk regenera sozinho
+        # ao expirar e o próximo link aparece no painel.
+        self.qr_ignore_before = time.time()
+        return web.json_response({
+            "state": "qr", "status": "aguardando_qr_novo", "qr": {},
+            "message": "QR novo pedido — aguardando aparecer aqui"})
 
     async def me(self, request):
         s = await self.status()

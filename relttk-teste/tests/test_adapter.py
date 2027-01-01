@@ -84,3 +84,70 @@ def test_pedir_qr_timeout_erro_visivel(tmp_path, monkeypatch):
     resp = asyncio.run(a.qr(None))
     assert resp.status == 502
     assert "não apareceu" in json.loads(resp.body)["message"]
+
+
+def test_verify_prompt_email_codigo_e_erro_ptbr():
+    from adapter import verify_prompt
+    prompt = verify_prompt({
+        "waiting": "resend", "needs_code": True,
+        "error": "You have reached the maximum number of attempts. Try again later.",
+        "buttons": [{"i": 0, "type": "email", "label": "email to g***@x.com",
+                     "info": "g***@x.com"}]})
+    assert prompt["needs_code"] is True
+    assert prompt["buttons"][0]["label"] == "Email g***@x.com"
+    assert any("excesso de tentativas" in line for line in prompt["lines"])
+    assert any("Enviar código" in line for line in prompt["lines"])
+
+
+def test_login_verify_mostra_prompt_sem_qr():
+    import asyncio, json
+    from adapter import Adapter
+    a = Adapter()
+
+    async def fake_relttk(method, path, payload=None):
+        assert path == "/api/login/state"
+        return {"state": "verify", "verify": {
+            "waiting": "code", "needs_code": True, "sent_to": "g***@x.com",
+            "buttons": [{"i": 0, "type": "email", "info": "g***@x.com"}]}}
+    a.relttk = fake_relttk
+    resp = asyncio.run(a.login(None))
+    body = json.loads(resp.body)
+    assert body["state"] == "verify"
+    assert body["prompt"]["needs_code"] is True
+    assert "Código enviado para g***@x.com" in body["message"]
+
+
+def test_submit_code_nao_ecoa_codigo():
+    import asyncio, json
+    from adapter import Adapter
+    a = Adapter()
+    calls = []
+
+    async def fake_relttk(method, path, payload=None):
+        calls.append((method, path, payload))
+        return {"ok": True, "state": "verify", "outcome": "unknown"}
+    a.relttk = fake_relttk
+
+    class Req:
+        async def json(self):
+            return {"code": "123456"}
+    resp = asyncio.run(a.submit_code(Req()))
+    body = json.loads(resp.body)
+    assert calls == [("POST", "/api/login/code", {"code": "123456"})]
+    assert body["code_typed"] is True and body["clicked"] is True
+    assert "123456" not in resp.body.decode()
+
+
+def test_tap_vira_enviar_codigo_por_email():
+    import asyncio, json
+    from adapter import Adapter
+    a = Adapter()
+    calls = []
+
+    async def fake_relttk(method, path, payload=None):
+        calls.append((method, path))
+        return {"ok": True}
+    a.relttk = fake_relttk
+    resp = asyncio.run(a.tap(None))
+    assert resp.status == 200
+    assert calls == [("POST", "/api/login/email")]

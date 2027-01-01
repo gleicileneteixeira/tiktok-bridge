@@ -1316,6 +1316,28 @@ class TestCliqueCodigo(unittest.TestCase):
         self.assertIn("recusou o código", page)
         self.assertIn("window.location.reload()", page)
 
+    def test_pagina_verify_com_trava_parada_mostra_codigo_email(self):
+        # ReLttk 2FA: mesmo com a trava parada, a tela é a da
+        # verificação — campo do código, botão de email e erro visível.
+        from app.server import render_status_page
+
+        service, _, tiktok, _ = _service()
+        view = {
+            "state": "verify", "status": "verificacao", "profile": {},
+            "qr": {}, "guard_status": "Desconectado", "guard_stopped": True,
+            "prompt": {
+                "title": "Verificação do TikTok", "needs_code": True,
+                "lines": ["Código enviado para g***@x.com. Digite o código."],
+                "buttons": [{"i": 0, "label": "Email g***@x.com"}],
+            },
+        }
+        page = render_status_page(service, view, "")
+        self.assertIn("Verificação — o TikTok pediu", page)
+        self.assertIn('id="code-form"', page)
+        self.assertIn("Enviar código por email", page)
+        self.assertIn("Enviar código</button>", page)
+        self.assertIn("Código enviado para g***@x.com", page)
+
     def test_pagina_verify_nao_mostra_qr_fantasma(self):
         from app.server import render_status_page
 

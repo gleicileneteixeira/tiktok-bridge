@@ -26,7 +26,11 @@ Entrar com usuário `admin` e a senha `BRIDGE_PANEL_PASSWORD` que está
 nas variáveis da stack no Portainer (nunca mandar a senha no chat).
 O painel mostra o QR grande, estado aguardando/conectado e botão
 **Pedir QR / Gerar outro QR**. Ler com o celular e aceitar no TikTok.
-Se pedir verificação, ela faz no celular. Sessão fica no volume
+Se pedir verificação (2FA), o painel mostra igual ao código antigo:
+botão **Enviar código por email**, campo para digitar o código recebido
+e botão **Enviar código**, com estado/erro em português na tela. Se o
+TikTok barrar por excesso de tentativas, esperar e tocar em enviar de
+novo — não ficar clicando. Sessão fica no volume
 `relttk-session`; não apagar.
 
 ## Prova que vale

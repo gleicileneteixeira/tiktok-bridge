@@ -1471,6 +1471,10 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
             "e envios parados. A sessão continua guardada: toque em "
             "Ligar robô para voltar sem apagar nada."
         )
+    elif state in ("verify", "verificacao"):
+        # Verificação na frente do "desconectado": é aqui que ela digita
+        # o código do e-mail; esconder atrás da queda foi o relato ReLttk.
+        state_text = "Verificação — o TikTok pediu para confirmar que é você."
     elif guard_stopped or guard_status == "Desconectado":
         state_text = (
             "Desconectado — a sessão do TikTok caiu e as consultas estão "
@@ -1486,8 +1490,6 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
         )
     elif state == "qr":
         state_text = "Aguardando login — escaneie o QR abaixo com o celular."
-    elif state == "verify":
-        state_text = "Verificação — o TikTok pediu para confirmar que é você."
     elif state == "starting":
         state_text = "Iniciando login..."
     else:

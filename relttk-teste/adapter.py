@@ -67,6 +67,53 @@ def map_chat(c):
         "peer_id": str(c.get("peer_id") or peer.get("uid") or peer.get("id") or ""),
     }
 
+def _verify_error_pt(error):
+    text = str(error or "").strip()
+    low = text.lower()
+    if "maximum number of attempts" in low or "rate limit" in low or "too many" in low:
+        return ("O TikTok barrou o envio do código por excesso de tentativas. "
+                "Espere um pouco e toque em Enviar código por email de novo.")
+    if "wrong" in low or "incorrect" in low or "invalid" in low:
+        return "O TikTok recusou o código (errado ou expirado). Confira e envie outro."
+    return text
+
+
+def verify_prompt(verify):
+    """Prompt no formato que o painel da ponte já sabe mostrar:
+    título, linhas, botões (Email/SMS) e campo de código."""
+    verify = verify or {}
+    waiting = verify.get("waiting") or ""
+    method = verify.get("method") or {}
+    sent_to = verify.get("sent_to") or method.get("info") or ""
+    lines = []
+    if waiting == "choice":
+        lines.append("Escolha como quer confirmar: toque em Enviar código "
+                     "por email ou num botão abaixo.")
+    elif waiting == "sending":
+        lines.append("Enviando o código de verificação...")
+    elif waiting == "resend":
+        lines.append("O código não foi enviado. Toque em Enviar código "
+                     "por email para tentar de novo.")
+    elif waiting == "code":
+        lines.append("Código enviado" + (f" para {sent_to}" if sent_to else "") +
+                     ". Digite o código recebido e toque em Enviar código.")
+    elif waiting == "failed":
+        lines.append("A verificação não concluiu. Peça um QR novo para tentar de novo.")
+    error = _verify_error_pt(verify.get("error"))
+    if error:
+        lines.append(error)
+    buttons = []
+    for b in verify.get("buttons") or []:
+        label = b.get("label") or ""
+        if b.get("type") == "email":
+            label = "Email " + (b.get("info") or "")
+        elif b.get("type") == "sms":
+            label = "SMS " + (b.get("info") or "")
+        buttons.append({"i": b.get("i", len(buttons)), "label": label.strip()})
+    return {"title": "Verificação do TikTok", "lines": lines,
+            "buttons": buttons, "needs_code": True,
+            "waiting": waiting, "error": error}
+
 
 class Adapter:
     def __init__(self):
@@ -114,7 +161,21 @@ class Adapter:
     async def health(self, request):
         return web.json_response({"ok": True, "adapter": "relttk"})
 
+    async def login_state(self):
+        try:
+            return await self.relttk("GET", "/api/login/state")
+        except Exception:
+            return {}
+
     async def login(self, request):
+        state = await self.login_state()
+        verify = state.get("verify") or {}
+        if verify:
+            prompt = verify_prompt(verify)
+            return web.json_response({
+                "state": "verify", "status": "verificacao",
+                "profile": None, "qr": {}, "prompt": prompt,
+                "message": " ".join(prompt["lines"])})
         s = await self.status()
         if s.get("connected"):
             return web.json_response({
@@ -183,6 +244,63 @@ class Adapter:
                        f"{QR_WAIT_SECONDS} segundos. Toque em Pedir QR de novo; "
                        "se continuar, reinicie o serviço relttk no Portainer."},
             status=502)
+
+    async def _verify_action(self, path, payload, erro):
+        try:
+            await self.relttk("POST", path, payload)
+        except Exception:
+            return web.json_response(
+                {"error": "verificacao", "message": erro}, status=502)
+        return None
+
+    async def submit_code(self, request):
+        # Mesmo contrato do TikSocket que a ponte espera. O código vai
+        # direto ao ReLttk: nunca volta na resposta nem em log/erro.
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        digits = re.sub(r"\D+", "", str((body or {}).get("code") or ""))
+        if not 4 <= len(digits) <= 12:
+            return web.json_response(
+                {"error": "codigo_invalido",
+                 "message": "código inválido: confira os dígitos e tente de novo"},
+                status=400)
+        falha = await self._verify_action(
+            "/api/login/code", {"code": digits},
+            "o robô não está aguardando código agora — confira o estado "
+            "na tela e tente de novo; o código NÃO foi enviado")
+        if falha is not None:
+            return falha
+        return web.json_response({
+            "state": "verify", "status": "verificacao", "profile": {},
+            "code_typed": True, "clicked": True,
+            "clicked_via": "relttk", "outcome": "unknown"})
+
+    async def press(self, request):
+        try:
+            body = await request.json()
+            index = int((body or {}).get("index"))
+        except Exception:
+            return web.json_response(
+                {"error": "indice_invalido", "message": "botão inválido"},
+                status=400)
+        falha = await self._verify_action(
+            "/api/login/press", {"index": index},
+            "esse botão da verificação não está aguardando agora")
+        if falha is not None:
+            return falha
+        return web.json_response({"ok": True, "state": "verify"})
+
+    async def tap(self, request):
+        # A ponte toca por coordenada quando não lista botões; no
+        # ReLttk isso é o botão "Enviar código por email".
+        falha = await self._verify_action(
+            "/api/login/email", {},
+            "o envio de código por email não está aguardando agora")
+        if falha is not None:
+            return falha
+        return web.json_response({"ok": True, "state": "verify"})
 
     async def me(self, request):
         s = await self.status()
@@ -297,6 +415,9 @@ async def main():
     base = "/api/accounts/{account}"
     app.router.add_get(base + "/login", adapter.login)
     app.router.add_post(base + "/login/qr", adapter.qr)
+    app.router.add_post(base + "/login/code", adapter.submit_code)
+    app.router.add_post(base + "/login/press", adapter.press)
+    app.router.add_post(base + "/login/tap", adapter.tap)
     app.router.add_get(base + "/me", adapter.me)
     app.router.add_get(base + "/chats", adapter.chats)
     app.router.add_post(base + "/chats", adapter.start_chat)

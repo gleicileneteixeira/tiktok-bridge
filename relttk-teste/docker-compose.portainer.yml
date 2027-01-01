@@ -21,7 +21,7 @@ services:
         git clone https://github.com/gleicileneteixeira/ReLttk-TikTok-Client-Bot.git /app/relttk;
         fi;
         cd /app/relttk && git fetch --quiet origin &&
-        git checkout --quiet 9459f745fccbfcefa4ad368bb15775c638e1c886 &&
+        git checkout --quiet 9848056d3f01f6b9b87728edd37ec5f1fed9ba44 &&
         ln -sfn /session /app/relttk/session &&
         pip install --quiet --no-cache-dir -r requirements.txt &&
         mkdir -p /qr && : > /qr/relttk.log &&

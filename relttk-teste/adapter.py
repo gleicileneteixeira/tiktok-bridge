@@ -1,0 +1,225 @@
+"""Adaptador ReLttk -> formato TikSocket que a ponte atual já entende.
+
+Só DM neste teste: comentários/visto/solicitações respondem vazio ou
+501 visível, nunca fingem. Sem navegador.
+"""
+import asyncio
+import json
+import os
+import urllib.parse
+
+from aiohttp import ClientSession, web
+
+RELTTK = os.environ.get("RELTTK_URL", "http://relttk:3102").rstrip("/")
+RELTTK_TOKEN = os.environ.get("RELTTK_API_TOKEN", "")
+ADAPTER_TOKEN = os.environ.get("TIKSOCKET_TOKEN", "")
+
+
+def map_message(m, chat=None):
+    chat = chat or {}
+    return {
+        "id": str(m.get("server_id") or m.get("msg_id") or ""),
+        "server_id": str(m.get("server_id") or ""),
+        "chat_id": str(m.get("conv_id") or chat.get("id") or ""),
+        "text": m.get("text") or "",
+        "kind": m.get("kind") or "text",
+        "from_me": bool(m.get("own")),
+        "at": int(m.get("time") or 0) or None,
+        "author": chat.get("username") or "",
+        "author_nickname": chat.get("name") or "",
+        "image": m.get("image_url") or None,
+    }
+
+
+def map_chat(c):
+    users = c.get("users") or c.get("members") or []
+    peer = next((u for u in users if isinstance(u, dict)), {})
+    return {
+        "id": str(c.get("conv_id") or c.get("id") or ""),
+        "name": c.get("name") or c.get("nickname") or peer.get("nickname") or "",
+        "username": (c.get("username") or peer.get("username") or "").lstrip("@"),
+        "avatar": c.get("avatar") or c.get("avatar_url") or peer.get("avatar") or "",
+        "unread": bool(c.get("unread")),
+        "preview": c.get("preview") or c.get("last_message") or "",
+        "peer_id": str(c.get("peer_id") or peer.get("uid") or peer.get("id") or ""),
+    }
+
+
+class Adapter:
+    def __init__(self):
+        self.session = None
+        self.subscribers = set()
+        self.chats_cache = {}
+
+    async def relttk(self, method, path, payload=None):
+        headers = {"Authorization": f"Bearer {RELTTK_TOKEN}"}
+        async with self.session.request(
+                method, RELTTK + path, json=payload, headers=headers,
+                timeout=30) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status >= 400:
+                raise web.HTTPBadGateway(text=json.dumps(
+                    {"error": "relttk", "message": str(data)[:300]}),
+                    content_type="application/json")
+            return data
+
+    async def status(self):
+        try:
+            data = await self.relttk("GET", "/api/sessions")
+            sessions = data.get("sessions") or []
+            return sessions[0] if sessions else {}
+        except Exception:
+            return {}
+
+    async def health(self, request):
+        return web.json_response({"ok": True, "adapter": "relttk"})
+
+    async def login(self, request):
+        s = await self.status()
+        if s.get("connected"):
+            return web.json_response({
+                "state": "connected", "status": "connected",
+                "profile": {"username": s.get("session") or "",
+                            "id": s.get("user_id") or ""}, "qr": None})
+        return web.json_response({
+            "state": "logged_out", "status": "logged_out", "profile": None,
+            "qr": None,
+            "message": "QR aparece nos logs do serviço relttk; só ler com o robô local desligado e aprovação da Gleice"})
+
+    async def qr(self, request):
+        return web.json_response(
+            {"error": "qr_nos_logs",
+             "message": "Reinicie o serviço relttk e leia o QR/link nos logs, só com aprovação e robô local desligado"},
+            status=501)
+
+    async def me(self, request):
+        s = await self.status()
+        if not s.get("connected"):
+            return web.json_response(
+                {"error": "logged_out", "message": "ReLttk não conectado"},
+                status=401)
+        return web.json_response({"username": s.get("session") or "",
+                                  "id": s.get("user_id") or ""})
+
+    async def chats(self, request):
+        data = await self.relttk("GET", "/api/conversations?type=private")
+        chats = [map_chat(c) for c in data.get("conversations") or []]
+        self.chats_cache = {c["id"]: c for c in chats if c["id"]}
+        return web.json_response({"chats": chats})
+
+    async def messages(self, request):
+        chat_id = request.match_info["chat_id"]
+        q = urllib.parse.urlencode({"conv_id": chat_id, "count": 50})
+        data = await self.relttk("GET", f"/api/messages/history?{q}")
+        chat = self.chats_cache.get(chat_id, {})
+        msgs = [map_message(m, chat) for m in data.get("messages") or []]
+        return web.json_response({"messages": list(reversed(msgs))})
+
+    async def send(self, request):
+        body = await request.json()
+        data = await self.relttk("POST", "/api/messages/send", {
+            "conv_id": request.match_info["chat_id"],
+            "text": body.get("text") or ""})
+        return web.json_response({"ok": True, **(data if isinstance(data, dict) else {})})
+
+    async def start_chat(self, request):
+        body = await request.json()
+        username = str(body.get("username") or "").lstrip("@")
+        opened = await self.relttk(
+            "POST", "/api/conversations/open", {"username": username})
+        conv_id = opened.get("conv_id") or opened.get("id") or ""
+        if not conv_id:
+            return web.json_response(
+                {"error": "sem_conversa", "message": "não abriu conversa com esse @"}, status=502)
+        data = await self.relttk("POST", "/api/messages/send", {
+            "conv_id": conv_id, "text": body.get("text") or ""})
+        return web.json_response({"ok": True, "chat_id": conv_id,
+                                  **(data if isinstance(data, dict) else {})})
+
+    async def empty(self, request):
+        key = {"requests": "requests", "notifications": "notifications",
+               "studio": "comments", "posts": "posts"}.get(
+                   request.match_info.get("kind"), "items")
+        return web.json_response({key: []})
+
+    async def not_supported(self, request):
+        return web.json_response(
+            {"error": "nao_suportado_no_teste_relttk",
+             "message": "ação fora do teste DM do ReLttk"}, status=501)
+
+    async def events(self, request):
+        resp = web.StreamResponse(headers={
+            "Content-Type": "text/event-stream", "Cache-Control": "no-cache"})
+        await resp.prepare(request)
+        queue = asyncio.Queue(maxsize=200)
+        self.subscribers.add(queue)
+        try:
+            await resp.write(b": connected\n\n")
+            while True:
+                payload = await queue.get()
+                await resp.write(f"data: {json.dumps(payload)}\n\n".encode())
+        finally:
+            self.subscribers.discard(queue)
+        return resp
+
+    async def pump_events(self):
+        import websockets
+        while True:
+            try:
+                url = RELTTK.replace("http", "ws", 1) + \
+                    f"/api/events?token={urllib.parse.quote(RELTTK_TOKEN)}&events=message,read,status"
+                async with websockets.connect(url) as ws:
+                    async for raw in ws:
+                        event = json.loads(raw)
+                        if event.get("event") != "message":
+                            continue
+                        msg = event.get("data") or {}
+                        chat = self.chats_cache.get(str(msg.get("conv_id")), {})
+                        payload = {"account": "default",
+                                   "event": "messages.upsert",
+                                   "data": {"chat": chat or {"id": str(msg.get("conv_id") or "")},
+                                            "messages": [map_message(msg, chat)]}}
+                        for q in list(self.subscribers):
+                            if not q.full():
+                                q.put_nowait(payload)
+            except Exception:
+                await asyncio.sleep(5)
+
+
+@web.middleware
+async def auth(request, handler):
+    if request.path != "/health" and ADAPTER_TOKEN:
+        given = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        given = given or request.query.get("token", "")
+        if given != ADAPTER_TOKEN:
+            return web.json_response({"error": "unauthorized"}, status=401)
+    return await handler(request)
+
+
+async def main():
+    adapter = Adapter()
+    adapter.session = ClientSession()
+    app = web.Application(middlewares=[auth])
+    app.router.add_get("/health", adapter.health)
+    app.router.add_get("/api/events", adapter.events)
+    base = "/api/accounts/{account}"
+    app.router.add_get(base + "/login", adapter.login)
+    app.router.add_post(base + "/login/qr", adapter.qr)
+    app.router.add_get(base + "/me", adapter.me)
+    app.router.add_get(base + "/chats", adapter.chats)
+    app.router.add_post(base + "/chats", adapter.start_chat)
+    app.router.add_get(base + "/chats/{chat_id}/messages", adapter.messages)
+    app.router.add_post(base + "/chats/{chat_id}/messages", adapter.send)
+    app.router.add_get(base + "/requests", adapter.empty)
+    app.router.add_get(base + "/notifications", adapter.empty)
+    app.router.add_get(base + "/studio/comments", adapter.empty)
+    app.router.add_route("*", base + "/{tail:.*}", adapter.not_supported)
+    asyncio.create_task(adapter.pump_events())
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", 8787).start()
+    await asyncio.Event().wait()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

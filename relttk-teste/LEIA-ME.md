@@ -1,0 +1,38 @@
+# Teste ReLttk no servidor (leve, sem navegador)
+
+Escolhido: **ReLttk** — DM em tempo real por WebSocket, API local
+pronta, Python leve. O outro projeto também é sem navegador na DM,
+mas recebe por consulta repetida e traz Playwright nas dependências.
+
+## Antes de ligar (regra de ouro)
+1. Stack separada no Portainer: `tiktok-relttk-teste`. Nada na stack
+   `tiktok`, nada na caixa de produção.
+2. Caixa ATTO de teste própria e webhook dela apontando para
+   `https://tiktok-relttk-teste.bigcreditos.com.br/webhook/chatwoot`.
+3. **Desligar o robô local da mesma conta antes do QR.** Dois robôs
+   na mesma conta derrubam um ao outro.
+4. Variáveis na tela da stack (valores só lá, nunca no chat):
+   `RELTTK_API_TOKEN`, `TIKSOCKET_TOKEN`,
+   `CHATWOOT_INBOX_IDENTIFIER_TESTE`, `CHATWOOT_WEBHOOK_SECRET_TESTE`,
+   `BRIDGE_STATUS_TOKEN_TESTE`, `BRIDGE_PANEL_PASSWORD` (nova, não a padrão).
+5. Sem imagem própria: relttk e adaptador sobem do GitHub (fork dela,
+   commit fixado) dentro da stack; a ponte usa a imagem atual dela.
+   O adaptador exige o push desta pasta na branch
+   `fix/status-conexao-real` antes de subir a stack.
+
+## QR (passo da Gleice, na hora)
+Subir a stack, abrir **Logs do serviço relttk**, ler o QR/link com o
+celular e aceitar no TikTok. Se pedir verificação, ela faz no celular.
+Sessão fica no volume `relttk-session`; não apagar.
+
+## Prova que vale
+DM nova de outra conta caindo na caixa de teste do ATTO com nome/@,
+resposta pelo ATTO chegando à pessoa, CPU/memória baixas no Portainer
+e sessão segurando com o robô local desligado. Sem isso, não declarar
+funcionando. Comentários ficam fora deste primeiro teste.
+
+## Risco honesto
+Projeto não oficial, engenharia reversa: pode quebrar quando o TikTok
+mudar a assinatura e automatizar pode restringir a conta. IP do
+servidor é de fora do Brasil — a sessão pode cair como caiu antes;
+se cair, volta o robô local e nada se perde.

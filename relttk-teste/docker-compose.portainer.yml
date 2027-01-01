@@ -1,0 +1,116 @@
+# STACK DE TESTE SEPARADA no Portainer: tiktok-relttk-teste
+# Não substitui a stack tiktok nem o robô local. Caixa ATTO de teste
+# própria (tiktok-2 ou outra), nunca a caixa de produção no teste.
+# QR: só ler depois de desligar o robô local da mesma conta e com a
+# Gleice aprovando na hora. O QR/link aparece nos logs do relttk.
+version: "3.7"
+x-images:
+  &ponte_image ghcr.io/gleicileneteixeira/tiktok-bridge-ponte:${IMAGE_TAG:-fix-status-conexao-real}
+services:
+  # Sem imagem própria publicada: sobe do fork da Gleice, commit fixado.
+  relttk:
+    image: python:3.12
+    command:
+      - sh
+      - -c
+      - >-
+        if [ ! -d /app/relttk/.git ]; then
+        git clone https://github.com/gleicileneteixeira/ReLttk-TikTok-Client-Bot.git /app/relttk;
+        fi;
+        cd /app/relttk && git fetch --quiet origin &&
+        git checkout --quiet b824ef51bbfde4043ad9ead2b71836523091f90a &&
+        ln -sfn /session /app/relttk/session &&
+        pip install --quiet --no-cache-dir -r requirements.txt &&
+        exec python main.py --api 3102 --api-host 0.0.0.0
+    environment:
+      RELTTK_API_TOKEN: ${RELTTK_API_TOKEN}
+      TZ: America/Sao_Paulo
+    volumes:
+      - relttk-session:/session
+    networks: [relttk-net]
+    stdin_open: true
+    tty: true
+    deploy:
+      replicas: 1
+      resources:
+        limits: {cpus: "0.50", memory: 512M}
+        reservations: {cpus: "0.10", memory: 128M}
+      restart_policy: {condition: on-failure}
+  adapter:
+    image: python:3.12
+    command:
+      - sh
+      - -c
+      - >-
+        if [ ! -d /app/bridge/.git ]; then
+        git clone --branch fix/status-conexao-real --depth 1
+        https://github.com/gleicileneteixeira/tiktok-bridge.git /app/bridge;
+        fi;
+        cd /app/bridge && git pull --quiet &&
+        pip install --quiet --no-cache-dir aiohttp &&
+        exec python relttk-teste/adapter.py
+    environment:
+      RELTTK_URL: http://relttk:3102
+      RELTTK_API_TOKEN: ${RELTTK_API_TOKEN}
+      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
+    networks: [relttk-net]
+    deploy:
+      replicas: 1
+      resources:
+        limits: {cpus: "0.25", memory: 256M}
+        reservations: {cpus: "0.05", memory: 64M}
+      restart_policy: {condition: on-failure}
+  ponte:
+    image: *ponte_image
+    entrypoint: ["python"]
+    command: ["-m", "app"]
+    working_dir: /opt/ponte
+    environment:
+      TIKSOCKET_URL: http://adapter:8787
+      TIKSOCKET_TOKEN: ${TIKSOCKET_TOKEN}
+      TIKTOK_ACCOUNT: default
+      CHATWOOT_URL: ${CHATWOOT_URL:-https://atender.bigcreditos.com.br}
+      CHATWOOT_INBOX_IDENTIFIER: ${CHATWOOT_INBOX_IDENTIFIER_TESTE}
+      CHATWOOT_WEBHOOK_SECRET: ${CHATWOOT_WEBHOOK_SECRET_TESTE}
+      BRIDGE_HOST: 0.0.0.0
+      BRIDGE_PORT: "8080"
+      BRIDGE_STATUS_TOKEN: ${BRIDGE_STATUS_TOKEN_TESTE}
+      BRIDGE_PANEL_USER: ${BRIDGE_PANEL_USER:-admin}
+      BRIDGE_PANEL_PASSWORD: ${BRIDGE_PANEL_PASSWORD}
+      BRIDGE_DATA_DIR: /data
+      BRIDGE_LIGHT_MODE: "true"
+      COMMENTS_ENABLED: "false"
+      AUTO_MESSAGE_ENABLED: "false"
+      LOG_LEVEL: INFO
+    volumes:
+      - relttk-ponte-data:/data
+    networks: [relttk-net, minha_rede]
+    depends_on: [adapter]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+    deploy:
+      replicas: 1
+      resources:
+        limits: {cpus: "0.50", memory: 512M}
+        reservations: {cpus: "0.10", memory: 128M}
+      restart_policy: {condition: on-failure}
+      labels:
+        - "traefik.enable=true"
+        - "traefik.docker.network=minha_rede"
+        - "traefik.http.routers.tiktok-relttk-teste.rule=Host(`${BRIDGE_HOSTNAME_TESTE:-tiktok-relttk-teste.bigcreditos.com.br}`)"
+        - "traefik.http.routers.tiktok-relttk-teste.entrypoints=websecure"
+        - "traefik.http.routers.tiktok-relttk-teste.tls.certresolver=letsencryptresolver"
+        - "traefik.http.routers.tiktok-relttk-teste.middlewares=sslheader@docker"
+        - "traefik.http.services.tiktok-relttk-teste.loadbalancer.server.port=8080"
+volumes:
+  relttk-session:
+  relttk-ponte-data:
+networks:
+  relttk-net:
+  minha_rede:
+    external: true
+    name: minha_rede

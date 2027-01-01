@@ -5645,6 +5645,44 @@ class BridgeService:
         finally:
             self._login_lock.release()
 
+    def delete_session_and_new_qr(self):
+        """Excluir sessão do robô e gerar QR novo (confirmação na tela).
+
+        Apaga só a sessão salva no robô — conversas, caixa e dados do
+        ATTO não são tocados. Falha volta visível em português e
+        libera o próximo clique na hora.
+        """
+        self._login_action_lock("excluir a sessão outra vez")
+        try:
+            self.guard.manual_resume()
+            self._disconnect_alert_sent = False
+            self._qr_cache = None
+            self._qr_cache_at = 0.0
+            self.last_qr = None
+            self.last_prompt = None
+            self._last_login_view = None
+            self._login_flow_started_at = time.monotonic()
+            try:
+                result = self.tiktok.delete_session()
+            except Exception as exc:
+                self._login_flow_started_at = None
+                detalhe = str(exc)
+                if "404" in detalhe or "not found" in detalhe.lower():
+                    raise RuntimeError(
+                        "este robô ainda não tem excluir sessão — "
+                        "atualize o robô e a ponte juntos e tente de novo"
+                    ) from exc
+                raise RuntimeError(
+                    "não consegui excluir a sessão e gerar QR novo: "
+                    f"{detalhe}") from exc
+            if isinstance(result, dict) and (result.get("qr") or {}).get("image"):
+                self.last_qr = result["qr"]
+                self.connection = "qr"
+            self.note("Sessão do robô excluída pelo painel; QR novo pedido")
+            return result
+        finally:
+            self._login_lock.release()
+
     def submit_code(self, code):
         """Envia o código de verificação ao TikTok pelo TikSocket.
 

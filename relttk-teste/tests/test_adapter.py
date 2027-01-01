@@ -151,3 +151,52 @@ def test_tap_vira_enviar_codigo_por_email():
     resp = asyncio.run(a.tap(None))
     assert resp.status == 200
     assert calls == [("POST", "/api/login/email")]
+
+
+def test_tap_sem_verificacao_erro_visivel():
+    import asyncio, json
+    from aiohttp import web
+    from adapter import Adapter
+    a = Adapter()
+
+    async def fake_relttk(method, path, payload=None):
+        raise web.HTTPBadGateway(
+            text='{"error": "relttk", "message": "no email verification is waiting"}',
+            content_type="application/json")
+    a.relttk = fake_relttk
+    resp = asyncio.run(a.tap(None))
+    assert resp.status == 502
+    assert "não está aguardando verificação" in json.loads(resp.body)["message"]
+
+
+def test_excluir_sessao_gera_qr_novo(tmp_path, monkeypatch):
+    import asyncio, json
+    mod, a, log = _adapter_with_log(
+        tmp_path, monkeypatch,
+        "open this link on your phone: https://vm.tiktok.com/old/\n")
+    calls = []
+
+    async def fake_relttk(method, path, payload=None):
+        calls.append((method, path))
+        with open(log, "a") as f:
+            f.write("open this link on your phone: https://vm.tiktok.com/new/\n")
+        return {"ok": True, "state": "qr", "deleted": 1}
+    a.relttk = fake_relttk
+    resp = asyncio.run(a.delete_session(None))
+    body = json.loads(resp.body)
+    assert resp.status == 200
+    assert calls == [("POST", "/api/login/delete-session")]
+    assert "Sessão excluída" in body["message"]
+    assert body["qr"]["url"] == "https://vm.tiktok.com/new/"
+
+
+def test_excluir_sessao_falha_erro_ptbr(tmp_path, monkeypatch):
+    import asyncio, json
+    mod, a, log = _adapter_with_log(tmp_path, monkeypatch, "sem qr\n")
+
+    async def fake_relttk(method, path, payload=None):
+        raise RuntimeError("boom")
+    a.relttk = fake_relttk
+    resp = asyncio.run(a.delete_session(None))
+    assert resp.status == 502
+    assert "excluir a sessão" in json.loads(resp.body)["message"]

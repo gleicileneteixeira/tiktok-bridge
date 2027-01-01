@@ -444,7 +444,7 @@ class BridgeHTTPServer:
                 if parsed.path == "/atualizar":
                     self._handle_atualizar()
                     return
-                if parsed.path in ("/login/code", "/login/tap", "/login/press", "/login/qr", "/login/email"):
+                if parsed.path in ("/login/code", "/login/tap", "/login/press", "/login/qr", "/login/email", "/login/delete-session"):
                     self._handle_login_action(parsed.path)
                     return
                 if parsed.path == "/caixinha/enviar-dm":
@@ -793,6 +793,12 @@ class BridgeHTTPServer:
                             service.tiktok.press(index)
                         elif path == "/login/qr":
                             service.request_new_qr()
+                        elif path == "/login/delete-session":
+                            if str(payload.get("confirm") or "") != "1":
+                                self._send_json(400, {"error":
+                                    "confirme a exclusão da sessão primeiro"})
+                                return
+                            result = service.delete_session_and_new_qr()
                         elif path == "/login/email":
                             service.tap_email_option()
                     except Exception as exc:  # noqa: BLE001
@@ -841,9 +847,23 @@ class BridgeHTTPServer:
                         service.tiktok.press(int((form.get("index") or ["0"])[0]))
                     elif path == "/login/qr":
                         service.request_new_qr()
+                    elif path == "/login/delete-session":
+                        if (form.get("confirm") or [""])[0] != "1":
+                            raise ValueError(
+                                "confirme a exclusão da sessão primeiro")
+                        service.delete_session_and_new_qr()
                     elif path == "/login/email":
                         service.tap_email_option()
                 except Exception as exc:  # noqa: BLE001
+                    if path in ("/login/email", "/login/press", "/login/qr", "/login/delete-session"):
+                        # Erro volta para o painel, visível, sem página
+                        # morta: ela vê que o clique não foi aceito.
+                        suffix = self._token_suffix()
+                        separator = "&" if suffix else "?"
+                        self._redirect(
+                            f"/{suffix}{separator}"
+                            + urlencode({"erro": str(exc)[:300]}))
+                        return
                     self._send(
                         502,
                         "<h1>✗ Não deu certo</h1>"
@@ -851,6 +871,28 @@ class BridgeHTTPServer:
                         "<p>Confira e tente de novo.</p>"
                         f'<p><a href="/{self._token_suffix()}">Voltar</a></p>',
                     )
+                    return
+                if path in ("/login/qr", "/login/delete-session"):
+                    suffix = self._token_suffix()
+                    separator = "&" if suffix else "?"
+                    aviso = ("Sessão excluída. QR novo pedido — se ele não "
+                             "aparecer, o TikTok ainda pode estar no "
+                             "limite; espere e toque em Pedir novo QR."
+                             if path == "/login/delete-session" else
+                             "QR novo pedido — aguarde alguns segundos; "
+                             "se não aparecer, espere o limite do TikTok "
+                             "liberar e toque de novo.")
+                    self._redirect(
+                        f"/{suffix}{separator}" + urlencode({"aviso": aviso}))
+                    return
+                if path == "/login/email":
+                    suffix = self._token_suffix()
+                    separator = "&" if suffix else "?"
+                    self._redirect(
+                        f"/{suffix}{separator}" + urlencode({"aviso":
+                            "Pedido de código por email enviado ao robô. "
+                            "Se o TikTok aceitar, o código chega no email; "
+                            "o estado abaixo muda para aguardando código."}))
                     return
                 if path in ("/login/code", "/login/tap"):
                     suffix = self._token_suffix()
@@ -1551,6 +1593,21 @@ def render_status_page(service, view, token_suffix, notice=None, lista="", filtr
         prompt_html += (
             '<form class="once-form" method="post" action="/login/email' + token_suffix + '">'
             '<button type="submit">Enviar código por email</button></form>'
+        )
+        # Sair da verificação presa / limite de tentativas: estes dois
+        # botões ficam SEMPRE visíveis nesta tela (antes não existiam
+        # aqui e não havia como pedir QR nem excluir a sessão).
+        prompt_html += (
+            '<p>Se o código não chega ou o TikTok barrou por excesso '
+            'de tentativas:</p>'
+            '<form class="once-form" method="post" action="/login/qr' + token_suffix + '">'
+            '<button type="submit">Pedir novo QR</button></form>'
+            '<form class="once-form" method="post" action="/login/delete-session' + token_suffix + '" '
+            'onsubmit="return confirm(\'Excluir a sessão salva do robô '
+            'e gerar um QR novo? Isso não apaga conversas nem dados do '
+            'ATTO. Você vai precisar ler o QR de novo.\')">'
+            '<input type="hidden" name="confirm" value="1">'
+            '<button type="submit">Excluir sessão e gerar novo QR</button></form>'
         )
         # O campo de código aparece sempre que há um prompt de verificação:
         # o estado do TikSocket pode atrasar em relação à tela real do

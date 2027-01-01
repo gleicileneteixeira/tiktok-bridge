@@ -964,8 +964,24 @@ class TestLoginJson(unittest.TestCase):
             headers={"Content-Type": "application/x-www-form-urlencoded", "Authorization": f"Bearer {self.TOKEN}"},
         )
         self.assertEqual(status, 303)
-        self.assertEqual(headers.get("Location"), "/")
+        self.assertTrue(headers.get("Location", "").startswith("/?aviso="))
         tiktok.request_qr.assert_called_once_with()
+
+    def test_post_form_delete_session_exige_confirmacao(self):
+        _, tiktok, port = self._start_server()
+        headers = {"Content-Type": "application/x-www-form-urlencoded",
+                   "Authorization": f"Bearer {self.TOKEN}"}
+        status, hdrs, _ = _http("POST", port, "/login/delete-session",
+                                body=b"", headers=headers)
+        self.assertEqual(status, 303)
+        self.assertIn("erro=", hdrs.get("Location", ""))
+        tiktok.delete_session.assert_not_called()
+        tiktok.delete_session.return_value = {"state": "qr", "qr": {}}
+        status, hdrs, _ = _http("POST", port, "/login/delete-session",
+                                body=b"confirm=1", headers=headers)
+        self.assertEqual(status, 303)
+        self.assertIn("aviso=", hdrs.get("Location", ""))
+        tiktok.delete_session.assert_called_once_with()
 
     def test_post_form_code_mantem_redirect(self):
         _, tiktok, port = self._start_server()
@@ -1337,6 +1353,13 @@ class TestCliqueCodigo(unittest.TestCase):
         self.assertIn("Enviar código por email", page)
         self.assertIn("Enviar código</button>", page)
         self.assertIn("Código enviado para g***@x.com", page)
+        # Sair da verificação presa: sempre visíveis nesta tela.
+        self.assertIn("Pedir novo QR", page)
+        self.assertIn("/login/qr", page)
+        self.assertIn("Excluir sessão e gerar novo QR", page)
+        self.assertIn("/login/delete-session", page)
+        self.assertIn('name="confirm" value="1"', page)
+        self.assertIn("não apaga conversas nem dados do ATTO", page)
 
     def test_pagina_verify_nao_mostra_qr_fantasma(self):
         from app.server import render_status_page

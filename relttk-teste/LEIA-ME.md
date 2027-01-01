@@ -44,3 +44,5 @@ Projeto não oficial, engenharia reversa: pode quebrar quando o TikTok
 mudar a assinatura e automatizar pode restringir a conta. IP do
 servidor é de fora do Brasil — a sessão pode cair como caiu antes;
 se cair, volta o robô local e nada se perde.
+
+- Na tela de verificação ficam sempre visíveis **Pedir novo QR** e **Excluir sessão e gerar novo QR** (com confirmação; apaga só a sessão salva do robô, sem tocar conversas/ATTO). Se o TikTok ainda estiver no limite de tentativas, o erro aparece em português e é só esperar e tocar de novo — nenhum código é enviado sozinho.

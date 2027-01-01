@@ -202,26 +202,36 @@ class Adapter:
             "message": "Aguardando QR novo do ReLttk — ele aparece aqui sozinho em alguns segundos"})
 
     async def qr(self, request):
-        # Pedir QR novo: manda o ReLttk reiniciar o login QR de verdade
-        # (POST /api/login/qr no fork) e espera o link novo cair no log
-        # compartilhado. Antes só ignorava o link atual esperando ele
-        # expirar sozinho — com a sessão caída (logged_out) nenhum QR
-        # novo nascia e o botão não fazia nada visível.
+        return await self._new_qr(
+            "/api/login/qr",
+            "QR novo gerado — escaneie com o celular, "
+            "com o robô local desligado",
+            "pedir um QR novo")
+
+    async def delete_session(self, request):
+        # Excluir sessão (só session/*.json do robô) e gerar QR novo:
+        # destrava verificação/sessão presa sem tocar conversas/ATTO.
+        return await self._new_qr(
+            "/api/login/delete-session",
+            "Sessão excluída e QR novo gerado — escaneie com o celular, "
+            "com o robô local desligado",
+            "excluir a sessão e gerar um QR novo")
+
+    async def _new_qr(self, path, ok_message, what):
+        # Manda o ReLttk reiniciar o login QR de verdade e espera o
+        # link novo cair no log compartilhado. Antes só ignorava o
+        # link atual esperando expirar — com sessão caída/verificação
+        # presa nenhum QR novo nascia e o botão não fazia nada.
         old = self.current_qr_link()
         self.qr_ignore_before = time.time()
         try:
-            await self.relttk("POST", "/api/login/qr", {})
-        except web.HTTPException as exc:
-            return web.json_response({
-                "error": "qr_nao_gerado",
-                "message": "Não consegui pedir um QR novo ao robô agora. "
-                           "Confira se ele está ligado e toque em Pedir QR de novo."},
-                status=502)
+            await self.relttk("POST", path, {})
         except Exception:
             return web.json_response({
                 "error": "qr_nao_gerado",
-                "message": "Não consegui falar com o robô para pedir um QR novo. "
-                           "Confira se ele está ligado e toque em Pedir QR de novo."},
+                "message": f"Não consegui {what} agora. Confira se o "
+                           "robô está ligado, espere o TikTok liberar "
+                           "o limite de tentativas e toque em Pedir QR de novo."},
                 status=502)
         deadline = time.time() + QR_WAIT_SECONDS
         while time.time() < deadline:
@@ -235,22 +245,34 @@ class Adapter:
                     "state": "qr", "status": "aguardando_leitura",
                     "profile": None,
                     "qr": {"url": link, **({"image": image} if image else {})},
-                    "message": "QR novo gerado — escaneie com o celular, "
-                               "com o robô local desligado"})
+                    "message": ok_message})
             await asyncio.sleep(0.5)
         return web.json_response({
             "error": "qr_nao_gerado",
             "message": "Pedi um QR novo, mas ele não apareceu em "
-                       f"{QR_WAIT_SECONDS} segundos. Toque em Pedir QR de novo; "
-                       "se continuar, reinicie o serviço relttk no Portainer."},
+                       f"{QR_WAIT_SECONDS} segundos — o TikTok pode "
+                       "ainda estar no limite de tentativas. Espere um "
+                       "pouco e toque em Pedir novo QR de novo; se "
+                       "continuar, reinicie o serviço relttk no Portainer."},
             status=502)
 
     async def _verify_action(self, path, payload, erro):
         try:
             await self.relttk("POST", path, payload)
-        except Exception:
+        except Exception as exc:
+            # Motivo visível, nunca clique silencioso: conflito do
+            # robô (sem verificação aguardando) vira erro em português.
+            detalhe = getattr(exc, "text", "") or str(exc)
+            if "no email verification" in detalhe or "no verification" in detalhe:
+                msg = ("O robô não está aguardando verificação agora, então "
+                       "o código não foi pedido. Gere um QR novo, leia e, "
+                       "quando a verificação aparecer, toque de novo.")
+            elif "not offered" in detalhe:
+                msg = "O TikTok não ofereceu verificação por email nesta tela."
+            else:
+                msg = erro
             return web.json_response(
-                {"error": "verificacao", "message": erro}, status=502)
+                {"error": "verificacao", "message": msg}, status=502)
         return None
 
     async def submit_code(self, request):
@@ -415,9 +437,11 @@ async def main():
     base = "/api/accounts/{account}"
     app.router.add_get(base + "/login", adapter.login)
     app.router.add_post(base + "/login/qr", adapter.qr)
+    app.router.add_post(base + "/login/delete-session", adapter.delete_session)
     app.router.add_post(base + "/login/code", adapter.submit_code)
     app.router.add_post(base + "/login/press", adapter.press)
     app.router.add_post(base + "/login/tap", adapter.tap)
+    app.router.add_post(base + "/login/email", adapter.tap)
     app.router.add_get(base + "/me", adapter.me)
     app.router.add_get(base + "/chats", adapter.chats)
     app.router.add_post(base + "/chats", adapter.start_chat)

@@ -128,6 +128,12 @@ class TikSocketClient:
     def request_qr(self):
         return self._request("POST", self._account_path("/login/qr"), {})
 
+    def delete_session(self):
+        # Só a sessão salva do robô; adapter espera o QR novo cair.
+        return self._request(
+            "POST", self._account_path("/login/delete-session"), {},
+            timeout=40)
+
     def submit_code(self, code):
         # Timeout maior: o robô espera o campo aparecer, digita dígito a
         # dígito, confere o valor, fotografa a tela (mascarada), espera

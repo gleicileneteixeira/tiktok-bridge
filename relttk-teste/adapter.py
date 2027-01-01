@@ -18,6 +18,8 @@ ADAPTER_TOKEN = os.environ.get("TIKSOCKET_TOKEN", "")
 # Log compartilhado do serviço relttk (volume relttk-qr): é de onde o
 # painel tira o link do QR atual, sem expor token nem abrir Portainer.
 QR_LOG = os.environ.get("RELTTK_QR_LOG", "/qr/relttk.log")
+# Espera do QR novo após o clique (a ponte desiste aos 30s).
+QR_WAIT_SECONDS = int(os.environ.get("RELTTK_QR_WAIT_SECONDS", "20"))
 _QR_LINK = re.compile(r"open this link on your phone(?: with the account [^:]*)?:\s*(https://\S+)")
 
 
@@ -139,12 +141,48 @@ class Adapter:
             "message": "Aguardando QR novo do ReLttk — ele aparece aqui sozinho em alguns segundos"})
 
     async def qr(self, request):
-        # Pedir QR novo: ignora o link atual; o ReLttk regenera sozinho
-        # ao expirar e o próximo link aparece no painel.
+        # Pedir QR novo: manda o ReLttk reiniciar o login QR de verdade
+        # (POST /api/login/qr no fork) e espera o link novo cair no log
+        # compartilhado. Antes só ignorava o link atual esperando ele
+        # expirar sozinho — com a sessão caída (logged_out) nenhum QR
+        # novo nascia e o botão não fazia nada visível.
+        old = self.current_qr_link()
         self.qr_ignore_before = time.time()
+        try:
+            await self.relttk("POST", "/api/login/qr", {})
+        except web.HTTPException as exc:
+            return web.json_response({
+                "error": "qr_nao_gerado",
+                "message": "Não consegui pedir um QR novo ao robô agora. "
+                           "Confira se ele está ligado e toque em Pedir QR de novo."},
+                status=502)
+        except Exception:
+            return web.json_response({
+                "error": "qr_nao_gerado",
+                "message": "Não consegui falar com o robô para pedir um QR novo. "
+                           "Confira se ele está ligado e toque em Pedir QR de novo."},
+                status=502)
+        deadline = time.time() + QR_WAIT_SECONDS
+        while time.time() < deadline:
+            link = self.current_qr_link()
+            if link and link != old:
+                try:
+                    image = qr_image_data_uri(link)
+                except Exception:
+                    image = None
+                return web.json_response({
+                    "state": "qr", "status": "aguardando_leitura",
+                    "profile": None,
+                    "qr": {"url": link, **({"image": image} if image else {})},
+                    "message": "QR novo gerado — escaneie com o celular, "
+                               "com o robô local desligado"})
+            await asyncio.sleep(0.5)
         return web.json_response({
-            "state": "qr", "status": "aguardando_qr_novo", "qr": {},
-            "message": "QR novo pedido — aguardando aparecer aqui"})
+            "error": "qr_nao_gerado",
+            "message": "Pedi um QR novo, mas ele não apareceu em "
+                       f"{QR_WAIT_SECONDS} segundos. Toque em Pedir QR de novo; "
+                       "se continuar, reinicie o serviço relttk no Portainer."},
+            status=502)
 
     async def me(self, request):
         s = await self.status()

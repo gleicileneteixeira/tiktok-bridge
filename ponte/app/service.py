@@ -5630,7 +5630,18 @@ class BridgeService:
             self._last_login_view = None
             self.code_screenshot = None
             self.code_screenshot_at = 0.0
-            return self.tiktok.request_qr()
+            try:
+                result = self.tiktok.request_qr()
+            except Exception:
+                # Falhou: libera o próximo clique na hora, senão a trava
+                # de 90s ignora a nova tentativa em silêncio e a tela
+                # fica sem QR e sem erro (relato ReLttk 2026-12-31).
+                self._login_flow_started_at = None
+                raise
+            if isinstance(result, dict) and (result.get("qr") or {}).get("image"):
+                self.last_qr = result["qr"]
+                self.connection = "qr"
+            return result
         finally:
             self._login_lock.release()
 

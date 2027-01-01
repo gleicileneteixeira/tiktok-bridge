@@ -112,7 +112,8 @@ services:
         - "traefik.http.routers.tiktok-relttk-teste.rule=Host(`${BRIDGE_HOSTNAME_TESTE:-tiktok-relttk-teste.bigcreditos.com.br}`)"
         - "traefik.http.routers.tiktok-relttk-teste.entrypoints=websecure"
         - "traefik.http.routers.tiktok-relttk-teste.tls.certresolver=letsencryptresolver"
-        - "traefik.http.routers.tiktok-relttk-teste.middlewares=sslheader@docker"
+        # Sem middleware sslheader@docker: no provider swarm ele
+        # invalidava o router e o painel respondia 404.
         - "traefik.http.services.tiktok-relttk-teste.loadbalancer.server.port=8080"
 volumes:
   relttk-session:

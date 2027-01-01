@@ -213,8 +213,13 @@ a.refresh, .btn-link { display:inline-flex; align-items:center; min-height:44px;
 a.refresh:hover, .btn-link:hover { text-decoration:none; border-color:var(--blue); }
 .btn-primary { background:var(--grad); border-color:transparent;
   box-shadow:0 8px 22px rgba(139,92,246,.35); }
-img.qr { width:100%; max-width:320px; display:block; background:#fff; padding:12px;
-  border-radius:18px; margin:12px 0; box-shadow:0 12px 34px rgba(0,0,0,.45); }
+/* QR sempre inteiro na tela: no máximo 280px, encolhe pela largura
+   e pela altura da janela (celular e computador), centralizado. */
+img.qr { width:min(280px,calc(100vw - 76px),calc(100dvh - 340px));
+  min-width:180px; height:auto; aspect-ratio:1; object-fit:contain;
+  display:block; background:#fff; padding:10px;
+  border-radius:18px; margin:12px auto; box-shadow:0 12px 34px rgba(0,0,0,.45); }
+img.qr + form { text-align:center; }
 img.captcha { width:100%; max-width:480px; display:block; border-radius:16px;
   margin:12px 0; border:1px solid var(--line); }
 .code-echo { font-family:ui-monospace,monospace; font-size:1.25rem;

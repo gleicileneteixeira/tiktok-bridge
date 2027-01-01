@@ -70,9 +70,13 @@ def map_chat(c):
 def _verify_error_pt(error):
     text = str(error or "").strip()
     low = text.lower()
-    if "maximum number of attempts" in low or "rate limit" in low or "too many" in low:
-        return ("O TikTok barrou o envio do código por excesso de tentativas. "
-                "Espere um pouco e toque em Enviar código por email de novo.")
+    if any(m in low for m in ("maximum number of attempts", "rate limit",
+                              "too many", "frequently", "frequency",
+                              "accessing too often", "try again later")):
+        return ("O TikTok barrou por limite de frequência/excesso de "
+                "tentativas: você está acessando com muita frequência. "
+                "Espere um tempo sem tocar de novo — tocar repetido "
+                "renova o limite. Depois peça um QR novo uma vez só.")
     if "wrong" in low or "incorrect" in low or "invalid" in low:
         return "O TikTok recusou o código (errado ou expirado). Confira e envie outro."
     return text
@@ -91,6 +95,10 @@ def verify_prompt(verify):
                      "por email ou num botão abaixo.")
     elif waiting == "sending":
         lines.append("Enviando o código de verificação...")
+    elif waiting == "resend" and verify.get("rate_limited"):
+        lines.append("O TikTok barrou por limite de frequência. Espere "
+                     "um tempo sem tocar de novo; depois peça um QR novo "
+                     "uma vez só. Nenhum código é reenviado sozinho.")
     elif waiting == "resend":
         lines.append("O código não foi enviado. Toque em Enviar código "
                      "por email para tentar de novo.")
@@ -112,7 +120,8 @@ def verify_prompt(verify):
         buttons.append({"i": b.get("i", len(buttons)), "label": label.strip()})
     return {"title": "Verificação do TikTok", "lines": lines,
             "buttons": buttons, "needs_code": True,
-            "waiting": waiting, "error": error}
+            "waiting": waiting, "error": error,
+            "rate_limited": bool(verify.get("rate_limited"))}
 
 
 class Adapter:
@@ -123,10 +132,25 @@ class Adapter:
         self.qr_ignore_before = 0.0
         self._qr_seen = {}
 
-    def current_qr_link(self):
+    def _qr_log_size(self):
+        try:
+            return os.path.getsize(QR_LOG)
+        except OSError:
+            return 0
+
+    def current_qr_link(self, since_offset=None):
         try:
             with open(QR_LOG, encoding="utf-8", errors="ignore") as f:
-                text = f.read()[-200_000:]
+                if since_offset is not None:
+                    # Só link escrito DEPOIS do clique conta como QR
+                    # novo — mesmo se a URL repetir a anterior.
+                    f.seek(0, os.SEEK_END)
+                    if f.tell() < since_offset:
+                        since_offset = 0  # log truncado/rotacionado
+                    f.seek(since_offset)
+                    text = f.read()
+                else:
+                    text = f.read()[-200_000:]
         except OSError:
             return None
         link = qr_link_from_log(text)
@@ -223,6 +247,7 @@ class Adapter:
         # link atual esperando expirar — com sessão caída/verificação
         # presa nenhum QR novo nascia e o botão não fazia nada.
         old = self.current_qr_link()
+        offset = self._qr_log_size()
         self.qr_ignore_before = time.time()
         try:
             await self.relttk("POST", path, {})
@@ -235,8 +260,8 @@ class Adapter:
                 status=502)
         deadline = time.time() + QR_WAIT_SECONDS
         while time.time() < deadline:
-            link = self.current_qr_link()
-            if link and link != old:
+            link = self.current_qr_link(since_offset=offset)
+            if link:
                 try:
                     image = qr_image_data_uri(link)
                 except Exception:
@@ -333,8 +358,29 @@ class Adapter:
         return web.json_response({"username": s.get("session") or "",
                                   "id": s.get("user_id") or ""})
 
+    async def _session_call(self, method, path, payload=None):
+        """Sem sessão no ReLttk = logged_out para a ponte parar.
+
+        Antes voltava 502 'no session is running' e a ponte, sem
+        reconhecer como queda, consultava de novo a cada poucos
+        segundos para sempre (martelo que renova o limite).
+        """
+        try:
+            return await self.relttk(method, path, payload)
+        except Exception as exc:
+            detalhe = (getattr(exc, "text", "") or str(exc)).lower()
+            if "no session" in detalhe or "not connected" in detalhe:
+                raise web.HTTPUnauthorized(
+                    text=json.dumps({
+                        "error": "logged_out",
+                        "message": "sem sessão no robô: consultas paradas "
+                                   "até pedir um QR novo no painel"}),
+                    content_type="application/json") from exc
+            raise
+
     async def chats(self, request):
-        data = await self.relttk("GET", "/api/conversations?type=private")
+        data = await self._session_call(
+            "GET", "/api/conversations?type=private")
         chats = [map_chat(c) for c in data.get("conversations") or []]
         self.chats_cache = {c["id"]: c for c in chats if c["id"]}
         return web.json_response({"chats": chats})
@@ -342,14 +388,14 @@ class Adapter:
     async def messages(self, request):
         chat_id = request.match_info["chat_id"]
         q = urllib.parse.urlencode({"conv_id": chat_id, "count": 50})
-        data = await self.relttk("GET", f"/api/messages/history?{q}")
+        data = await self._session_call("GET", f"/api/messages/history?{q}")
         chat = self.chats_cache.get(chat_id, {})
         msgs = [map_message(m, chat) for m in data.get("messages") or []]
         return web.json_response({"messages": list(reversed(msgs))})
 
     async def send(self, request):
         body = await request.json()
-        data = await self.relttk("POST", "/api/messages/send", {
+        data = await self._session_call("POST", "/api/messages/send", {
             "conv_id": request.match_info["chat_id"],
             "text": body.get("text") or ""})
         return web.json_response({"ok": True, **(data if isinstance(data, dict) else {})})
@@ -357,7 +403,7 @@ class Adapter:
     async def start_chat(self, request):
         body = await request.json()
         username = str(body.get("username") or "").lstrip("@")
-        opened = await self.relttk(
+        opened = await self._session_call(
             "POST", "/api/conversations/open", {"username": username})
         conv_id = opened.get("conv_id") or opened.get("id") or ""
         if not conv_id:
@@ -396,6 +442,7 @@ class Adapter:
 
     async def pump_events(self):
         import websockets
+        backoff = 5
         while True:
             try:
                 url = RELTTK.replace("http", "ws", 1) + \
@@ -411,11 +458,15 @@ class Adapter:
                                    "event": "messages.upsert",
                                    "data": {"chat": chat or {"id": str(msg.get("conv_id") or "")},
                                             "messages": [map_message(msg, chat)]}}
+                        backoff = 5
                         for q in list(self.subscribers):
                             if not q.full():
                                 q.put_nowait(payload)
             except Exception:
-                await asyncio.sleep(5)
+                # Backoff finito: sem sessão/limite não martela a
+                # cada 5s para sempre; teto de 5 min.
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 300)
 
 
 @web.middleware

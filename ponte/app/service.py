@@ -247,6 +247,8 @@ class BridgeService:
         # aguardando espaçada; leitura longa nunca disputa com envio.
         self._resync_lock = threading.Lock()
         self._last_resync_at = 0.0
+        self._resync_failures = 0
+        self._resync_next_at = 0.0
         self._last_backlog_scan_at = 0.0
         self._send_retry_delay = 8.0
         # Confirmação de entrega: envio registrado por client_id; o eco
@@ -1531,7 +1533,9 @@ class BridgeService:
         text = str(exc or "").lower()
         return code == "logged_out" or any(
             marker in text
-            for marker in ("logged_out", "login expired", "session ended")
+            for marker in ("logged_out", "login expired", "session ended",
+                           "no session is running", "no session running",
+                           "sem sessão no robô", "relttk não conectado")
         )
 
     def _confirm_logged_out(self, process):
@@ -2047,8 +2051,21 @@ class BridgeService:
             now = time.monotonic()
             if not force and now - self._last_resync_at < 30:
                 return
+            if not force and now < self._resync_next_at:
+                return  # backoff de falha: sem martelar sem sessão
             if self._resync_once():
                 self._last_resync_at = now
+                self._resync_failures = 0
+                self._resync_next_at = 0.0
+            else:
+                # Falha também conta: antes o carimbo só andava no
+                # sucesso e cada poll tentava de novo (502 a cada
+                # poucos segundos). Espera dobra até o teto de 5 min;
+                # logged_out já para tudo pela trava.
+                self._last_resync_at = now
+                self._resync_failures += 1
+                espera = min(300, 30 * (2 ** (self._resync_failures - 1)))
+                self._resync_next_at = now + espera
         finally:
             self._resync_lock.release()
 
@@ -2058,9 +2075,9 @@ class BridgeService:
         except Exception as exc:  # noqa: BLE001
             if self._guard_logged_out(exc, "ponte-resync"):
                 self.note("Sessão caiu (logged_out) no resync: consultas paradas")
-                return
+                return False
             self.note(f"Não consegui listar as conversas para sincronizar: {exc}")
-            return
+            return False
         if isinstance(chats, list):
             # Leitura autenticada de verdade: só agora pode ser Conectado.
             self.guard.mark_authenticated_read(process="ponte-resync")

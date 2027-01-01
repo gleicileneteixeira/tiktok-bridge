@@ -200,3 +200,35 @@ def test_excluir_sessao_falha_erro_ptbr(tmp_path, monkeypatch):
     resp = asyncio.run(a.delete_session(None))
     assert resp.status == 502
     assert "excluir a sessão" in json.loads(resp.body)["message"]
+
+
+def test_verify_prompt_limite_frequencia_ptbr_sem_reenviar_sozinho():
+    from adapter import verify_prompt
+    prompt = verify_prompt({
+        "waiting": "resend", "rate_limited": True,
+        "error": "You are accessing too frequently. Try again later.",
+        "buttons": []})
+    assert prompt["rate_limited"] is True
+    assert any("limite de frequência" in line for line in prompt["lines"])
+    assert any("sem tocar de novo" in line for line in prompt["lines"])
+    assert any("Nenhum código é reenviado sozinho" in line
+               for line in prompt["lines"])
+
+
+def test_sem_sessao_vira_logged_out_para_ponte_parar():
+    import asyncio, json
+    from aiohttp import web
+    from adapter import Adapter
+    a = Adapter()
+
+    async def fake_relttk(method, path, payload=None):
+        raise web.HTTPBadGateway(
+            text=json.dumps({"error": "relttk", "message":
+                             "{'ok': False, 'error': 'no session is running'}"}),
+            content_type="application/json")
+    a.relttk = fake_relttk
+    try:
+        asyncio.run(a.chats(None))
+        raise AssertionError("devia levantar logged_out")
+    except web.HTTPUnauthorized as exc:
+        assert json.loads(exc.text)["error"] == "logged_out"

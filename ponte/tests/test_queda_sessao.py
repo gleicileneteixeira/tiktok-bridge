@@ -65,4 +65,19 @@ class TestQueda(unittest.TestCase):
         self.assertFalse(s._confirm_logged_out("teste"))
         self.assertFalse(s.guard.is_connected())
         self.assertNotIn("logged_out_suspeito_ignorado",[e["event"] for e in s.guard.events])
+    def test_no_session_running_para_consultas(self):
+        # ReLttk sem sessão devolvia 502 'no session is running' e a
+        # ponte consultava de novo a cada poucos segundos para sempre.
+        s,t=_service()
+        t.chats.side_effect=TikSocketError(502,"relttk","no session is running")
+        s.resync(force=True)
+        self.assertFalse(s.guard.allow_query())
+        s.resync(force=True)
+        t.chats.assert_called_once()
+    def test_resync_falha_tem_backoff_finito(self):
+        s,t=_service()
+        t.chats.side_effect=TikSocketError(502,"relttk","erro qualquer")
+        s.resync(); s._last_resync_at=0.0; s.resync()
+        t.chats.assert_called_once()
+        self.assertGreater(s._resync_next_at, time.monotonic())
 if __name__=="__main__": unittest.main()
